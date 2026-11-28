@@ -73,6 +73,19 @@ public sealed class NodeEnrichment
     public string ModelId { get; set; } = string.Empty;
 
     /// <summary>
+    /// Set by migration 0019 when <see cref="ModelId"/> was rewritten: the mislabelled value it
+    /// replaced (<c>"gpt-5.4"</c>). Null on rows written with correct provenance. See ADR-012.
+    /// </summary>
+    [BsonElement("modelIdCorrectedFrom")]
+    [BsonIgnoreIfNull]
+    public string? ModelIdCorrectedFrom { get; set; }
+
+    /// <summary>When migration 0019 rewrote <see cref="ModelId"/>. Null on uncorrected rows.</summary>
+    [BsonElement("modelIdCorrectedAt")]
+    [BsonIgnoreIfNull]
+    public DateTime? ModelIdCorrectedAt { get; set; }
+
+    /// <summary>
     /// The <c>kg.enrichment_jobs._id</c> that produced this enrichment. Empty for
     /// rows written by the legacy synchronous path (<c>HolocronAgent.EnhanceNodeAsync</c>
     /// / scheduled daily-pass) so they're exempt from the partial unique constraint.

@@ -111,10 +111,10 @@ module.exports = {
 };
 ```
 
-2. Test against `starwars-dev`:
+2. Test against `starwars-dev` with the guarded wrapper (refuses prod):
 ```bash
 mongosh "$MDB_MCP_CONNECTION_STRING" --quiet \
-  --eval 'MIGRATION="NNNN"' --file src/StarWarsData.MongoDbMigrations/migrate.js
+  --eval 'TARGET_DB="starwars-dev"; MIGRATION="NNNN"' --file src/StarWarsData.MongoDbMigrations/utils/migrate-dev.js
 ```
 
 3. Commit the migration file alongside the code change it supports.
@@ -138,6 +138,8 @@ mongosh "$MDB_MCP_CONNECTION_STRING" --quiet \
 | 0006 | `dedup-kg-edges-and-indexes` | Dedup edges + create authoritative indexes | Yes (if dupes exist) |
 | 0007 | `create-kg-bidir-view` | Create kg.edges.bidir bidirectional view | No (view only) |
 | 0008 | `populate-kg-lineages` | Compute lineage closures on kg.nodes | No (clears+rebuilds) |
+| … | | *(0009–0018: see `migrations/`)* | |
+| 0019 | `correct-holocron-model-provenance` | Rewrite mislabelled Holocron `modelId` gpt-5.4 → gpt-5.4-mini with audit marker (ADR-012) | No (marked in place) |
 
 ### Dependency order
 
@@ -161,6 +163,7 @@ Utility scripts are **not tracked** in the `migrations` collection. They are sta
 | Script | Purpose |
 | --- | --- |
 | `utils/verify-validators.js` | Read-only: report how many docs fail active validators |
+| `utils/migrate-dev.js` | Guarded hand-run wrapper for `migrate.js`: requires `TARGET_DB`, refuses any `*prod*` DB |
 | `utils/generate-template-fields.js` | Code generation: regenerate TemplateFields.g.cs from live data |
 
 Run directly:
