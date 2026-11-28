@@ -98,7 +98,9 @@ globalThis.__currentMigration = null;
 // ── Tracking helpers ────────────────────────────────────────────────────────
 function getApplied() {
   return database.getCollection(TRACKING_COLL)
-    .find({}, { projection: { _id: 1, appliedAt: 1 } })
+    // No projection: mongosh's find() takes the projection as its 2nd arg while
+    // the Node driver takes { projection }, and the collection is tiny anyway.
+    .find({})
     .sort({ appliedAt: 1 })
     .toArray();
 }

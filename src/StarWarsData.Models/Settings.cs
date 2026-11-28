@@ -153,7 +153,8 @@ public class SettingsOptions
     /// <c>IChatClient</c>) AND the value written to enrichment provenance (<c>ModelId</c>).
     /// Before ADR-012 this defaulted to <c>"gpt-5.4"</c> but was provenance-only — the calls
     /// actually went to gpt-5.4-mini, so historical <c>ModelId = "gpt-5.4"</c> records were
-    /// really produced by gpt-5.4-mini. Records created after 2026-11-28 carry <c>gpt-6-luna</c>.
+    /// really produced by gpt-5.4-mini. Migration 0019 rewrote them (marker: <c>modelIdCorrectedFrom</c>).
+    /// Records created after 2026-11-28 carry <c>gpt-6-luna</c>.
     /// </summary>
     public string HolocronModel { get; set; } = "gpt-6-luna";
 

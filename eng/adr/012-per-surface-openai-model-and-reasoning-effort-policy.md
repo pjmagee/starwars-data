@@ -193,3 +193,7 @@ At these list prices, the same 30-day workload drops from $4.75 to an estimated 
 - Users report thin or incomplete character timelines or Holocron coverage. Move that surface to `gpt-6.1-terra` (medium) first.
 - A surface moves to gpt-6.2-sol or a later model that rejects `none`. Set that surface's effort to empty or a level.
 - `admin.spend_daily` still shows `priority` / `fast` line items after deploy. Something is bypassing `ServiceTierChatClient`.
+
+## Amendment 2026-11-28: Holocron provenance backfill
+
+The owner chose to rewrite the historical provenance (#42 Q6). Git history shows no truth window: since Holocron landed (2026-04-26), the unkeyed `IChatClient` in both ApiService and Admin was gpt-5.4-mini, and `HolocronModel` was never wired to a client. Migration `0019-correct-holocron-model-provenance` therefore rewrites every `modelId: "gpt-5.4"` in `kg.enrichments`, `kg.edge_enrichments` and `kg.enrichment_jobs` to `"gpt-5.4-mini"`, and stamps `modelIdCorrectedFrom` / `modelIdCorrectedAt` on each row so the change can be audited. It reaches prod only through the deploy pipeline. This supersedes the "stays mislabelled" consequence above.
