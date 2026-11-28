@@ -128,53 +128,78 @@ app.UseHangfireDashboard("/hangfire", new DashboardOptions { Authorization = [ne
 
 if (hangfireEnabled)
 {
-    // Seed job toggles with defaults (won't overwrite existing)
+    // Single source of truth for recurring jobs: each entry seeds its dashboard toggle
+    // (only when missing — never overwrites an operator's choice) and registers the
+    // Hangfire recurring job. JobToggleFilter checks the toggle before each execution.
     var toggleService = app.Services.GetRequiredService<JobToggleService>();
-    var defaultJobs = new (string Id, string Cron, string Desc, bool Enabled)[]
-    {
-        ("daily-incremental-sync", "0 3 * * *", "Daily incremental sync of changed wiki pages at 03:00 UTC", true),
-        ("daily-infobox-graph", "0 4 * * *", "Daily infobox knowledge graph rebuild at 04:00 UTC", false),
-        ("daily-article-chunking", "0 5 * * *", "Daily article chunking at 05:00 UTC", true),
-        ("refresh-ask-suggestions", "0 3 * * 0", "Weekly AI-generated Ask page example questions (Sundays 03:00 UTC)", true),
-        ("daily-openai-spend-sync", "30 4 * * *", "Daily OpenAI billing/spend sync at 04:30 UTC", true),
-    };
+    RecurringJobDefinition[] recurringJobs =
+    [
+        new(
+            "daily-incremental-sync",
+            "0 3 * * *",
+            "Daily incremental sync of changed wiki pages at 03:00 UTC",
+            true,
+            (id, cron) => RecurringJob.AddOrUpdate<PageDownloader>(id, s => s.IncrementalSyncAsync(CancellationToken.None), cron)
+        ),
+        new(
+            "daily-infobox-graph",
+            "0 4 * * *",
+            "Daily infobox knowledge graph rebuild at 04:00 UTC",
+            false,
+            (id, cron) => RecurringJob.AddOrUpdate<InfoboxGraphService>(id, s => s.BuildGraphAsync(CancellationToken.None), cron)
+        ),
+        // OpenAI organisation spend sync (powers the public /costs page). Skips silently
+        // when Settings.OpenAiAdminKey is unset, so dev environments don't error nightly.
+        new(
+            "daily-openai-spend-sync",
+            "30 4 * * *",
+            "Daily OpenAI billing/spend sync at 04:30 UTC",
+            true,
+            (id, cron) => RecurringJob.AddOrUpdate<OpenAiSpendSyncService>(id, s => s.SyncAsync(CancellationToken.None), cron)
+        ),
+        new(
+            "daily-article-chunking",
+            "0 5 * * *",
+            "Daily article chunking at 05:00 UTC",
+            true,
+            (id, cron) => RecurringJob.AddOrUpdate<ArticleChunkingService>(id, s => s.ProcessAllAsync(CancellationToken.None), cron)
+        ),
+        // Phase 2 Holocron daily pass — runs after Phase 1 (4am infobox-graph) and ArticleChunking (5am)
+        // so it sees the freshest hashes for staleness detection and the freshest chunks for context.
+        // The agent itself short-circuits when SettingsOptions.HolocronEnabled is false.
+        new(
+            "daily-holocron-pass",
+            "0 6 * * *",
+            "Daily Holocron KG enrichment pass at 06:00 UTC (no-op unless HolocronEnabled)",
+            true,
+            (id, cron) => RecurringJob.AddOrUpdate<StarWarsData.Services.AI.Agents.HolocronAgent>(id, a => a.RunDailyPassAsync(CancellationToken.None), cron)
+        ),
+        new(
+            "refresh-ask-suggestions",
+            "0 3 * * 0",
+            "Weekly AI-generated Ask page example questions (Sundays 03:00 UTC)",
+            true,
+            (id, cron) => RecurringJob.AddOrUpdate<StarWarsData.Services.AI.Agents.SuggestionAgent>(id, s => s.GenerateAsync(CancellationToken.None), cron)
+        ),
+    ];
 
-    foreach (var (id, cron, desc, enabled) in defaultJobs)
+    var existingToggleIds = (await toggleService.GetAllAsync()).Select(t => t.JobId).ToHashSet();
+    foreach (var job in recurringJobs)
     {
-        var existing = await toggleService.IsEnabledAsync(id);
-        // Only seed if toggle doesn't exist yet (IsEnabledAsync returns true for missing = new job)
-        var allToggles = await toggleService.GetAllAsync();
-        if (!allToggles.Any(t => t.JobId == id))
+        if (!existingToggleIds.Contains(job.Id))
         {
             await toggleService.UpsertAsync(
                 new StarWarsData.Models.Entities.JobToggle
                 {
-                    JobId = id,
-                    Enabled = enabled,
-                    Schedule = cron,
-                    Description = desc,
+                    JobId = job.Id,
+                    Enabled = job.Enabled,
+                    Schedule = job.Cron,
+                    Description = job.Desc,
                 }
             );
         }
+        job.Register(job.Id, job.Cron);
     }
-
-    // Register recurring jobs — each checks its toggle flag before executing
-    RecurringJob.AddOrUpdate<PageDownloader>("daily-incremental-sync", s => s.IncrementalSyncAsync(CancellationToken.None), Cron.Daily(3));
-
-    RecurringJob.AddOrUpdate<InfoboxGraphService>("daily-infobox-graph", s => s.BuildGraphAsync(CancellationToken.None), Cron.Daily(4));
-
-    RecurringJob.AddOrUpdate<ArticleChunkingService>("daily-article-chunking", s => s.ProcessAllAsync(CancellationToken.None), Cron.Daily(5));
-
-    RecurringJob.AddOrUpdate<StarWarsData.Services.AI.Agents.SuggestionAgent>("refresh-ask-suggestions", s => s.GenerateAsync(CancellationToken.None), Cron.Weekly(DayOfWeek.Sunday, 3));
-
-    // Phase 2 Holocron daily pass — runs after Phase 1 (4am infobox-graph) and ArticleChunking (5am)
-    // so it sees the freshest hashes for staleness detection and the freshest chunks for context.
-    // The agent itself short-circuits when SettingsOptions.HolocronEnabled is false.
-    RecurringJob.AddOrUpdate<StarWarsData.Services.AI.Agents.HolocronAgent>("daily-holocron-pass", a => a.RunDailyPassAsync(CancellationToken.None), Cron.Daily(6));
-
-    // OpenAI organisation spend sync (powers the public /costs page). Skips silently
-    // when Settings.OpenAiAdminKey is unset, so dev environments don't error nightly.
-    RecurringJob.AddOrUpdate<OpenAiSpendSyncService>("daily-openai-spend-sync", s => s.SyncAsync(CancellationToken.None), "30 4 * * *");
 
     // Retired: the OpenAI Batch relationship-extraction path was removed (deterministic
     // InfoboxGraphService + Holocron supersede it). Hangfire persists recurring jobs in
@@ -191,3 +216,6 @@ app.MapControllers();
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 
 app.Run();
+
+/// <summary>One recurring Hangfire job: its toggle seed defaults plus how to register it.</summary>
+record RecurringJobDefinition(string Id, string Cron, string Desc, bool Enabled, Action<string, string> Register);

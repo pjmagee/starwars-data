@@ -9,13 +9,11 @@ namespace StarWarsData.ApiService.Controllers;
 [Route("[controller]")]
 public class TimelineController : ControllerBase
 {
-    readonly ILogger<TimelineController> _logger;
     readonly TimelineService _timelineService;
     readonly RecordService _recordService;
 
-    public TimelineController(ILogger<TimelineController> logger, TimelineService timelineService, RecordService recordService)
+    public TimelineController(TimelineService timelineService, RecordService recordService)
     {
-        _logger = logger;
         _timelineService = timelineService;
         _recordService = recordService;
     }

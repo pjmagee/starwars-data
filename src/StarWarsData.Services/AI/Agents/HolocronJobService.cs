@@ -92,12 +92,6 @@ public sealed class HolocronJobService
 
     public Task<HolocronJob?> GetAsync(string jobId, CancellationToken ct) => _jobs.Find(j => j.Id == jobId).FirstOrDefaultAsync(ct)!;
 
-    public Task<HolocronJob?> GetLastCompletedForNodeAsync(int pageId, CancellationToken ct) =>
-        _jobs
-            .Find(Builders<HolocronJob>.Filter.Eq(j => j.PageId, pageId) & Builders<HolocronJob>.Filter.Eq(j => j.Status, HolocronJobStatus.Completed))
-            .SortByDescending(j => j.CompletedAt)
-            .FirstOrDefaultAsync(ct)!;
-
     /// <summary>
     /// Paginated job list with optional filters. Sort order: createdAt descending so the
     /// most recent jobs appear first, matching the Holocron Log convention.

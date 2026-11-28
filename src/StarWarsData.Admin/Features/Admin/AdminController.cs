@@ -1,4 +1,6 @@
+using System.Linq.Expressions;
 using Hangfire;
+using Hangfire.Common;
 using Microsoft.AspNetCore.Mvc;
 using StarWarsData.Services;
 using StarWarsData.Services.AI.Agents;
@@ -16,46 +18,63 @@ public class AdminController(
     JobToggleService jobToggleService
 ) : ControllerBase
 {
-    // Primary constructor params used directly — no field aliases needed
+    // === Hangfire enqueue guard ===
 
-    bool IsJobAlreadyActive(Type type, string methodName)
+    /// <summary>
+    /// Enqueues <paramref name="call"/> unless a job for the same service method is
+    /// already processing / enqueued (and, when <paramref name="includeScheduled"/>,
+    /// scheduled). Returns 409 with <paramref name="conflictError"/> on a duplicate,
+    /// otherwise <c>200 { jobId }</c> or whatever <paramref name="onEnqueued"/> builds.
+    /// </summary>
+    IActionResult EnqueueGuarded<T>(Expression<Func<T, Task>> call, string conflictError, Func<string, IActionResult>? onEnqueued = null, bool includeScheduled = true)
+    {
+        var methodName = ((MethodCallExpression)call.Body).Method.Name;
+        try
+        {
+            if (IsJobAlreadyActive(typeof(T), methodName, includeScheduled))
+                return Conflict(new { error = conflictError });
+            var jobId = BackgroundJob.Enqueue(call);
+            return onEnqueued?.Invoke(jobId) ?? Ok(new { jobId });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { error = ex.Message });
+        }
+    }
+
+    static bool Matches(Job? job, Type type, string methodName) => job?.Type == type && job.Method?.Name == methodName;
+
+    bool IsJobAlreadyActive(Type type, string methodName, bool includeScheduled)
     {
         try
         {
             var monitoring = JobStorage.Current.GetMonitoringApi();
-            foreach (var q in monitoring.Queues())
-            {
-                var processing = monitoring.ProcessingJobs(0, 100);
-                foreach (var kv in processing)
-                {
-                    var job = kv.Value.Job;
-                    if (job?.Type == type && job.Method?.Name == methodName)
-                        return true;
-                }
-
-                var enqueued = monitoring.EnqueuedJobs(q.Name, 0, 100);
-                foreach (var kv in enqueued)
-                {
-                    var job = kv.Value.Job;
-                    if (job?.Type == type && job.Method?.Name == methodName)
-                        return true;
-                }
-            }
-
-            var scheduled = monitoring.ScheduledJobs(0, 100);
-            foreach (var kv in scheduled)
-            {
-                var job = kv.Value.Job;
-                if (job?.Type == type && job.Method?.Name == methodName)
-                    return true;
-            }
+            return monitoring.ProcessingJobs(0, 100).Any(kv => Matches(kv.Value?.Job, type, methodName))
+                || monitoring.Queues().Any(q => monitoring.EnqueuedJobs(q.Name, 0, 100).Any(kv => Matches(kv.Value?.Job, type, methodName)))
+                || (includeScheduled && monitoring.ScheduledJobs(0, 100).Any(kv => Matches(kv.Value?.Job, type, methodName)));
         }
         catch (Exception ex)
         {
             logger.LogWarning(ex, "Failed to inspect existing jobs; proceeding with enqueue");
+            return false;
         }
-        return false;
     }
+
+    void DeleteScheduledJobs(Type type, string methodName)
+    {
+        try
+        {
+            foreach (var (id, scheduled) in JobStorage.Current.GetMonitoringApi().ScheduledJobs(0, 100))
+                if (Matches(scheduled?.Job, type, methodName))
+                    BackgroundJob.Delete(id);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to delete stale scheduled jobs for {Type}.{Method}", type.Name, methodName);
+        }
+    }
+
+    // === Wiki download ===
 
     [HttpPost("download/page")]
     public async Task<ActionResult<string>> DownloadSinglePage([FromQuery] string title, CancellationToken cancellationToken)
@@ -75,20 +94,7 @@ public class AdminController(
     }
 
     [HttpPost("download/pages")]
-    public ActionResult<string> SyncWikiPages()
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(PageDownloader), nameof(PageDownloader.SyncToMongoDbAsync)))
-                return Conflict(new { error = "Page download job already running" });
-            var jobId = BackgroundJob.Enqueue<PageDownloader>(s => s.SyncToMongoDbAsync(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
+    public IActionResult SyncWikiPages() => EnqueueGuarded<PageDownloader>(s => s.SyncToMongoDbAsync(CancellationToken.None), "Page download job already running");
 
     [HttpGet("templates")]
     public async Task<ActionResult<List<object>>> GetTemplates(CancellationToken cancellationToken)
@@ -129,20 +135,7 @@ public class AdminController(
     }
 
     [HttpPost("download/pages/incremental")]
-    public ActionResult<string> IncrementalSyncPages()
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(PageDownloader), nameof(PageDownloader.IncrementalSyncAsync)))
-                return Conflict(new { error = "Incremental sync job already running" });
-            var jobId = BackgroundJob.Enqueue<PageDownloader>(s => s.IncrementalSyncAsync(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
+    public IActionResult IncrementalSyncPages() => EnqueueGuarded<PageDownloader>(s => s.IncrementalSyncAsync(CancellationToken.None), "Incremental sync job already running");
 
     [HttpGet("wiki-sync/recent")]
     public async Task<StarWarsData.Models.Entities.RecentSyncStatus> GetRecentWikiSync([FromQuery] int limit = 50, CancellationToken ct = default) =>
@@ -175,108 +168,37 @@ public class AdminController(
     [HttpPost("sync/prod-to-dev/recent")]
     public IActionResult RefreshFromProdRecent() => EnqueueProdToDevRefresh(14, wipe: false);
 
-    IActionResult EnqueueProdToDevRefresh(int? since, bool wipe)
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(ProdToDevSyncService), nameof(ProdToDevSyncService.RefreshRawPagesAsync)))
-                return Conflict(new { error = "A prod→dev refresh is already running." });
+    IActionResult EnqueueProdToDevRefresh(int? since, bool wipe) =>
+        EnqueueGuarded<ProdToDevSyncService>(
+            s => s.RefreshRawPagesAsync(since, wipe, CancellationToken.None),
+            "A prod→dev refresh is already running.",
+            jobId =>
+                Accepted(
+                    new
+                    {
+                        jobId,
+                        mode = since is null ? "full" : $"since-{since}d",
+                        wipe,
+                    }
+                )
+        );
 
-            var jobId = BackgroundJob.Enqueue<ProdToDevSyncService>(s => s.RefreshRawPagesAsync(since, wipe, CancellationToken.None));
-            return Accepted(
-                new
-                {
-                    jobId,
-                    mode = since is null ? "full" : $"since-{since}d",
-                    wipe,
-                }
-            );
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
+    // === MongoDB views / indexes / embeddings ===
 
     [HttpPost("mongo/ensure-indexes")]
-    public ActionResult<string> EnqueueEnsureIndexes()
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(RecordService), nameof(RecordService.EnsureIndexesAsync)))
-                return Conflict(new { error = "Index creation already running" });
-            var jobId = BackgroundJob.Enqueue<RecordService>(s => s.EnsureIndexesAsync(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
+    public IActionResult EnqueueEnsureIndexes() => EnqueueGuarded<RecordService>(s => s.EnsureIndexesAsync(CancellationToken.None), "Index creation already running");
 
     [HttpPost("mongo/create-embeddings")]
-    public ActionResult<string> EnqueueCreateEmbeddings()
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(ArticleChunkingService), nameof(ArticleChunkingService.ProcessAllAsync)))
-                return Conflict(new { error = "Article chunking already running" });
-            var jobId = BackgroundJob.Enqueue<ArticleChunkingService>(s => s.ProcessAllAsync(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
+    public IActionResult EnqueueCreateEmbeddings() => EnqueueGuarded<ArticleChunkingService>(s => s.ProcessAllAsync(CancellationToken.None), "Article chunking already running");
 
     [HttpPost("mongo/delete-pages")]
-    public ActionResult<string> EnqueueDeletePages()
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(RecordService), nameof(RecordService.DeletePagesCollections)))
-                return Conflict(new { error = "Pages deletion already running" });
-            var jobId = BackgroundJob.Enqueue<RecordService>(s => s.DeletePagesCollections(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
+    public IActionResult EnqueueDeletePages() => EnqueueGuarded<RecordService>(s => s.DeletePagesCollections(CancellationToken.None), "Pages deletion already running");
 
     [HttpPost("mongo/delete-timeline-events")]
-    public ActionResult<string> EnqueueDeleteTimelineEvents()
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(RecordService), nameof(RecordService.DeleteTimelineCollections)))
-                return Conflict(new { error = "Timeline events deletion already running" });
-            var jobId = BackgroundJob.Enqueue<RecordService>(s => s.DeleteTimelineCollections(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
+    public IActionResult EnqueueDeleteTimelineEvents() => EnqueueGuarded<RecordService>(s => s.DeleteTimelineCollections(CancellationToken.None), "Timeline events deletion already running");
 
     [HttpPost("mongo/create-template-views")]
-    public ActionResult<string> EnqueueCreateTemplateViews()
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(RecordService), nameof(RecordService.CreateTemplateViewsAsync)))
-                return Conflict(new { error = "Template views creation already running" });
-            var jobId = BackgroundJob.Enqueue<RecordService>(s => s.CreateTemplateViewsAsync(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
+    public IActionResult EnqueueCreateTemplateViews() => EnqueueGuarded<RecordService>(s => s.CreateTemplateViewsAsync(CancellationToken.None), "Template views creation already running");
 
     /// <summary>
     /// KG-backed timeline rebuild: reads <c>kg.nodes</c> (galactic + real-world temporal
@@ -285,68 +207,17 @@ public class AdminController(
     /// <c>render_timeline</c> tool can filter by calendar mode.
     /// </summary>
     [HttpPost("mongo/create-timeline-events-from-kg")]
-    public ActionResult<string> EnqueueCreateTimelineEventsFromKg()
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(KgTimelineBuilderService), nameof(KgTimelineBuilderService.BuildAsync)))
-                return Conflict(new { error = "KG timeline events job already running" });
-            var jobId = BackgroundJob.Enqueue<KgTimelineBuilderService>(s => s.BuildAsync(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
+    public IActionResult EnqueueCreateTimelineEventsFromKg() => EnqueueGuarded<KgTimelineBuilderService>(s => s.BuildAsync(CancellationToken.None), "KG timeline events job already running");
 
     [HttpPost("mongo/create-index-embeddings")]
-    public ActionResult<string> EnqueueCreateVectorIndexes()
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(ArticleChunkingService), nameof(ArticleChunkingService.CreateVectorIndexAsync)))
-                return Conflict(new { error = "Vector index creation already running" });
-            var jobId = BackgroundJob.Enqueue<ArticleChunkingService>(s => s.CreateVectorIndexAsync(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
+    public IActionResult EnqueueCreateVectorIndexes() => EnqueueGuarded<ArticleChunkingService>(s => s.CreateVectorIndexAsync(CancellationToken.None), "Vector index creation already running");
 
     [HttpPost("mongo/ensure-chunk-indexes")]
-    public ActionResult<string> EnqueueEnsureChunkIndexes()
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(ArticleChunkingService), nameof(ArticleChunkingService.EnsureIndexesAsync)))
-                return Conflict(new { error = "Chunk index creation already running" });
-            var jobId = BackgroundJob.Enqueue<ArticleChunkingService>(s => s.EnsureIndexesAsync(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
+    public IActionResult EnqueueEnsureChunkIndexes() => EnqueueGuarded<ArticleChunkingService>(s => s.EnsureIndexesAsync(CancellationToken.None), "Chunk index creation already running");
 
     [HttpPost("mongo/create-character-timelines")]
-    public ActionResult<string> EnqueueCreateCharacterTimelines()
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(CharacterTimelineService), nameof(CharacterTimelineService.GenerateAllTimelinesAsync)))
-                return Conflict(new { error = "Character timeline generation already running" });
-            var jobId = BackgroundJob.Enqueue<CharacterTimelineService>(s => s.GenerateAllTimelinesAsync(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
+    public IActionResult EnqueueCreateCharacterTimelines() =>
+        EnqueueGuarded<CharacterTimelineService>(s => s.GenerateAllTimelinesAsync(CancellationToken.None), "Character timeline generation already running");
 
     [HttpPost("mongo/ensure-all-indexes")]
     public ActionResult<string> EnqueueEnsureAllIndexes()
@@ -409,84 +280,21 @@ public class AdminController(
     // === Ask page suggestions ===
 
     [HttpPost("mongo/refresh-ask-suggestions")]
-    public ActionResult<string> EnqueueRefreshAskSuggestions()
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(StarWarsData.Services.AI.Agents.SuggestionAgent), nameof(StarWarsData.Services.AI.Agents.SuggestionAgent.GenerateAsync)))
-                return Conflict(new { error = "Ask suggestions refresh already running" });
-            var jobId = BackgroundJob.Enqueue<StarWarsData.Services.AI.Agents.SuggestionAgent>(s => s.GenerateAsync(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
+    public IActionResult EnqueueRefreshAskSuggestions() => EnqueueGuarded<SuggestionAgent>(s => s.GenerateAsync(CancellationToken.None), "Ask suggestions refresh already running");
 
     [HttpPost("openai/sync-spend")]
-    public ActionResult<string> EnqueueOpenAiSpendSync()
+    public IActionResult EnqueueOpenAiSpendSync()
     {
-        try
-        {
-            // Clear stale scheduled retries from prior failed attempts. Hangfire's default
-            // AutomaticRetry queues 10 retries on exception, and the nightly cron means a
-            // missed run is automatically retried within 24h — so accumulated retries are
-            // just noise that would block the conflict guard below. Only true active work
-            // (Processing/Enqueued) blocks a manual re-trigger.
-            DeleteScheduledJobs(typeof(OpenAiSpendSyncService), nameof(OpenAiSpendSyncService.SyncAsync));
-            if (IsJobAlreadyProcessing(typeof(OpenAiSpendSyncService), nameof(OpenAiSpendSyncService.SyncAsync)))
-                return Conflict(new { error = "OpenAI spend sync already running" });
-            var jobId = BackgroundJob.Enqueue<OpenAiSpendSyncService>(s => s.SyncAsync(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
+        // Clear stale scheduled retries from prior failed attempts. Hangfire's default
+        // AutomaticRetry queues 10 retries on exception, and the nightly cron means a
+        // missed run is automatically retried within 24h — so accumulated retries are
+        // just noise that would block the conflict guard below. Only true active work
+        // (Processing/Enqueued) blocks a manual re-trigger.
+        DeleteScheduledJobs(typeof(OpenAiSpendSyncService), nameof(OpenAiSpendSyncService.SyncAsync));
+        return EnqueueGuarded<OpenAiSpendSyncService>(s => s.SyncAsync(CancellationToken.None), "OpenAI spend sync already running", includeScheduled: false);
     }
 
-    void DeleteScheduledJobs(Type type, string methodName)
-    {
-        try
-        {
-            var monitoring = JobStorage.Current.GetMonitoringApi();
-            foreach (var (id, scheduled) in monitoring.ScheduledJobs(0, 100))
-            {
-                var job = scheduled.Job;
-                if (job?.Type == type && job.Method?.Name == methodName)
-                    BackgroundJob.Delete(id);
-            }
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Failed to delete stale scheduled jobs for {Type}.{Method}", type.Name, methodName);
-        }
-    }
-
-    bool IsJobAlreadyProcessing(Type type, string methodName)
-    {
-        try
-        {
-            var monitoring = JobStorage.Current.GetMonitoringApi();
-            foreach (var q in monitoring.Queues())
-            {
-                foreach (var kv in monitoring.ProcessingJobs(0, 100))
-                    if (kv.Value.Job?.Type == type && kv.Value.Job.Method?.Name == methodName)
-                        return true;
-                foreach (var kv in monitoring.EnqueuedJobs(q.Name, 0, 100))
-                    if (kv.Value.Job?.Type == type && kv.Value.Job.Method?.Name == methodName)
-                        return true;
-            }
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Failed to inspect existing jobs; proceeding with enqueue");
-        }
-        return false;
-    }
-
-    // === Job Toggles ===
+    // === Job Toggles (curl-ops convenience; the Dashboard uses JobToggleService directly) ===
 
     [HttpGet("jobs")]
     public async Task<List<StarWarsData.Models.Entities.JobToggle>> GetJobToggles(CancellationToken ct) => await jobToggleService.GetAllAsync(ct);

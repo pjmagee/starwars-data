@@ -9,121 +9,32 @@
     <MudPaper Class="pa-6 mb-6" Elevation="2">
         <MudText Typo="Typo.h5" Class="mb-4">ETL Pipeline</MudText>
 
-        <!-- Phase 1: Pages -->
-        <MudText Typo="Typo.h6" Class="mb-3 mt-4" Color="Color.Secondary">Phase 1 — Pages</MudText>
-        <MudStack Spacing="2" Class="mb-4">
-            <MudButton Variant="Variant.Filled" Color="Color.Secondary" StartIcon="@Icons.Material.Filled.CloudSync"
-                OnClick="@(() => RunJob("api/admin/download/pages"))" Disabled="_isLoading" Size="Size.Medium">
-                1a. Download Pages
-            </MudButton>
-            <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
-                <MudSelect T="string" @bind-Value="_selectedTemplate" Label="Template" Variant="Variant.Outlined"
-                    Dense="true" Style="max-width: 300px;" AnchorOrigin="Origin.BottomCenter">
-                    @if (_templates is not null)
+        @foreach (var phase in Phases)
+        {
+            <MudText Typo="Typo.h6" Class="mb-3 mt-4" Color="@phase.Color">@phase.Title</MudText>
+            <MudStack Spacing="2" Class="mb-4">
+                @foreach (var action in phase.Actions)
+                {
+                    if (action.Content is not null)
                     {
-                        @foreach (var t in _templates)
-                        {
-                            <MudSelectItem Value="@t.Template">@t.Template (@t.Count pages)</MudSelectItem>
-                        }
+                        @action.Content
                     }
-                </MudSelect>
-                <MudButton Variant="Variant.Filled" Color="Color.Secondary" StartIcon="@Icons.Material.Filled.Refresh"
-                    OnClick="RedownloadTemplate" Disabled="@(_isLoading || string.IsNullOrEmpty(_selectedTemplate))" Size="Size.Medium">
-                    1b. Redownload Template
-                </MudButton>
-                <MudButton Variant="Variant.Outlined" Color="Color.Secondary" StartIcon="@Icons.Material.Filled.Transform"
-                    OnClick="ReparseInfoboxes" Disabled="@(_isLoading || string.IsNullOrEmpty(_selectedTemplate))" Size="Size.Medium">
-                    1c. Reparse Infoboxes (no download)
-                </MudButton>
+                    else if (action.Href is not null)
+                    {
+                        <MudButton Variant="@action.Variant" Color="@action.Color" StartIcon="@action.Icon" Href="@action.Href" Size="Size.Medium">@action.Label</MudButton>
+                    }
+                    else
+                    {
+                        <MudButton Variant="@action.Variant" Color="@action.Color" StartIcon="@action.Icon"
+                            OnClick="@(() => RunJob(action.Endpoint!))" Disabled="_isLoading" Size="Size.Medium">@action.Label</MudButton>
+                    }
+                }
             </MudStack>
-            <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Delete"
-                OnClick="@(() => RunJob("api/admin/mongo/delete-pages"))" Disabled="_isLoading" Size="Size.Medium">
-                Delete Pages
-            </MudButton>
-        </MudStack>
-
-        <!-- Phase 2: Template Views -->
-        <MudText Typo="Typo.h6" Class="mb-3 mt-4" Color="Color.Default">Phase 2 — Template Views</MudText>
-        <MudStack Spacing="2" Class="mb-4">
-            <MudButton Variant="Variant.Filled" Color="Color.Default" StartIcon="@Icons.Material.Filled.TableView"
-                OnClick="@(() => RunJob("api/admin/mongo/create-template-views"))" Disabled="_isLoading" Size="Size.Medium">
-                2. Create Template Views
-            </MudButton>
-        </MudStack>
-
-        <!-- Phase 3: Timeline Events -->
-        <MudText Typo="Typo.h6" Class="mb-3 mt-4" Color="Color.Success">Phase 3 — Timeline Events</MudText>
-        <MudStack Spacing="2" Class="mb-4">
-            <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.Timeline"
-                OnClick="@(() => RunJob("api/admin/mongo/create-timeline-events-from-kg"))" Disabled="_isLoading" Size="Size.Medium">
-                3a. Build Timeline Events (from KG)
-            </MudButton>
-            <MudButton Variant="Variant.Outlined" Color="Color.Success" StartIcon="@Icons.Material.Filled.Storage"
-                OnClick="@(() => RunJob("api/admin/mongo/ensure-indexes"))" Disabled="_isLoading" Size="Size.Medium">
-                3b. Create Indexes
-            </MudButton>
-            <MudButton Variant="Variant.Outlined" Color="Color.Error" StartIcon="@Icons.Material.Filled.Delete"
-                OnClick="@(() => RunJob("api/admin/mongo/delete-timeline-events"))" Disabled="_isLoading" Size="Size.Medium">
-                Delete Timeline Events
-            </MudButton>
-        </MudStack>
-
-        <MudDivider Class="my-4" />
-
-        <!-- Phase 4: Article Chunks & Embeddings -->
-        <MudText Typo="Typo.h6" Class="mb-3 mt-4" Color="Color.Warning">Phase 4 — Article Chunks &amp; Embeddings</MudText>
-        <MudStack Spacing="2" Class="mb-4">
-            <MudButton Variant="Variant.Filled" Color="Color.Warning" StartIcon="@Icons.Material.Filled.Psychology"
-                OnClick="@(() => RunJob("api/admin/mongo/create-embeddings"))" Disabled="_isLoading" Size="Size.Medium">
-                4a. Run Article Chunking
-            </MudButton>
-            <MudButton Variant="Variant.Outlined" Color="Color.Warning" StartIcon="@Icons.Material.Filled.Storage"
-                OnClick="@(() => RunJob("api/admin/mongo/ensure-chunk-indexes"))" Disabled="_isLoading" Size="Size.Medium">
-                4b. Ensure Chunk Indexes
-            </MudButton>
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.TravelExplore"
-                OnClick="@(() => RunJob("api/admin/mongo/create-index-embeddings"))" Disabled="_isLoading" Size="Size.Medium">
-                4c. Create Vector Indexes
-            </MudButton>
-            <MudButton Variant="Variant.Text" Color="Color.Warning" StartIcon="@Icons.Material.Filled.Dashboard"
-                Href="/article-chunks" Size="Size.Medium">
-                View Chunks Dashboard
-            </MudButton>
-        </MudStack>
-
-        <MudDivider Class="my-4" />
-
-        <!-- Phase 5: Knowledge Graph -->
-        <MudText Typo="Typo.h6" Class="mb-3 mt-4" Color="Color.Info">Phase 5 — Knowledge Graph</MudText>
-        <MudStack Spacing="2" Class="mb-4">
-            <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.AccountTree"
-                OnClick="@(() => RunJob("api/admin/mongo/build-infobox-graph"))" Disabled="_isLoading" Size="Size.Medium">
-                5. Build Infobox Graph (deterministic — creates kg.* indexes too)
-            </MudButton>
-        </MudStack>
-
-        <!-- Phase 6: AI Character Timelines -->
-        <MudText Typo="Typo.h6" Class="mb-3 mt-4" Color="Color.Tertiary">Phase 6 — AI Character Timelines</MudText>
-        <MudStack Spacing="2" Class="mb-4">
-            <MudButton Variant="Variant.Filled" Color="Color.Tertiary" StartIcon="@Icons.Material.Filled.PersonSearch"
-                OnClick="@(() => RunJob("api/admin/mongo/create-character-timelines"))" Disabled="_isLoading" Size="Size.Medium">
-                6. Build Character Timelines
-            </MudButton>
-        </MudStack>
-
-        <MudDivider Class="my-4" />
-
-        <!-- Phase 8: Galaxy Map -->
-        <MudText Typo="Typo.h6" Class="mb-3 mt-4" Color="Color.Primary">Phase 8 — Galaxy Map</MudText>
-        <MudStack Spacing="2" Class="mb-4">
-            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Public"
-                OnClick="@(() => RunJob("api/admin/mongo/build-galaxy-map"))" Disabled="_isLoading" Size="Size.Medium">
-                8. Build Galaxy Map
-            </MudButton>
-            <MudText Typo="Typo.caption" Color="Color.Default">
-                Pre-computes territory control, event heatmap, and trade routes from the knowledge graph. Requires Phase 1 + 3 + 5.
-            </MudText>
-        </MudStack>
+            @if (phase.DividerAfter)
+            {
+                <MudDivider Class="my-4" />
+            }
+        }
     </MudPaper>
 
     <!-- Recurring Job Toggles -->
@@ -322,4 +233,80 @@
         }
         finally { _isLoading = false; }
     }
+
+    // === ETL pipeline sections (data-driven) ===
+
+    /// <summary>One dashboard item: a job button (<see cref="Endpoint"/>), a link button
+    /// (<see cref="Href"/>), or literal markup (<see cref="Content"/>).</summary>
+    record EtlAction(string Label, Color Color, string Icon, Variant Variant = Variant.Filled, string? Endpoint = null, string? Href = null, RenderFragment? Content = null)
+    {
+        public static EtlAction Markup(RenderFragment content) => new("", Color.Default, "", Content: content);
+    }
+
+    record EtlPhase(string Title, Color Color, EtlAction[] Actions, bool DividerAfter = false);
+
+    EtlPhase[]? _phases;
+    EtlPhase[] Phases => _phases ??=
+    [
+        new("Phase 1 — Pages", Color.Secondary,
+        [
+            new("1a. Download Pages", Color.Secondary, Icons.Material.Filled.CloudSync, Endpoint: "api/admin/download/pages"),
+            EtlAction.Markup(TemplateRow),
+            new("Delete Pages", Color.Error, Icons.Material.Filled.Delete, Variant.Outlined, Endpoint: "api/admin/mongo/delete-pages"),
+        ]),
+        new("Phase 2 — Template Views", Color.Default,
+        [
+            new("2. Create Template Views", Color.Default, Icons.Material.Filled.TableView, Endpoint: "api/admin/mongo/create-template-views"),
+        ]),
+        new("Phase 3 — Timeline Events", Color.Success,
+        [
+            new("3a. Build Timeline Events (from KG)", Color.Success, Icons.Material.Filled.Timeline, Endpoint: "api/admin/mongo/create-timeline-events-from-kg"),
+            new("3b. Create Indexes", Color.Success, Icons.Material.Filled.Storage, Variant.Outlined, Endpoint: "api/admin/mongo/ensure-indexes"),
+            new("Delete Timeline Events", Color.Error, Icons.Material.Filled.Delete, Variant.Outlined, Endpoint: "api/admin/mongo/delete-timeline-events"),
+        ], DividerAfter: true),
+        new("Phase 4 — Article Chunks & Embeddings", Color.Warning,
+        [
+            new("4a. Run Article Chunking", Color.Warning, Icons.Material.Filled.Psychology, Endpoint: "api/admin/mongo/create-embeddings"),
+            new("4b. Ensure Chunk Indexes", Color.Warning, Icons.Material.Filled.Storage, Variant.Outlined, Endpoint: "api/admin/mongo/ensure-chunk-indexes"),
+            new("4c. Create Vector Indexes", Color.Primary, Icons.Material.Filled.TravelExplore, Endpoint: "api/admin/mongo/create-index-embeddings"),
+            new("View Chunks Dashboard", Color.Warning, Icons.Material.Filled.Dashboard, Variant.Text, Href: "/article-chunks"),
+        ], DividerAfter: true),
+        new("Phase 5 — Knowledge Graph", Color.Info,
+        [
+            new("5. Build Infobox Graph (deterministic — creates kg.* indexes too)", Color.Success, Icons.Material.Filled.AccountTree, Endpoint: "api/admin/mongo/build-infobox-graph"),
+        ]),
+        new("Phase 6 — AI Character Timelines", Color.Tertiary,
+        [
+            new("6. Build Character Timelines", Color.Tertiary, Icons.Material.Filled.PersonSearch, Endpoint: "api/admin/mongo/create-character-timelines"),
+        ], DividerAfter: true),
+        new("Phase 8 — Galaxy Map", Color.Primary,
+        [
+            new("8. Build Galaxy Map", Color.Primary, Icons.Material.Filled.Public, Endpoint: "api/admin/mongo/build-galaxy-map"),
+            EtlAction.Markup(@<MudText Typo="Typo.caption" Color="Color.Default">
+                Pre-computes territory control, event heatmap, and trade routes from the knowledge graph. Requires Phase 1 + 3 + 5.
+            </MudText>),
+        ]),
+    ];
+
+    /// <summary>Phase-1 template picker + per-template redownload/reparse buttons.</summary>
+    RenderFragment TemplateRow => @<MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+        <MudSelect T="string" @bind-Value="_selectedTemplate" Label="Template" Variant="Variant.Outlined"
+            Dense="true" Style="max-width: 300px;" AnchorOrigin="Origin.BottomCenter">
+            @if (_templates is not null)
+            {
+                @foreach (var t in _templates)
+                {
+                    <MudSelectItem Value="@t.Template">@t.Template (@t.Count pages)</MudSelectItem>
+                }
+            }
+        </MudSelect>
+        <MudButton Variant="Variant.Filled" Color="Color.Secondary" StartIcon="@Icons.Material.Filled.Refresh"
+            OnClick="RedownloadTemplate" Disabled="@(_isLoading || string.IsNullOrEmpty(_selectedTemplate))" Size="Size.Medium">
+            1b. Redownload Template
+        </MudButton>
+        <MudButton Variant="Variant.Outlined" Color="Color.Secondary" StartIcon="@Icons.Material.Filled.Transform"
+            OnClick="ReparseInfoboxes" Disabled="@(_isLoading || string.IsNullOrEmpty(_selectedTemplate))" Size="Size.Medium">
+            1c. Reparse Infoboxes (no download)
+        </MudButton>
+    </MudStack>;
 }
