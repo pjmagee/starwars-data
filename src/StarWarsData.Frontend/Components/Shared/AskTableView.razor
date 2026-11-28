@@ -72,7 +72,7 @@
             if (!string.IsNullOrWhiteSpace(Descriptor.Search))
                 url += $"&Search={Uri.EscapeDataString(Descriptor.Search)}";
 
-            var result = await Http.GetFromJsonAsync<PagedResult>(url, ct);
+            var result = await Http.GetFromJsonAsync<PagedResult<Infobox>>(url, ct);
 
             return new TableData<Infobox>
             {

@@ -24,7 +24,7 @@ public class TimelineController : ControllerBase
     public async Task<List<Era>> GetEras([FromQuery] Continuity? continuity = null, CancellationToken ct = default) => await _timelineService.GetErasAsync(continuity, ct);
 
     [HttpGet("events")]
-    public async Task<GroupedTimelineResult?> GetTimelineEvents([FromQuery] TimelineQueryParams queryParams)
+    public async Task<PagedResult<GroupedTimelines>?> GetTimelineEvents([FromQuery] TimelineQueryParams queryParams)
     {
         var categories = queryParams.Categories;
         return await _timelineService.GetTimelineEvents(
@@ -52,7 +52,7 @@ public class TimelineController : ControllerBase
     }
 
     [HttpGet("categories/{category}/events")]
-    public async Task<GroupedTimelineResult?> GetCategoryTimelineEvents(
+    public async Task<PagedResult<GroupedTimelines>?> GetCategoryTimelineEvents(
         string category,
         [FromQuery] Continuity? continuity = null,
         [FromQuery] Realm? realm = null,

@@ -105,6 +105,26 @@ public class MapService
 
     // ══════════ SEARCH (still uses raw.pages for text search) ══════════
 
+    /// <summary>
+    /// Full-text search over raw pages constrained by <paramref name="core"/>, sorted by text score;
+    /// falls back to a case-insensitive title regex when the text search finds nothing.
+    /// </summary>
+    async Task<List<Page>> FindWithRegexFallbackAsync(FilterDefinition<Page> core, string term, string escaped, Continuity? continuity)
+    {
+        var textFilter = Builders<Page>.Filter.And(Builders<Page>.Filter.Text(term), core);
+        if (continuity.HasValue)
+            textFilter = Builders<Page>.Filter.And(textFilter, Builders<Page>.Filter.Eq(r => r.Continuity, continuity.Value));
+
+        var matches = await _pages.Find(textFilter).Sort(Builders<Page>.Sort.MetaTextScore("score")).Limit(50).ToListAsync();
+        if (matches.Count > 0)
+            return matches;
+
+        var regexFilter = Builders<Page>.Filter.And(Builders<Page>.Filter.Regex(PageBsonFields.Title, new BsonRegularExpression(escaped, "i")), core);
+        if (continuity.HasValue)
+            regexFilter = Builders<Page>.Filter.And(regexFilter, Builders<Page>.Filter.Eq(r => r.Continuity, continuity.Value));
+        return await _pages.Find(regexFilter).Limit(50).ToListAsync();
+    }
+
     public async Task<List<MapSearchResult>> SearchGridAsync(string term, Continuity? continuity = null)
     {
         term = MongoSafe.Sanitize(term);
@@ -113,25 +133,9 @@ public class MapService
         var seen = new HashSet<string>();
 
         // 1. Direct matches: entities WITH grid squares whose title or content matches
-        var directTextFilter = Builders<Page>.Filter.And(
-            Builders<Page>.Filter.Text(term),
-            Builders<Page>.Filter.ElemMatch<BsonDocument>("infobox.Data", new BsonDocument(InfoboxBsonFields.Label, InfoboxFieldLabels.GridSquare))
-        );
-        if (continuity.HasValue)
-            directTextFilter = Builders<Page>.Filter.And(directTextFilter, Builders<Page>.Filter.Eq(r => r.Continuity, continuity.Value));
+        var hasGridSquare = Builders<Page>.Filter.ElemMatch<BsonDocument>("infobox.Data", new BsonDocument(InfoboxBsonFields.Label, InfoboxFieldLabels.GridSquare));
+        var directMatches = await FindWithRegexFallbackAsync(hasGridSquare, term, escaped, continuity);
 
-        var directMatches = await _pages.Find(directTextFilter).Sort(Builders<Page>.Sort.MetaTextScore("score")).Limit(50).ToListAsync();
-
-        if (directMatches.Count == 0)
-        {
-            var directRegexFilter = Builders<Page>.Filter.And(
-                Builders<Page>.Filter.Regex(PageBsonFields.Title, new BsonRegularExpression(escaped, "i")),
-                Builders<Page>.Filter.ElemMatch<BsonDocument>("infobox.Data", new BsonDocument(InfoboxBsonFields.Label, InfoboxFieldLabels.GridSquare))
-            );
-            if (continuity.HasValue)
-                directRegexFilter = Builders<Page>.Filter.And(directRegexFilter, Builders<Page>.Filter.Eq(r => r.Continuity, continuity.Value));
-            directMatches = await _pages.Find(directRegexFilter).Limit(50).ToListAsync();
-        }
         foreach (var page in directMatches)
         {
             var gridSquare = GetFirstDataValue(page, InfoboxFieldLabels.GridSquare);
@@ -156,27 +160,12 @@ public class MapService
         }
 
         // 2. Indirect matches: entities WITHOUT grid squares — follow location references
-        var indirectTextFilter = Builders<Page>.Filter.And(
-            Builders<Page>.Filter.Text(term),
-            Builders<Page>.Filter.Not(Builders<Page>.Filter.ElemMatch<BsonDocument>("infobox.Data", new BsonDocument(InfoboxBsonFields.Label, InfoboxFieldLabels.GridSquare))),
-            Builders<Page>.Filter.Ne(PageBsonFields.Infobox, BsonNull.Value)
+        var indirectMatches = await FindWithRegexFallbackAsync(
+            Builders<Page>.Filter.And(Builders<Page>.Filter.Not(hasGridSquare), Builders<Page>.Filter.Ne(PageBsonFields.Infobox, BsonNull.Value)),
+            term,
+            escaped,
+            continuity
         );
-        if (continuity.HasValue)
-            indirectTextFilter = Builders<Page>.Filter.And(indirectTextFilter, Builders<Page>.Filter.Eq(r => r.Continuity, continuity.Value));
-
-        var indirectMatches = await _pages.Find(indirectTextFilter).Sort(Builders<Page>.Sort.MetaTextScore("score")).Limit(50).ToListAsync();
-
-        if (indirectMatches.Count == 0)
-        {
-            var indirectRegexFilter = Builders<Page>.Filter.And(
-                Builders<Page>.Filter.Regex(PageBsonFields.Title, new BsonRegularExpression(escaped, "i")),
-                Builders<Page>.Filter.Not(Builders<Page>.Filter.ElemMatch<BsonDocument>("infobox.Data", new BsonDocument(InfoboxBsonFields.Label, InfoboxFieldLabels.GridSquare))),
-                Builders<Page>.Filter.Ne(PageBsonFields.Infobox, BsonNull.Value)
-            );
-            if (continuity.HasValue)
-                indirectRegexFilter = Builders<Page>.Filter.And(indirectRegexFilter, Builders<Page>.Filter.Eq(r => r.Continuity, continuity.Value));
-            indirectMatches = await _pages.Find(indirectRegexFilter).Limit(50).ToListAsync();
-        }
 
         var locationRefs = new Dictionary<string, List<(int sourcePageId, string entityName, string label)>>();
         foreach (var page in indirectMatches)
@@ -271,7 +260,7 @@ public class MapService
         foreach (var page in pagesWithGrid)
         {
             var gridSquare = GetFirstDataValue(page, InfoboxFieldLabels.GridSquare);
-            if (!TryParseGridSquare(gridSquare, out var col, out var row))
+            if (!GridSquare.TryParse(gridSquare, out var col, out var row))
                 continue;
             if (!pageScores.TryGetValue(page.PageId, out var info))
                 continue;
@@ -325,7 +314,7 @@ public class MapService
                     if (seenPages.Contains(locPage.PageId))
                         continue;
                     var gridSquare = GetFirstDataValue(locPage, InfoboxFieldLabels.GridSquare);
-                    if (!TryParseGridSquare(gridSquare, out var col, out var row))
+                    if (!GridSquare.TryParse(gridSquare, out var col, out var row))
                         continue;
                     var sourcePage = noGridPages.FirstOrDefault(p =>
                         p.Infobox?.Data?.Any(d => LocationLabels.Contains(d.Label) && d.Links.Any(l => l.Content.Equals(locPage.Title, StringComparison.OrdinalIgnoreCase))) == true
@@ -353,25 +342,6 @@ public class MapService
         }
 
         return results.OrderByDescending(r => r.MatchType == "semantic" ? 1 : 0).ThenByDescending(r => r.Score).Take(limit).ToList();
-    }
-
-    static bool TryParseGridSquare(string? gridSquare, out int col, out int row)
-    {
-        col = 0;
-        row = 0;
-        if (string.IsNullOrWhiteSpace(gridSquare))
-            return false;
-        var parts = gridSquare.Split('-', 2);
-        if (parts.Length != 2)
-            return false;
-        var letter = parts[0].Trim().ToUpperInvariant();
-        if (letter.Length != 1 || letter[0] < 'A' || letter[0] > 'Z')
-            return false;
-        if (!int.TryParse(parts[1].Trim(), out var num) || num < 1 || num > 20)
-            return false;
-        col = letter[0] - 'A';
-        row = num - 1;
-        return true;
     }
 
     // ══════════ DEEP-LINK LOCATE ══════════
@@ -446,7 +416,7 @@ public class MapService
 
         int? col = null,
             row = null;
-        if (gridSquareSource is not null && TryParseGridSquare(gridSquareSource, out var c, out var r))
+        if (gridSquareSource is not null && GridSquare.TryParse(gridSquareSource, out var c, out var r))
         {
             col = c;
             row = r;
@@ -495,46 +465,8 @@ public class MapService
             .Project(Builders<GraphNode>.Projection.Include(n => n.PageId).Include(n => n.Name).Include("properties.Grid square").Include("properties.Titles"))
             .ToListAsync();
 
-        // ── Load edges for region/sector resolution ──
-        var systemIds = systemNodes.Select(n => n[MongoFields.Id].AsInt32).ToList();
-
-        var regionEdges = await _edges
-            .Find(
-                Builders<RelationshipEdge>.Filter.And(
-                    Builders<RelationshipEdge>.Filter.Eq(e => e.Label, KgLabels.InRegion),
-                    Builders<RelationshipEdge>.Filter.Eq(e => e.FromType, KgNodeTypes.System),
-                    Builders<RelationshipEdge>.Filter.Eq(e => e.ToType, KgNodeTypes.Region)
-                )
-            )
-            .Project(Builders<RelationshipEdge>.Projection.Include(e => e.FromId).Include(e => e.ToName))
-            .ToListAsync();
-
-        var sectorEdges = await _edges
-            .Find(
-                Builders<RelationshipEdge>.Filter.And(
-                    Builders<RelationshipEdge>.Filter.Eq(e => e.Label, KgLabels.InSector),
-                    Builders<RelationshipEdge>.Filter.Eq(e => e.FromType, KgNodeTypes.System),
-                    Builders<RelationshipEdge>.Filter.Eq(e => e.ToType, KgNodeTypes.Sector)
-                )
-            )
-            .Project(Builders<RelationshipEdge>.Projection.Include(e => e.FromId).Include(e => e.ToName))
-            .ToListAsync();
-
-        // Build lookups: systemId → region, systemId → sector
-        var systemToRegion = new Dictionary<int, string>();
-        foreach (var e in regionEdges)
-        {
-            var id = e[RelationshipEdgeBsonFields.FromId].AsInt32;
-            var region = NormalizeRegionName(e[RelationshipEdgeBsonFields.ToName].AsString);
-            systemToRegion.TryAdd(id, region);
-        }
-
-        var systemToSector = new Dictionary<int, string>();
-        foreach (var e in sectorEdges)
-        {
-            var id = e[RelationshipEdgeBsonFields.FromId].AsInt32;
-            systemToSector.TryAdd(id, e[RelationshipEdgeBsonFields.ToName].AsString);
-        }
+        // ── Region/sector resolution from kg.edges ──
+        var (systemToRegion, systemToSector) = await LoadSystemRegionSectorAsync();
 
         // ── Build spatial lookups ──
         var nameToGrid = new Dictionary<string, (int col, int row)>(StringComparer.OrdinalIgnoreCase);
@@ -551,7 +483,7 @@ public class MapService
             var name = doc[GraphNodeBsonFields.Name].AsString;
             var gridArr = doc["properties"]["Grid square"].AsBsonArray;
             var gridStr = gridArr.Count > 0 ? gridArr[0].AsString : null;
-            if (!TryParseGridSquare(gridStr, out var col, out var row))
+            if (!GridSquare.TryParse(gridStr, out var col, out var row))
                 continue;
 
             nameToGrid.TryAdd(name, (col, row));
@@ -601,7 +533,7 @@ public class MapService
             var name = doc[GraphNodeBsonFields.Name].AsString;
             var gridArr = doc["properties"]["Grid square"].AsBsonArray;
             var gridStr = gridArr.Count > 0 ? gridArr[0].AsString : null;
-            if (!TryParseGridSquare(gridStr, out var col, out var row))
+            if (!GridSquare.TryParse(gridStr, out var col, out var row))
                 continue;
             nameToGrid.TryAdd(name, (col, row));
             var cbPageId = doc[MongoFields.Id].AsInt32;
@@ -674,7 +606,7 @@ public class MapService
             {
                 var parts = Regex.Split(raw, @"[/,&]|\band\b", RegexOptions.IgnoreCase);
                 foreach (var part in parts)
-                    if (TryParseGridSquare(part.Trim(), out var c, out var r))
+                    if (GridSquare.TryParse(part.Trim(), out var c, out var r))
                         cells.Add((c, r));
             }
             if (cells.Count == 0)
@@ -756,32 +688,11 @@ public class MapService
     // ══════════ SYSTEMS (KG-backed) ══════════
 
     /// <summary>
-    /// Returns systems (with celestial bodies) within a grid range.
-    /// All data sourced from kg.nodes + kg.edges.
+    /// Load systemId → region (normalized) and systemId → sector lookups from the
+    /// System→Region / System→Sector edges in kg.edges. First edge per system wins.
     /// </summary>
-    public async Task<GalaxyGeographySystems> GetSystemsInRangeAsync(int minCol, int maxCol, int minRow, int maxRow, Continuity? continuity = null)
+    async Task<(Dictionary<int, string> Region, Dictionary<int, string> Sector)> LoadSystemRegionSectorAsync()
     {
-        // Load system nodes with grid squares
-        var sysFilter = Builders<GraphNode>.Filter.And(Builders<GraphNode>.Filter.Eq(n => n.Type, KgNodeTypes.System), Builders<GraphNode>.Filter.Exists("properties.Grid square"));
-        if (continuity.HasValue)
-            sysFilter = Builders<GraphNode>.Filter.And(sysFilter, Builders<GraphNode>.Filter.Eq(n => n.Continuity, continuity.Value));
-
-        var systemNodes = await _nodes.Find(sysFilter).ToListAsync();
-
-        // Filter to viewport
-        var inRange = new List<GraphNode>();
-        foreach (var node in systemNodes)
-        {
-            var gridStr = GetNodeProperty(node, InfoboxFieldLabels.GridSquare);
-            if (!TryParseGridSquare(gridStr, out var col, out var row))
-                continue;
-            if (col >= minCol && col <= maxCol && row >= minRow && row <= maxRow)
-                inRange.Add(node);
-        }
-
-        // Load region + sector edges for these systems
-        var inRangeIds = inRange.Select(n => n.PageId).ToHashSet();
-
         var regionEdges = await _edges
             .Find(
                 Builders<RelationshipEdge>.Filter.And(
@@ -804,21 +715,43 @@ public class MapService
             .Project(Builders<RelationshipEdge>.Projection.Include(e => e.FromId).Include(e => e.ToName))
             .ToListAsync();
 
-        var systemRegion = new Dictionary<int, string>();
+        var systemToRegion = new Dictionary<int, string>();
         foreach (var e in regionEdges)
+            systemToRegion.TryAdd(e[RelationshipEdgeBsonFields.FromId].AsInt32, NormalizeRegionName(e[RelationshipEdgeBsonFields.ToName].AsString));
+
+        var systemToSector = new Dictionary<int, string>();
+        foreach (var e in sectorEdges)
+            systemToSector.TryAdd(e[RelationshipEdgeBsonFields.FromId].AsInt32, e[RelationshipEdgeBsonFields.ToName].AsString);
+
+        return (systemToRegion, systemToSector);
+    }
+
+    /// <summary>
+    /// Returns systems (with celestial bodies) within a grid range.
+    /// All data sourced from kg.nodes + kg.edges.
+    /// </summary>
+    public async Task<GalaxyGeographySystems> GetSystemsInRangeAsync(int minCol, int maxCol, int minRow, int maxRow, Continuity? continuity = null)
+    {
+        // Load system nodes with grid squares
+        var sysFilter = Builders<GraphNode>.Filter.And(Builders<GraphNode>.Filter.Eq(n => n.Type, KgNodeTypes.System), Builders<GraphNode>.Filter.Exists("properties.Grid square"));
+        if (continuity.HasValue)
+            sysFilter = Builders<GraphNode>.Filter.And(sysFilter, Builders<GraphNode>.Filter.Eq(n => n.Continuity, continuity.Value));
+
+        var systemNodes = await _nodes.Find(sysFilter).ToListAsync();
+
+        // Filter to viewport
+        var inRange = new List<GraphNode>();
+        foreach (var node in systemNodes)
         {
-            var id = e[RelationshipEdgeBsonFields.FromId].AsInt32;
-            if (inRangeIds.Contains(id))
-                systemRegion.TryAdd(id, NormalizeRegionName(e[RelationshipEdgeBsonFields.ToName].AsString));
+            var gridStr = GetNodeProperty(node, InfoboxFieldLabels.GridSquare);
+            if (!GridSquare.TryParse(gridStr, out var col, out var row))
+                continue;
+            if (col >= minCol && col <= maxCol && row >= minRow && row <= maxRow)
+                inRange.Add(node);
         }
 
-        var systemSector = new Dictionary<int, string>();
-        foreach (var e in sectorEdges)
-        {
-            var id = e[RelationshipEdgeBsonFields.FromId].AsInt32;
-            if (inRangeIds.Contains(id))
-                systemSector.TryAdd(id, e[RelationshipEdgeBsonFields.ToName].AsString);
-        }
+        var inRangeIds = inRange.Select(n => n.PageId).ToHashSet();
+        var (systemRegion, systemSector) = await LoadSystemRegionSectorAsync();
 
         // Load orbited_by edges for celestial bodies
         var orbitEdges = await _edges
@@ -863,7 +796,7 @@ public class MapService
         foreach (var node in inRange)
         {
             var gridStr = GetNodeProperty(node, InfoboxFieldLabels.GridSquare);
-            if (!TryParseGridSquare(gridStr, out var col, out var row))
+            if (!GridSquare.TryParse(gridStr, out var col, out var row))
                 continue;
 
             var celestialBodies = new List<GeoCelestialBody>();

@@ -27,25 +27,7 @@ public class RecordService
     /// <summary>
     /// Returns distinct sanitized template names from Pages that have infoboxes.
     /// </summary>
-    public async Task<List<string>> GetCollectionNames(CancellationToken cancellationToken)
-    {
-        var pages = PagesCollection;
-        var pipeline = new[]
-        {
-            new BsonDocument("$match", new BsonDocument(PageBsonFields.Infobox, new BsonDocument("$ne", BsonNull.Value))),
-            new BsonDocument("$group", new BsonDocument(MongoFields.Id, "$" + PageBsonFields.InfoboxTemplate)),
-        };
-        var cursor = await pages.Aggregate<BsonDocument>(pipeline).ToListAsync(cancellationToken);
-        var names = cursor
-            .Select(d => d[MongoFields.Id].IsBsonNull ? null : d[MongoFields.Id].AsString)
-            .Where(n => !string.IsNullOrWhiteSpace(n))
-            .Select(n => SanitizeTemplateName(n!))
-            .Where(n => n != "Unknown")
-            .Distinct()
-            .OrderBy(x => x)
-            .ToList();
-        return names;
-    }
+    public Task<List<string>> GetCollectionNames(CancellationToken cancellationToken) => GetFilteredCollectionNames(null, null, cancellationToken);
 
     public async Task<Page?> GetPageById(int pageId, CancellationToken cancellationToken)
     {
@@ -114,7 +96,7 @@ public class RecordService
         }
     }
 
-    public async Task<PagedResult> GetCollectionResult(
+    public async Task<PagedResult<Infobox>> GetCollectionResult(
         string collectionName,
         string? searchText = null,
         int page = 1,
@@ -138,7 +120,7 @@ public class RecordService
             var total = await pages.CountDocumentsAsync(baseFilter, cancellationToken: token);
             var data = await pages.Find(baseFilter).Skip((page - 1) * pageSize).Limit(pageSize).ToListAsync(token);
 
-            return new PagedResult
+            return new PagedResult<Infobox>
             {
                 Total = (int)total,
                 Size = pageSize,
@@ -161,7 +143,7 @@ public class RecordService
             textData = await pages.Find(regexFilter).Skip((page - 1) * pageSize).Limit(pageSize).ToListAsync(token);
         }
 
-        return new PagedResult
+        return new PagedResult<Infobox>
         {
             Total = (int)textTotal,
             Size = pageSize,
@@ -379,18 +361,6 @@ public class RecordService
         }
 
         _logger.LogInformation("All indexes created successfully");
-    }
-
-    public async Task<List<string>> GetTimelineCategories(CancellationToken cancellationToken = default)
-    {
-        var db = _mongoClient.GetDatabase(_settingsOptions.DatabaseName);
-        var names = await db.ListCollectionNamesAsync(cancellationToken: cancellationToken);
-        List<string> results = (await names.ToListAsync(cancellationToken))
-            .Where(n => n.StartsWith(Collections.TimelinePrefix))
-            .Select(n => n[Collections.TimelinePrefix.Length..])
-            .OrderBy(x => x)
-            .ToList();
-        return results;
     }
 
     /// <summary>

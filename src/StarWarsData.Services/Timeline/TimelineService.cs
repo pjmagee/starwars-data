@@ -25,7 +25,7 @@ public class TimelineService
         _timelineEventsDb = mongoClient.GetDatabase(settingsOptions.Value.DatabaseName);
     }
 
-    public async Task<GroupedTimelineResult> GetTimelineEvents(
+    public async Task<PagedResult<GroupedTimelines>> GetTimelineEvents(
         IList<string> templates,
         Continuity? continuity = null,
         Realm? realm = null,
@@ -46,7 +46,7 @@ public class TimelineService
         var collectionsToQuery = templates.Any() ? availableCollections.Where(c => templates.Contains(c)).ToList() : availableCollections;
 
         if (!collectionsToQuery.Any())
-            return new GroupedTimelineResult
+            return new PagedResult<GroupedTimelines>
             {
                 Total = 0,
                 Size = pageSize,
@@ -222,7 +222,7 @@ public class TimelineService
         var result = await baseCollection.Aggregate<BsonDocument>(pipeline.ToArray()).FirstOrDefaultAsync();
 
         if (result == null)
-            return new GroupedTimelineResult
+            return new PagedResult<GroupedTimelines>
             {
                 Total = 0,
                 Size = pageSize,
@@ -237,7 +237,7 @@ public class TimelineService
         // Group by year
         var groupedByYear = pagedEvents.GroupBy(x => x.DisplayYear).Select(x => new GroupedTimelines { Events = x.ToList(), Year = x.Key });
 
-        return new GroupedTimelineResult
+        return new PagedResult<GroupedTimelines>
         {
             Total = totalCount,
             Size = pageSize,
@@ -253,7 +253,7 @@ public class TimelineService
         return collections.Select(_templateHelper.GetTemplateFromUri).Distinct().OrderBy(x => x).ToList();
     }
 
-    public async Task<GroupedTimelineResult> GetCategoryTimelineEvents(string category, Continuity? continuity = null, Realm? realm = null, int page = 1, int pageSize = 20)
+    public async Task<PagedResult<GroupedTimelines>> GetCategoryTimelineEvents(string category, Continuity? continuity = null, Realm? realm = null, int page = 1, int pageSize = 20)
     {
         var categoryCollection = _timelineEventsDb.GetCollection<TimelineEvent>(Collections.TimelinePrefix + category);
 
@@ -266,33 +266,14 @@ public class TimelineService
 
         var timelineEventDocuments = await categoryCollection.Find(combinedFilter).Sort(sort).Skip((page - 1) * pageSize).Limit(pageSize).ToListAsync();
 
-        var timelineEvents = timelineEventDocuments
-            .Select(doc => new TimelineEvent
-            {
-                Title = doc.Title,
-                Template = doc.Template,
-                TemplateUri = doc.TemplateUri,
-                ImageUrl = doc.ImageUrl,
-                Demarcation = doc.Demarcation,
-                Year = doc.Year,
-                Calendar = doc.Calendar,
-                RealYear = doc.RealYear,
-                Properties = doc.Properties,
-                DateEvent = doc.DateEvent,
-                Continuity = doc.Continuity,
-                Realm = doc.Realm,
-                PageId = doc.PageId,
-                WikiUrl = doc.WikiUrl,
-            })
-            .ToList();
-
+        var timelineEvents = timelineEventDocuments;
         timelineEvents.Sort();
 
         var groupedByYear = timelineEvents.GroupBy(x => x.DisplayYear).Select(x => new GroupedTimelines { Events = x.ToList(), Year = x.Key });
 
         var total = await categoryCollection.CountDocumentsAsync(combinedFilter);
 
-        return new GroupedTimelineResult
+        return new PagedResult<GroupedTimelines>
         {
             Total = (int)total,
             Size = pageSize,
@@ -392,43 +373,6 @@ public class TimelineService
     /// e.g. 19 BBY = -19, 4 ABY = 4, 0 BBY = 0
     /// </summary>
     static double ToLinearYear(float year, Demarcation demarcation) => demarcation == Demarcation.Bby ? -year : year;
-
-    /// <summary>
-    /// Builds a MongoDB filter that matches timeline events within a year range.
-    /// Uses the $expr operator to compute a linear year from Demarcation and Year fields.
-    /// </summary>
-    static FilterDefinition<TimelineEvent> BuildYearRangeFilter(float fromYear, Demarcation fromDemarcation, float toYear, Demarcation toDemarcation)
-    {
-        var linearFrom = ToLinearYear(fromYear, fromDemarcation);
-        var linearTo = ToLinearYear(toYear, toDemarcation);
-
-        // Ensure from <= to on the linear scale
-        if (linearFrom > linearTo)
-            (linearFrom, linearTo) = (linearTo, linearFrom);
-
-        // Build an $expr that computes a linear year:
-        // if Demarcation == "Bby" then -Year else Year
-        // then checks linearFrom <= linearYear <= linearTo
-        var linearYearExpr = new BsonDocument(
-            "$cond",
-            new BsonArray { new BsonDocument("$eq", new BsonArray { "$Demarcation", "Bby" }), new BsonDocument("$multiply", new BsonArray { "$Year", -1 }), "$Year" }
-        );
-
-        var expr = new BsonDocument(
-            "$expr",
-            new BsonDocument(
-                "$and",
-                new BsonArray
-                {
-                    new BsonDocument("$ne", new BsonArray { "$Year", BsonNull.Value }),
-                    new BsonDocument("$gte", new BsonArray { linearYearExpr, linearFrom }),
-                    new BsonDocument("$lte", new BsonArray { linearYearExpr, linearTo }),
-                }
-            )
-        );
-
-        return new BsonDocumentFilterDefinition<TimelineEvent>(expr);
-    }
 
     /// <summary>
     /// Look up a knowledge-graph node's temporal anchor for the /timeline/{nodeId} route.
