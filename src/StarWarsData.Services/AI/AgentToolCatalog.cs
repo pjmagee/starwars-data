@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.AI;
 using ModelContextProtocol.Client;
 using OpenAI;
+using StarWarsData.Models;
 using StarWarsData.Services;
 
 namespace StarWarsData.Services.AI;
@@ -61,10 +62,15 @@ public static class AgentToolCatalog
 
     /// <summary>
     /// Creates the lightweight classifier chat client used for the StarWarsTopicGuardrail.
-    /// Always uses the server key (gpt-5.4-mini) with OTel.
+    /// Always uses the server key (never BYOK) with OTel. Model = <see cref="SettingsOptions.ClassifierModel"/>,
+    /// effort = <see cref="SettingsOptions.ClassifierReasoningEffort"/> — fixed, never raised by a
+    /// "Think harder" request (ADR-012).
     /// </summary>
-    public static IChatClient CreateClassifier(OpenAIClient openAiClient)
+    public static IChatClient CreateClassifier(OpenAIClient openAiClient, SettingsOptions settings)
     {
-        return new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient("gpt-5.4-mini")).UseOpenTelemetry(configure: t => t.EnableSensitiveData = true).Build();
+        return new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient(settings.ClassifierModel))
+            .Use(inner => new ReasoningEffortChatClient(inner, settings.ClassifierReasoningEffort))
+            .UseOpenTelemetry(configure: t => t.EnableSensitiveData = true)
+            .Build();
     }
 }

@@ -54,7 +54,7 @@ public class ArticleChunk
     [BsonRepresentation(BsonType.String)]
     public Realm Realm { get; set; } = Realm.Unknown;
 
-    /// <summary>The embedding vector (text-embedding-3-small, 1536 dimensions).</summary>
+    /// <summary>The embedding vector (<c>Settings.EmbeddingModel</c>, <c>Settings.EmbeddingDimensions</c> — text-embedding-3-small / 1536 by default).</summary>
     [BsonElement("embedding")]
     public float[] Embedding { get; set; } = [];
 

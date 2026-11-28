@@ -51,11 +51,12 @@ Bumping: follow CLAUDE.md § Updating NuGet Packages. Agent Framework packages m
 
 Defined in [src/StarWarsData.ApiService/Program.cs](src/StarWarsData.ApiService/Program.cs):
 - Routes: `POST /kernel/stream` (AskAIAgent) and `POST /copilot/stream` (CopilotAgent) via `app.MapAGUIServer(...)` (renamed from `MapAGUI` in Agent Framework 1.28; services registered with `AddAGUIServer()`).
-- Rate-limit middleware: lines 179–200. Configured by `RateLimitAnonymous` / `RateLimitAuthenticated` / `RateLimitWindowMinutes` in [Settings.cs](src/StarWarsData.Models/Settings.cs) lines 105–112.
-- `IChatClient` registered: lines 110–112 (`gpt-5.4-mini` default model).
-- `ByokChatClient` (Bring-Your-Own-Key) wrapper: lines 61–66.
-- `AIAgent` registered as singleton: line 144.
-- Topic guardrail wired around the agent at lines 143–144.
+- `[CONTINUITY:][PAGE:][SUBJECT:][EFFORT:]` envelope parser: `app.Use(AguiEnvelopeParserMiddleware.InvokeAsync)` (line 159).
+- Rate-limit middleware: lines 163–215 (weighted for "Think harder" via `ThinkHarderPolicy.RateLimitWeight`, OTel `starwars.reasoning_effort` tag). Configured by `RateLimitAnonymous` / `RateLimitAuthenticated` / `RateLimitWindowMinutes` / `ThinkHarderRateLimitWeight` in [Settings.cs](src/StarWarsData.Models/Settings.cs) lines 98–105 and 172–181.
+- `GET /api/ai/status` (AI health + `thinkHarderAvailable` / `thinkHarderEffort` / `thinkHarderRateLimitWeight`): line 137.
+- Default `IChatClient` registered: lines 79–83 (`Settings.OpenAiModel`).
+- `ByokChatClient` (Bring-Your-Own-Key) wrapper: lines 37–52.
+- `AIAgent`s registered as keyed singletons: lines 112–113. Topic guardrail + `ReasoningEffortChatClient` are wired inside `AskAIAgent.Build()` / `CopilotAgent.Build()`.
 
 ## MongoDB MCP integration
 
@@ -109,9 +110,10 @@ Mixed server + client (page-control) tool calls in one model iteration are handl
 # Settings
 
 [src/StarWarsData.Models/Settings.cs](src/StarWarsData.Models/Settings.cs):
-- Lines 26–50: model names — `OpenAiModel` (gpt-5.4-mini), `CharacterTimelineModel` (gpt-5.4), `RelationshipAnalystModel`, `HolocronModel`. Pin per-feature.
-- Lines 64–97: Holocron settings (read-only from your perspective — owned by kg-expert).
-- Lines 105–112: Rate limit knobs.
+- Lines 38–105: per-surface model + reasoning-effort policy ([ADR-012](eng/adr/012-per-surface-openai-model-and-reasoning-effort-policy.md)) — `OpenAiModel`, `ClassifierModel`, `EmbeddingModel`, `EmbeddingDimensions`, `*ReasoningEffort` per surface (default `"none"` = not sent), `ThinkHarderReasoningEffort`, `MaxRequestReasoningEffort`, `ThinkHarderRateLimitWeight`. Never hardcode a model id or set `ChatOptions.Reasoning` directly — go through `ReasoningEffortOptions` / `ReasoningEffortChatClient`.
+- Line 110: `CharacterTimelineModel` (gpt-5.4).
+- Lines 112–166: Holocron settings incl. `HolocronModel` (now the model actually called via the keyed `"holocron"` `IChatClient`) — read-only from your perspective, owned by kg-expert.
+- Lines 172–181: Rate limit knobs.
 
 # Tests
 
@@ -148,8 +150,8 @@ For new toolkit logic that doesn't require a live LLM, prefer Integration tier w
 | Agent construction / tool registration | `AskAIAgent.cs` lines 37–106; the `/microsoft-agent-framework` skill |
 | Workflow executor (non-Holocron) | [Design-018](specs/018-kg-enrichments-architecture/spec.md), [ADR-006](eng/adr/006-long-running-ai-workflow-pipelines.md) (the canonical long-running workflow ADR), one of the CharacterTimelines executors as a shape reference |
 | AGUI / streaming | `ApiService/Program.cs` (`AddAGUIServer`, `MapAGUIServer`, rate-limit middleware); `AguiWireContractTests` |
-| Rate limiting | `Program.cs` lines 179–200; `Settings.cs` 105–112 |
-| Model selection / temperature / cost | `Settings.cs` 26–50 |
+| Rate limiting | `Program.cs` lines 163–215; `Settings.cs` 98–105, 172–181; `SlidingWindowRateLimiter.TryAcquire(…, weight)` |
+| Model selection / reasoning effort / cost | `Settings.cs` 38–110; [ADR-012](eng/adr/012-per-surface-openai-model-and-reasoning-effort-policy.md); `Services/AI/ReasoningEffortOptions.cs` |
 
 # Report-back format
 

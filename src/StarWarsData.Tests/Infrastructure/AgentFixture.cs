@@ -78,7 +78,7 @@ public static class AgentFixture
             // Use the same real embedding model production wires up so semantic_search
             // calls actually hit the Atlas vector index over real data instead of crashing
             // (NoOp returned a 1-dim zero vector which the vector index rejects).
-            var embedder = openAiClient.GetEmbeddingClient("text-embedding-3-small").AsIEmbeddingGenerator();
+            var embedder = openAiClient.GetEmbeddingClient(settings.Value.EmbeddingModel).AsIEmbeddingGenerator();
             var semanticSearch = new SemanticSearchService(mongoClient, settings, embedder, NullLogger<SemanticSearchService>.Instance);
             var graphRag = new GraphRAGToolkit(kgService, semanticSearch, mongoClient, databaseName);
             var components = new ComponentToolkit();
@@ -105,7 +105,7 @@ public static class AgentFixture
             _components = components;
             _graphRag = graphRag;
             _tools = tools;
-            _evaluatorClient = new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient("gpt-5.4-mini")).Build();
+            _evaluatorClient = new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient(settings.Value.OpenAiModel)).Build();
             DatabaseName = databaseName;
         }
         finally
@@ -137,7 +137,7 @@ public static class AgentFixture
     {
         await EnsureInitializedAsync();
 
-        var chatClient = new ChatClientBuilder(_openAiClient!.GetResponsesClient().AsIChatClient("gpt-5.4-mini"))
+        var chatClient = new ChatClientBuilder(_openAiClient!.GetResponsesClient().AsIChatClient(new SettingsOptions().OpenAiModel))
             .UseFunctionInvocation(configure: c =>
             {
                 c.MaximumIterationsPerRequest = 12;

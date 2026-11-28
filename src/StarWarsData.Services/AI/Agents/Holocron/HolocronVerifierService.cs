@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MongoDB.Bson;
@@ -44,7 +45,12 @@ public sealed class HolocronVerifierService
     readonly IMongoCollection<GraphNode> _nodes;
     readonly ILogger<HolocronVerifierService> _logger;
 
-    public HolocronVerifierService(IChatClient chatClient, IMongoClient mongoClient, IOptions<SettingsOptions> settings, ILogger<HolocronVerifierService> logger)
+    public HolocronVerifierService(
+        [FromKeyedServices(HostingExtensions.HolocronChatClientKey)] IChatClient chatClient,
+        IMongoClient mongoClient,
+        IOptions<SettingsOptions> settings,
+        ILogger<HolocronVerifierService> logger
+    )
     {
         _chatClient = chatClient;
         var db = mongoClient.GetDatabase(settings.Value.DatabaseName);

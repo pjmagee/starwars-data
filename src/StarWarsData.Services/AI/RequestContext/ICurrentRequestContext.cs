@@ -27,6 +27,13 @@ public interface ICurrentRequestContext
 
     /// <summary>Page id of the subject from the message envelope, when set.</summary>
     int? SubjectId { get; }
+
+    /// <summary>
+    /// User-REQUESTED reasoning effort from the <c>[EFFORT: low|medium|high]</c> envelope tag
+    /// ("Think harder"), canonical lower-case, or null when absent/invalid. Untrusted: the
+    /// effective effort is decided server-side by <c>ReasoningEffortChatClient</c> (ADR-012).
+    /// </summary>
+    string? ReasoningEffort { get; }
 }
 
 /// <summary>
@@ -41,4 +48,5 @@ public sealed class CurrentRequestContext : ICurrentRequestContext
     public Realm? Realm { get; set; }
     public string? Page { get; set; }
     public int? SubjectId { get; set; }
+    public string? ReasoningEffort { get; set; }
 }

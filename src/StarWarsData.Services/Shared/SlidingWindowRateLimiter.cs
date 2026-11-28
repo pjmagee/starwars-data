@@ -11,9 +11,15 @@ public class SlidingWindowRateLimiter(int anonymousLimit, int authenticatedLimit
     readonly TimeProvider _time = timeProvider ?? TimeProvider.System;
     readonly ConcurrentDictionary<string, List<DateTime>> _requests = new();
 
-    public RateLimitResult TryAcquire(string clientId, bool isAuthenticated)
+    /// <summary>
+    /// Tries to consume <paramref name="weight"/> units (default 1) from the client's window.
+    /// A weighted request is admitted only if ALL its units fit — e.g. a "Think harder" request
+    /// (weight 2, ADR-012) with one unit left is rejected and consumes nothing.
+    /// </summary>
+    public RateLimitResult TryAcquire(string clientId, bool isAuthenticated, int weight = 1)
     {
         var limit = isAuthenticated ? authenticatedLimit : anonymousLimit;
+        weight = Math.Max(1, weight);
 
         // 0 = unlimited
         if (limit <= 0)
@@ -28,14 +34,18 @@ public class SlidingWindowRateLimiter(int anonymousLimit, int authenticatedLimit
         {
             timestamps.RemoveAll(t => t < cutoff);
 
-            if (timestamps.Count >= limit)
+            if (timestamps.Count + weight > limit)
             {
-                var oldestInWindow = timestamps.Min();
-                var retryAfter = oldestInWindow + window - now;
-                return new RateLimitResult(false, limit, 0, retryAfter);
+                // Wait until enough units expire for this request to fit (a weight larger
+                // than the limit can never fit — report the full window).
+                var sorted = timestamps.Order().ToList();
+                var mustExpire = timestamps.Count + weight - limit;
+                var retryAfter = mustExpire <= sorted.Count ? sorted[mustExpire - 1] + window - now : window;
+                return new RateLimitResult(false, limit, Math.Max(0, limit - timestamps.Count), retryAfter);
             }
 
-            timestamps.Add(now);
+            for (var i = 0; i < weight; i++)
+                timestamps.Add(now);
             return new RateLimitResult(true, limit, limit - timestamps.Count, null);
         }
     }

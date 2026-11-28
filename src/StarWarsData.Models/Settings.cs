@@ -35,7 +35,74 @@ public class SettingsOptions
     /// </summary>
     public string? OpenAiAdminKey { get; set; }
 
+    /// <summary>
+    /// Chat model for the interactive agents (AskAI <c>/kernel/stream</c>, Copilot
+    /// <c>/copilot/stream</c>, incl. the BYOK path), the ApiService default <c>IChatClient</c>
+    /// (chat-title summarisation) and the Admin default <c>IChatClient</c> (SuggestionAgent).
+    /// See ADR-012.
+    /// </summary>
     public string OpenAiModel { get; set; } = "gpt-5.4-mini";
+
+    // ── Per-surface model + reasoning-effort policy (ADR-012, issue #42) ──
+    // Reasoning-effort values: "none" | "low" | "medium" | "high" | "xhigh" (case-insensitive).
+    // "none" and empty/null BOTH mean "do not send reasoning.effort" — the request is
+    // byte-identical to the pre-#42 behaviour and the model's own default applies, which
+    // is `none` for the gpt-5.4 family. Revisit when switching to a model whose default
+    // effort is not `none` (e.g. gpt-6-luna defaults to `medium`) — see ADR-012.
+
+    /// <summary>Model for the topic-guardrail classifier (always the server key, never BYOK).</summary>
+    public string ClassifierModel { get; set; } = "gpt-5.4-mini";
+
+    /// <summary>
+    /// Embedding model used by article chunking (Phase 4) and semantic search queries.
+    /// Changing this requires a full re-embed of <c>search.chunks</c> plus a vector-index rebuild.
+    /// </summary>
+    public string EmbeddingModel { get; set; } = "text-embedding-3-small";
+
+    /// <summary>
+    /// Vector length of <see cref="EmbeddingModel"/>. Used for the <c>chunks_vector_index</c>
+    /// <c>numDimensions</c> and the zero-vector placeholder. It is NOT sent to OpenAI (the
+    /// model's native size is used), so it must match the model: 1536 for
+    /// <c>text-embedding-3-small</c>. Changing it requires a re-embed + index rebuild.
+    /// </summary>
+    public int EmbeddingDimensions { get; set; } = 1536;
+
+    /// <summary>Default reasoning effort for the AskAI agent (<c>/kernel/stream</c>). "none" = not sent.</summary>
+    public string? AskReasoningEffort { get; set; } = "none";
+
+    /// <summary>Default reasoning effort for the Copilot agent (<c>/copilot/stream</c>). "none" = not sent.</summary>
+    public string? CopilotReasoningEffort { get; set; } = "none";
+
+    /// <summary>
+    /// Reasoning effort for the topic-guardrail classifier. Never raised by a "Think harder"
+    /// request. "none" = not sent.
+    /// </summary>
+    public string? ClassifierReasoningEffort { get; set; } = "none";
+
+    /// <summary>Reasoning effort for Holocron enhancement + verifier calls. "none" = not sent.</summary>
+    public string? HolocronReasoningEffort { get; set; } = "none";
+
+    /// <summary>Reasoning effort for character-timeline generation (Phase 6). "none" = not sent.</summary>
+    public string? CharacterTimelineReasoningEffort { get; set; } = "none";
+
+    /// <summary>
+    /// The effort the UI's "Think harder" toggle requests via the <c>[EFFORT: x]</c> envelope tag
+    /// (advertised on <c>GET /api/ai/status</c> as <c>thinkHarderEffort</c>).
+    /// </summary>
+    public string ThinkHarderReasoningEffort { get; set; } = "high";
+
+    /// <summary>
+    /// Server-side ceiling for a per-request <c>[EFFORT: x]</c> elevation. A requested effort
+    /// above this is clamped down to it. Only authenticated (incl. BYOK) requests may elevate;
+    /// anonymous requests always run at the surface default.
+    /// </summary>
+    public string MaxRequestReasoningEffort { get; set; } = "high";
+
+    /// <summary>
+    /// Rate-limit units a "Think harder" (elevated-effort) request consumes against
+    /// <see cref="RateLimitAuthenticated"/>. BYOK users and admins remain exempt.
+    /// </summary>
+    public int ThinkHarderRateLimitWeight { get; set; } = 2;
 
     /// <summary>
     /// The model to use for character timeline generation (needs large context window)
@@ -52,8 +119,14 @@ public class SettingsOptions
     /// </summary>
     public bool HolocronEnabled { get; set; } = true;
 
-    /// <summary>The model used for Holocron enhancement calls. Reasoning-capable model recommended.</summary>
-    public string HolocronModel { get; set; } = "gpt-5.4";
+    /// <summary>
+    /// The model Holocron enhancement + verifier calls are sent to (keyed <c>"holocron"</c>
+    /// <c>IChatClient</c>) AND the value written to enrichment provenance (<c>ModelId</c>).
+    /// Before ADR-012 this defaulted to <c>"gpt-5.4"</c> but was provenance-only — the calls
+    /// actually went to gpt-5.4-mini, so historical <c>ModelId = "gpt-5.4"</c> records were
+    /// really produced by gpt-5.4-mini.
+    /// </summary>
+    public string HolocronModel { get; set; } = "gpt-5.4-mini";
 
     /// <summary>Number of nodes to enhance per daily pass. Kept low while we observe behaviour on dev.</summary>
     public int HolocronNodesPerPass { get; set; } = 10;
