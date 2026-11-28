@@ -221,7 +221,6 @@
             return;
 
         _holocronRunning = true;
-        StateHasChanged();
         try
         {
             var parameters = new DialogParameters<StarWarsData.Frontend.Components.Shared.HolocronProgressDialog>
@@ -255,7 +254,6 @@
         finally
         {
             _holocronRunning = false;
-            StateHasChanged();
         }
     }
 
@@ -571,7 +569,6 @@
 
             var stats = await _graphViewer.ExpandWithDataAsync(result, entity.id);
             _graphStats = stats;
-            StateHasChanged();
         }
         catch (Exception ex)
         {

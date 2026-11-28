@@ -521,7 +521,10 @@
     {
         if (firstRender)
         {
-            _jsModule = await JS.InvokeAsync<IJSObjectReference>("import", "./js/infinite-scroll.js");
+            var imported = await JS.TryInvokeAsync<IJSObjectReference>("import", "./js/infinite-scroll.js");
+            if (!imported.Succeeded)
+                return; // circuit gone before the module loaded
+            _jsModule = imported.Value;
             _dotNetRef = DotNetObjectReference.Create(this);
         }
 
@@ -567,7 +570,7 @@
 
     private async Task ScrollToTop()
     {
-        await JS.InvokeVoidAsync("eval", "document.querySelector('.timeline-maximized')?.scrollTo({top: 0, behavior: 'smooth'})");
+        await JS.TryInvokeVoidAsync("eval", "document.querySelector('.timeline-maximized')?.scrollTo({top: 0, behavior: 'smooth'})");
     }
 
     public async ValueTask DisposeAsync()

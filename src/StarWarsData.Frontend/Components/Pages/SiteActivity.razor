@@ -167,7 +167,6 @@
         _corpus = null;
         _recentPages = null;
         _recentChunks = null;
-        StateHasChanged();
         try
         {
             _corpus = await Api.GetFromJsonAsync<CorpusStatsDto>("api/stats/corpus");

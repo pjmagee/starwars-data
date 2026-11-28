@@ -432,10 +432,13 @@
             await SubmitAsync();
     }
 
-    private void UseSuggestion(string prompt)
+    // Awaited (not fire-and-forget) so SubmitAsync runs inside the click's EventCallback:
+    // ComponentBase then renders at its first await and on completion, which is what
+    // makes SubmitAsync's own StateHasChanged calls redundant (BL0012).
+    private async Task UseSuggestion(string prompt)
     {
         _model.Prompt = prompt;
-        _ = InvokeAsync(SubmitAsync);
+        await SubmitAsync();
     }
 
     private void ResetConversation()
@@ -445,7 +448,6 @@
         _assistantByMessageId.Clear();
         _breadcrumbByCallId.Clear();
         _model = new CopilotModel();
-        StateHasChanged();
     }
 
     private async Task SubmitAsync()
@@ -455,7 +457,6 @@
         var userPrompt = _model.Prompt.Trim();
         _model.Prompt = "";
         _loading = true;
-        StateHasChanged();
 
         _conversation.Add(new Msg { Role = Role.User, Text = userPrompt });
 
