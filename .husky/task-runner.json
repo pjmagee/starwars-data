@@ -1,0 +1,27 @@
+{
+  "$schema": "https://alirezanet.github.io/Husky.Net/schema.json",
+  "variables": [],
+  "tasks": [
+    {
+      "name": "csharpier-format-staged",
+      "group": "pre-commit",
+      "command": "dotnet",
+      "args": ["csharpier", "format", "${staged}"],
+      "include": ["src/**/*.cs"]
+    },
+    {
+      "name": "restage-formatted",
+      "group": "pre-commit",
+      "command": "git",
+      "args": ["add", "${staged}"],
+      "include": ["src/**/*.cs"]
+    },
+    {
+      "name": "unit-tests",
+      "group": "pre-commit",
+      "command": "dotnet",
+      "args": ["test", "--project", "src/StarWarsData.Tests", "--filter", "TestCategory=Unit"],
+      "include": ["src/**/*.cs", "src/**/*.razor", "src/**/*.csproj", "src/**/*.props", "global.json"]
+    }
+  ]
+}

@@ -407,21 +407,21 @@
     private async Task SetTextSize(string size)
     {
         _textSize = size;
-        await JS.InvokeVoidAsync("swSetTextSize", size);
+        await JS.TryInvokeVoidAsync("swSetTextSize", size);
     }
 
     private async Task SetTheme(SwTheme theme)
     {
         _selectedTheme = theme;
         _theme = BuildTheme(_selectedTheme);
-        await JS.InvokeVoidAsync("swSetTheme", theme.Id());
+        await JS.TryInvokeVoidAsync("swSetTheme", theme.Id());
         StateHasChanged();
     }
 
     private async Task ToggleAurebesh()
     {
         _aurebesh = !_aurebesh;
-        await JS.InvokeVoidAsync("swSetAurebesh", _aurebesh);
+        await JS.TryInvokeVoidAsync("swSetAurebesh", _aurebesh);
     }
 
     private static MudTheme BuildTheme(SwTheme theme)

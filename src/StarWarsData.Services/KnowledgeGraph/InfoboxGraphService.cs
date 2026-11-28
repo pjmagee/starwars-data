@@ -41,7 +41,6 @@ public class InfoboxGraphService
         _unknownBuilder = unknownBuilder;
     }
 
-
     /// <summary>
     /// Build the knowledge graph from all pages with infoboxes.
     /// Creates GraphNode documents (with properties) and RelationshipEdge documents (for links).
@@ -633,13 +632,7 @@ public class InfoboxGraphService
 
         var cursor = await _pages
             .Find(FilterDefinition<Page>.Empty)
-            .Project(
-                Builders<Page>
-                    .Projection.Include(p => p.PageId)
-                    .Include(p => p.Title)
-                    .Include(p => p.WikiUrl)
-                    .Include(PageBsonFields.InfoboxTemplate)
-            )
+            .Project(Builders<Page>.Projection.Include(p => p.PageId).Include(p => p.Title).Include(p => p.WikiUrl).Include(PageBsonFields.InfoboxTemplate))
             .ToCursorAsync(ct);
 
         while (await cursor.MoveNextAsync(ct))
@@ -660,10 +653,7 @@ public class InfoboxGraphService
                     continue;
 
                 var infoboxDoc = doc[PageBsonFields.Infobox].AsBsonDocument;
-                var template =
-                    infoboxDoc.Contains(InfoboxBsonFields.Template) && !infoboxDoc[InfoboxBsonFields.Template].IsBsonNull
-                        ? infoboxDoc[InfoboxBsonFields.Template].AsString
-                        : null;
+                var template = infoboxDoc.Contains(InfoboxBsonFields.Template) && !infoboxDoc[InfoboxBsonFields.Template].IsBsonNull ? infoboxDoc[InfoboxBsonFields.Template].AsString : null;
                 if (template is null)
                     continue;
 

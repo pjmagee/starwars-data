@@ -77,35 +77,32 @@ builder
     .AddSingleton<IChatClient>(sp =>
         new ChatClientBuilder(sp.GetRequiredService<OpenAIClient>().GetResponsesClient().AsIChatClient("gpt-5.4-mini")).UseOpenTelemetry(configure: t => t.EnableSensitiveData = true).Build()
     )
-    .AddKeyedSingleton<McpClient?>(
-        "mongodb-mcp",
-        (sp, _) =>
+    .AddKeyedSingleton<McpClient?>("mongodb-mcp", (sp, _) =>
+    {
+        var logger = sp.GetRequiredService<ILogger<Program>>();
+        var mcpUrl = sp.GetRequiredService<IConfiguration>()["MCP_MONGODB_URL"];
+
+        if (string.IsNullOrEmpty(mcpUrl))
         {
-            var logger = sp.GetRequiredService<ILogger<Program>>();
-            var mcpUrl = sp.GetRequiredService<IConfiguration>()["MCP_MONGODB_URL"];
-
-            if (string.IsNullOrEmpty(mcpUrl))
-            {
-                logger.LogWarning("MCP_MONGODB_URL not configured — MCP client disabled.");
-                return null;
-            }
-
-            try
-            {
-                var endpoint = new Uri(new Uri(mcpUrl.TrimEnd('/')), "/mcp");
-                var transport = new HttpClientTransport(new HttpClientTransportOptions { Endpoint = endpoint });
-                logger.LogInformation("Initializing MongoDB MCP client at {Endpoint}...", endpoint);
-                var client = McpClient.CreateAsync(transport, new McpClientOptions { InitializationTimeout = TimeSpan.FromMinutes(2) }).GetAwaiter().GetResult();
-                logger.LogInformation("MongoDB MCP client initialized.");
-                return client;
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Failed to initialize MongoDB MCP client — MCP tools disabled.");
-                return null;
-            }
+            logger.LogWarning("MCP_MONGODB_URL not configured — MCP client disabled.");
+            return null;
         }
-    )
+
+        try
+        {
+            var endpoint = new Uri(new Uri(mcpUrl.TrimEnd('/')), "/mcp");
+            var transport = new HttpClientTransport(new HttpClientTransportOptions { Endpoint = endpoint });
+            logger.LogInformation("Initializing MongoDB MCP client at {Endpoint}...", endpoint);
+            var client = McpClient.CreateAsync(transport, new McpClientOptions { InitializationTimeout = TimeSpan.FromMinutes(2) }).GetAwaiter().GetResult();
+            logger.LogInformation("MongoDB MCP client initialized.");
+            return client;
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Failed to initialize MongoDB MCP client — MCP tools disabled.");
+            return null;
+        }
+    })
     .AddSingleton<AskAIAgent>()
     .AddSingleton<CopilotAgent>()
     .AddKeyedSingleton<AIAgent>("ask-ai", (sp, _) => sp.GetRequiredService<AskAIAgent>().Build())
@@ -128,14 +125,11 @@ app.UseHttpsRedirection();
 app.UseResponseCaching();
 
 app.MapControllers();
-app.MapGet(
-    "/api/ai/status",
-    (OpenAiStatusService status) =>
-    {
-        var report = status.GetHealthReport();
-        return Results.Ok(new { status = report.Status.ToString(), report.ErrorsLastHour });
-    }
-);
+app.MapGet("/api/ai/status", (OpenAiStatusService status) =>
+{
+    var report = status.GetHealthReport();
+    return Results.Ok(new { status = report.Status.ToString(), report.ErrorsLastHour });
+});
 
 // Parse the [CONTINUITY:][PAGE:][SUBJECT:] envelope from the most recent
 // user message and pin onto the scoped CurrentRequestContext so tools can

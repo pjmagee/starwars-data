@@ -143,7 +143,7 @@ dynamic view checkout {
     api -> notifications "send confirmation"
   }
 
-  payments <- api "payment result" {
+  api <- payments "payment result" {
     navigateTo payment-detail        // link to another view
   }
 
@@ -152,6 +152,36 @@ dynamic view checkout {
   autoLayout TopBottom
 }
 ```
+
+## Dynamic View — Flow Control (alt / try / loop)
+
+```likec4
+dynamic view resilient-checkout {
+  variant sequence
+
+  customer -> app "checkout"
+  alt {
+    when "authorized" {
+      loop "until confirmed" {
+        try {
+          app -> payments "charge card"
+        } catch "declined" {
+          app -> customer "ask for another card"
+        } finally {
+          app -> audit "record attempt"
+        }
+      }
+    }
+    else "not authorized" {
+      app -> customer "show login"
+    }
+  }
+}
+```
+
+- Each block takes an optional title. Blocks nest to any depth — the only exception is `parallel`/`par`, which cannot nest.
+- `when`/`if`/`else` are valid only directly inside `alt`; other blocks (`loop`/`opt`/`parallel`/`try`) must sit inside a branch, not directly under `alt`.
+- try/catch/finally order is fixed: `try` → `catch?` → `finally?`.
 
 ## Deployment — Multi-Environment, InstanceOf
 
@@ -226,11 +256,13 @@ views {
     // By metadata
     include cloud.* where metadata.region is "eu"
 
-    // Relationship filtering
+    // Relationship filtering, including own vs endpoint metadata
     include cloud.* -> amazon.* where source.tag is #critical
+    exclude * -> * where metadata.protocol is "http"
+    exclude * -> * where target.metadata.zone is "restricted"
 
     // Wildcard with expansion
-    include cloud._                  // direct children only
+    include cloud._                  // direct children that have relationships with the accumulated result
     include cloud.**                 // all descendants
   }
 }
@@ -248,7 +280,7 @@ model {
     technology "Kafka"
     metadata { format "CloudEvents" }
   }
-  api .sync -> cache "reads"          // alternative syntax: .KIND ->
+  api .sync cache "reads"             // alternative syntax: .KIND (no arrow)
 
   // Inline style override
   api -> db "writes" {

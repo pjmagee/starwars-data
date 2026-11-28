@@ -24,14 +24,7 @@ public class NodeBuilderInfrastructureTests
     {
         var nodeTypeByPageId = new Dictionary<int, string> { [42] = KgNodeTypes.Character, [43] = KgNodeTypes.TitleOrPosition };
 
-        var ctx = NodeBuilderContexts.FromDataItems(
-            KgNodeTypes.Character,
-            new BsonArray(),
-            sourceTitle: "Test",
-            sourcePageId: 1,
-            contentHash: "hash-1",
-            nodeTypeByPageId: nodeTypeByPageId
-        );
+        var ctx = NodeBuilderContexts.FromDataItems(KgNodeTypes.Character, new BsonArray(), sourceTitle: "Test", sourcePageId: 1, contentHash: "hash-1", nodeTypeByPageId: nodeTypeByPageId);
 
         Assert.IsNotNull(ctx.NodeTypeByPageId);
         Assert.AreEqual(2, ctx.NodeTypeByPageId.Count);

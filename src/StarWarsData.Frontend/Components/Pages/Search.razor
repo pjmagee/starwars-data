@@ -239,7 +239,6 @@
         _searchedQuery = _query;
         _searchedMode = _mode;
         PublishPageContext();
-        StateHasChanged();
 
         try
         {
@@ -290,7 +289,6 @@
         finally
         {
             _loading = false;
-            StateHasChanged();
         }
     }
 

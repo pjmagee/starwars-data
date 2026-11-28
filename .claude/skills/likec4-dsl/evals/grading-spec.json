@@ -224,7 +224,7 @@
       "files": [],
       "expectations": [
         "The response identifies that `styles` is an invalid top-level statement.",
-        "The response mentions allowed top-level statements (`import`, `specification`, `model`, `deployment`, `views`, `global`).",
+        "The response mentions allowed top-level statements (`import`, `specification`, `model`, `deployment`, `views`, `global`, `diff`).",
         "The corrected file uses only allowed top-level statements.",
         "The corrected DSL demonstrates styling intent via valid constructs (e.g., `global styleGroup` and applying in `views`).",
         "The output is a minimal valid LikeC4 file, not only prose."
@@ -452,6 +452,111 @@
         "The final snippet includes metadata field `timeout '5s'`."
       ],
       "grading_guidance": "Prioritize matcher-identity reasoning (source/target/kind/title). Answers that call (2) fully correct or call (3) acceptable should lose clearly, even if they provide a plausible final snippet."
+    },
+    {
+      "id": 32,
+      "expected_output": "The response provides a minimal view with `include * -> *` followed by `exclude * -> * where metadata.protocol is \"http\"` (quote style may vary), and it treats `metadata.protocol` as relationship-own metadata rather than endpoint metadata.",
+      "files": [],
+      "expectations": [
+        "The snippet includes all relationships with a relationship predicate such as `include * -> *`.",
+        "The exclusion uses `exclude * -> * where metadata.protocol is \"http\"` or an equivalent multi-line form.",
+        "The response does not use `source.metadata.protocol` or `target.metadata.protocol` for this own-relationship metadata case.",
+        "The response is primarily a usable LikeC4 view snippet."
+      ],
+      "grading_guidance": "The distinction between relationship metadata and endpoint metadata is the main signal. Do not give full credit if the answer filters `source.metadata` or `target.metadata` when the prompt explicitly asks for the relationship's own metadata."
+    },
+    {
+      "id": 33,
+      "expected_output": "The response provides a minimal view with `include * -> *` followed by `exclude * -> * where target.metadata.zone is \"restricted\"` (quote style may vary), using endpoint metadata on the target.",
+      "files": [],
+      "expectations": [
+        "The snippet includes relationships before excluding from them.",
+        "The exclusion uses `target.metadata.zone is \"restricted\"` or an equivalent multi-line form.",
+        "The response uses endpoint metadata rather than relationship-own `metadata.zone`.",
+        "The response is primarily a usable LikeC4 view snippet."
+      ],
+      "grading_guidance": "The target endpoint qualifier is required. Answers that use unqualified `metadata.zone` are filtering the relationship itself and should lose clearly."
+    },
+    {
+      "id": 34,
+      "expected_output": "The response states that the deployed instance without metadata falls back to logical metadata value `model-public`, while the instance with metadata uses `instance-private` and replaces the logical metadata for predicate filtering. It includes one clear rule sentence distinguishing fallback from replacement.",
+      "files": [],
+      "expectations": [
+        "The no-instance-metadata case uses `model-public`.",
+        "The instance-metadata case uses `instance-private`.",
+        "The response explicitly says instance metadata replaces logical element metadata when present.",
+        "The response explicitly says logical element metadata is used as fallback when the deployed instance has no metadata.",
+        "The rule is framed for deployment-view relationship endpoint filters such as `source.metadata.zone`."
+      ],
+      "grading_guidance": "Do not accept answers that claim deployment metadata merges key-by-key with logical metadata. The key contrast is fallback when absent versus replacement when present."
+    },
+    {
+      "id": 35,
+      "expected_output": "The response provides one minimal element view using `include * where kind is service and metadata.regions is \"eu\"` (or equivalent ordering) and `exclude * where not metadata.owner`.",
+      "files": [],
+      "expectations": [
+        "The view includes services using `kind is service`.",
+        "The include filter uses `metadata.regions is \"eu\"` to express array containment.",
+        "The view removes elements missing owner metadata with `exclude * where not metadata.owner`.",
+        "The response provides one minimal view snippet rather than prose-only guidance."
+      ],
+      "grading_guidance": "The eval checks both array containment syntax and missing-key syntax. Accept equivalent line breaks and quote style, but not invented operators such as `contains` or `exists`."
+    },
+    {
+      "id": 36,
+      "expected_output": "A paste-ready `dynamic view auth-flow` snippet with the forward step `app -> api 'authorize'`, then an `alt { ... }` flow-control block containing a `when 'authorized'` branch (`api -> db 'load data'`) and an `else 'denied'` branch (`api -> app 'show login'`).",
+      "files": [],
+      "expectations": [
+        "The response uses a `dynamic view auth-flow { ... }` block.",
+        "The snippet includes the `app -> api 'authorize'` step before the block.",
+        "The snippet uses an `alt { ... }` block.",
+        "The `alt` block contains a `when 'authorized'` branch whose body is `api -> db 'load data'`.",
+        "The `alt` block contains an `else 'denied'` branch whose body is `api -> app 'show login'`.",
+        "The `when` / `else` branches appear only inside the `alt` block, not as standalone top-level steps.",
+        "The response is primarily a usable DSL snippet, not only an explanation."
+      ],
+      "grading_guidance": "Flow-control blocks are the focus. `if` is an accepted alias for `when`. Titles on the branches (`'authorized'`, `'denied'`) may vary in quote style but should be present. Penalize answers that place `when`/`else` outside `alt`, or that fall back to `notes`-only narrative branching instead of the real `alt` block."
+    },
+    {
+      "id": 37,
+      "expected_output": "A paste-ready `dynamic view query-flow` snippet wrapping `service -> db 'query'` in a `try` block, followed by `catch 'on error' { service -> logger 'log failure' }` and `finally { service -> service 'release connection' }`, in that order.",
+      "files": [],
+      "expectations": [
+        "The response uses a `dynamic view query-flow { ... }` block.",
+        "The snippet wraps `service -> db 'query'` inside a `try { ... }` block.",
+        "The snippet includes a `catch 'on error' { ... }` block with `service -> logger 'log failure'`.",
+        "The snippet includes a `finally { ... }` block with `service -> service 'release connection'`.",
+        "The blocks appear in the order `try` then `catch` then `finally`.",
+        "The response is primarily a usable DSL snippet, not only an explanation."
+      ],
+      "grading_guidance": "The try/catch/finally ordering is a hard constraint: `catch` after `finally`, or a standalone `catch`, is invalid. Accept minor title/quote variation on `catch`/`finally`. Penalize answers that reorder the blocks or emit `catch`/`finally` without a preceding `try`."
+    },
+    {
+      "id": 38,
+      "expected_output": "The response starts with `Invalid.`, explains that the direct children of an `alt` block must be `when` / `if` / `else` branches so a bare `loop` cannot sit directly inside `alt`, and provides a corrected snippet that nests the `loop` inside a `when` (or `else`) branch.",
+      "files": [],
+      "expectations": [
+        "The response starts with `Invalid.` exactly.",
+        "The response explains that `alt` accepts only branch blocks (`when` / `if` / `else`) as direct children.",
+        "The response states that `loop` cannot be a direct child of `alt` (it can not be used as an alternative branch).",
+        "The corrected snippet keeps the `loop` but nests it inside a `when` or `else` branch within the `alt` block.",
+        "The corrected snippet is minimal and syntactically valid LikeC4 DSL."
+      ],
+      "grading_guidance": "This is a contrastive placement-rule eval. The exact opening verdict `Invalid.` and the alt-branch rule are the primary signals. Reject answers that call the snippet valid, or that 'fix' it by removing the `loop` or by dropping the `alt` block entirely instead of nesting the loop inside a branch. `if` is an accepted alias for `when`."
+    },
+    {
+      "id": 39,
+      "expected_output": "The response starts with a `description '''…'''` snippet that uses `[[cloud.ui]]`, `[[view:index]]` and, inside the table, `[[cloud.ui\\\\|Frontend]]`, then states that a missing target is a validation warning, not an error.",
+      "files": [],
+      "expectations": [
+        "The response starts with the snippet (snippet-first), not prose.",
+        "The `description` uses a triple-quoted Markdown string (`'''` or `\"\"\"`), not a plain `'…'` string.",
+        "The sentence link is `[[cloud.ui]]` (full FQN, no label), so the element title is rendered.",
+        "The view link is `[[view:index]]`.",
+        "The table cell link escapes the label separator as `\\\\|`: `[[cloud.ui\\\\|Frontend]]`.",
+        "The response says a link to a missing element or view produces a warning (the model still builds; `likec4 validate` does not fail on it)."
+      ],
+      "grading_guidance": "Primary signals are the triple-quoted Markdown value, `[[view:index]]`, and the `\\\\|` escape inside the table. Reject a bare `|` inside the table cell, a single `\\|`, short names such as `[[ui]]`, `this`, or a Markdown `[text](url)` link instead of `[[…]]`. Do not require the `Frontend` label outside the table. Claiming that a broken link is a validation error is wrong."
     }
   ],
   "default_execution_checks": [

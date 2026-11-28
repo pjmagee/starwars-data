@@ -82,13 +82,11 @@ internal sealed class HolocronApplyExecutor : Executor<string, string>
 
     public override async ValueTask<string> HandleAsync(string message, IWorkflowContext context, CancellationToken ct = default)
     {
-        var node =
-            await context.ReadStateAsync<HolocronNodeSnapshot>(HolocronContextDiscoveryExecutor.KeyNode, HolocronContextDiscoveryExecutor.Scope, ct)
+        var node = await context.ReadStateAsync<HolocronNodeSnapshot>(HolocronContextDiscoveryExecutor.KeyNode, HolocronContextDiscoveryExecutor.Scope, ct)
             ?? throw new InvalidOperationException("HolocronApply: no node in Discovery state");
         // Prefer the verifier's filtered set; fall back to the consolidator's output for
         // resumes where the verifier hadn't checkpointed yet (e.g. mid-cutover restarts).
-        var consolidated =
-            await context.ReadStateAsync<HolocronConsolidatedProposals>(HolocronEvidenceVerifierExecutor.KeyVerified, HolocronEvidenceVerifierExecutor.Scope, ct)
+        var consolidated = await context.ReadStateAsync<HolocronConsolidatedProposals>(HolocronEvidenceVerifierExecutor.KeyVerified, HolocronEvidenceVerifierExecutor.Scope, ct)
             ?? await context.ReadStateAsync<HolocronConsolidatedProposals>(HolocronConsolidatorExecutor.KeyConsolidated, HolocronConsolidatorExecutor.Scope, ct)
             ?? new HolocronConsolidatedProposals([], [], [], [], 0, 0, 0);
         var newChunks = await context.ReadStateAsync<List<HolocronChunkRef>>(HolocronContextDiscoveryExecutor.KeyNewChunks, HolocronContextDiscoveryExecutor.Scope, ct) ?? [];
@@ -187,7 +185,21 @@ internal sealed class HolocronApplyExecutor : Executor<string, string>
             if (!string.IsNullOrWhiteSpace(p.Description))
                 value["description"] = p.Description.Trim();
 
-            var doc = HolocronPreflight.BuildEdgeEnrichment(p.FromId, p.ToId, p.Label, EnrichmentOperation.Annotate, value, p.Claim, p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(), p.Reasoning, fromHash, toHash, HolocronAgent.AgentVersion, _settings.HolocronModel, _jobId);
+            var doc = HolocronPreflight.BuildEdgeEnrichment(
+                p.FromId,
+                p.ToId,
+                p.Label,
+                EnrichmentOperation.Annotate,
+                value,
+                p.Claim,
+                p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(),
+                p.Reasoning,
+                fromHash,
+                toHash,
+                HolocronAgent.AgentVersion,
+                _settings.HolocronModel,
+                _jobId
+            );
             edgeInserts.Add(doc);
             events.Add(HolocronPreflight.BuildEdgeEvent(doc, EnrichmentOperation.Annotate, HolocronAgent.AgentVersion, _triggeredBy, _jobId));
         }
@@ -205,7 +217,21 @@ internal sealed class HolocronApplyExecutor : Executor<string, string>
             if (p.ToYear.HasValue)
                 value["toYear"] = p.ToYear.Value;
 
-            var doc = HolocronPreflight.BuildEdgeEnrichment(p.FromId, p.ToId, p.Label, EnrichmentOperation.FillGap, value, p.Claim, p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(), p.Reasoning, fromHash, toHash, HolocronAgent.AgentVersion, _settings.HolocronModel, _jobId);
+            var doc = HolocronPreflight.BuildEdgeEnrichment(
+                p.FromId,
+                p.ToId,
+                p.Label,
+                EnrichmentOperation.FillGap,
+                value,
+                p.Claim,
+                p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(),
+                p.Reasoning,
+                fromHash,
+                toHash,
+                HolocronAgent.AgentVersion,
+                _settings.HolocronModel,
+                _jobId
+            );
             edgeInserts.Add(doc);
             events.Add(HolocronPreflight.BuildEdgeEvent(doc, EnrichmentOperation.FillGap, HolocronAgent.AgentVersion, _triggeredBy, _jobId));
         }
@@ -225,7 +251,21 @@ internal sealed class HolocronApplyExecutor : Executor<string, string>
             if (p.Weight.HasValue)
                 value["weight"] = p.Weight.Value;
 
-            var doc = HolocronPreflight.BuildEdgeEnrichment(p.FromId, p.ToId, p.Label, EnrichmentOperation.Add, value, p.Claim, p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(), p.Reasoning, fromHash, toHash, HolocronAgent.AgentVersion, _settings.HolocronModel, _jobId);
+            var doc = HolocronPreflight.BuildEdgeEnrichment(
+                p.FromId,
+                p.ToId,
+                p.Label,
+                EnrichmentOperation.Add,
+                value,
+                p.Claim,
+                p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(),
+                p.Reasoning,
+                fromHash,
+                toHash,
+                HolocronAgent.AgentVersion,
+                _settings.HolocronModel,
+                _jobId
+            );
             edgeInserts.Add(doc);
             events.Add(HolocronPreflight.BuildEdgeEvent(doc, EnrichmentOperation.Add, HolocronAgent.AgentVersion, _triggeredBy, _jobId));
         }
@@ -370,5 +410,4 @@ internal sealed class HolocronApplyExecutor : Executor<string, string>
             return ex.WriteErrors.Count;
         }
     }
-
 }

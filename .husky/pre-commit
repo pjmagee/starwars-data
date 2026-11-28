@@ -1,0 +1,5 @@
+#!/bin/sh
+. "$(dirname "$0")/_/husky.sh"
+
+# Tasks live in .husky/task-runner.json (group: pre-commit). Skip once with HUSKY=0 git commit ...
+dotnet husky run --group pre-commit

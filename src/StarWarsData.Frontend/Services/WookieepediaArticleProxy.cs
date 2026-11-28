@@ -178,165 +178,164 @@ public static partial class WookieepediaArticleProxy
         return earliestH2Start < html.Length ? html[..earliestH2Start] : html;
     }
 
-    static string WrapInDocument(string body, string displayTitle) =>
-        $$"""
-            <!DOCTYPE html>
-            <html lang="en">
-            <head>
-                <meta charset="utf-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1">
-                <meta name="referrer" content="no-referrer">
-                <base href="https://starwars.fandom.com/wiki/" target="_blank">
-                <title>{{WebUtility.HtmlEncode(displayTitle)}}</title>
-                <style>
-                    :root { color-scheme: dark; }
-                    body {
-                        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, sans-serif;
-                        background: #1a1a2e;
-                        color: #e0e0e0;
-                        margin: 0;
-                        padding: 24px 48px 64px;
-                        line-height: 1.65;
-                        font-size: 16px;
-                    }
-                    a { color: #66bb6a; text-decoration: none; }
-                    a:hover { text-decoration: underline; }
-                    a.new { color: #ef5350; }
-                    a.external { color: #ffa726; }
-                    a.external::after { content: " \2197"; font-size: 0.8em; opacity: 0.7; }
-                    h1, h2, h3, h4, h5, h6 {
-                        color: #ffa726;
-                        font-weight: 600;
-                        margin-top: 1.5em;
-                        margin-bottom: 0.5em;
-                        line-height: 1.25;
-                    }
-                    h1 { font-size: 2.2em; border-bottom: 2px solid #ffa72655; padding-bottom: 8px; margin-top: 0; }
-                    h2 { font-size: 1.7em; border-bottom: 1px solid #ffa72633; padding-bottom: 4px; }
-                    h3 { font-size: 1.35em; }
-                    h4 { font-size: 1.15em; }
-                    p { margin: 0.85em 0; }
-                    img { max-width: 100%; height: auto; border-radius: 4px; }
-                    figure { margin: 16px 0; }
-                    figcaption { font-size: 0.9em; color: #aaa; font-style: italic; text-align: center; margin-top: 4px; }
-                    /* Portable infobox (Wookieepedia's main infobox structure) */
-                    aside.portable-infobox {
-                        float: right;
-                        margin: 0 0 20px 24px;
-                        padding: 0;
-                        background: #16213e;
-                        border: 1px solid #ffa72644;
-                        border-radius: 8px;
-                        max-width: 340px;
-                        font-size: 0.92em;
-                        overflow: hidden;
-                    }
-                    aside.portable-infobox .pi-title {
-                        color: #ffa726;
-                        font-size: 1.15em;
-                        font-weight: 700;
-                        padding: 10px 14px;
-                        background: linear-gradient(180deg, #1f2a4d, #16213e);
-                        border-bottom: 1px solid #ffa72633;
-                    }
-                    aside.portable-infobox .pi-image, aside.portable-infobox figure { margin: 0; }
-                    aside.portable-infobox .pi-image img { width: 100%; max-width: none; border-radius: 0; }
-                    aside.portable-infobox .pi-header,
-                    aside.portable-infobox .pi-section-navigation {
-                        background: #1f2a4d;
-                        color: #ffa726;
-                        font-weight: 600;
-                        padding: 6px 14px;
-                        border-bottom: 1px solid #ffa72622;
-                        border-top: 1px solid #ffa72622;
-                        text-align: center;
-                    }
-                    aside.portable-infobox .pi-data {
-                        display: flex;
-                        padding: 6px 14px;
-                        border-bottom: 1px solid #ffa72611;
-                    }
-                    aside.portable-infobox .pi-data:last-child { border-bottom: 0; }
-                    aside.portable-infobox .pi-data-label { font-weight: 600; flex: 0 0 38%; color: #cccccc; padding-right: 8px; }
-                    aside.portable-infobox .pi-data-value { flex: 1; color: #e0e0e0; }
-                    /* Legacy table-based infobox fallback */
-                    table.infobox {
-                        float: right;
-                        margin: 0 0 16px 24px;
-                        border-collapse: collapse;
-                        background: #16213e;
-                        border: 1px solid #ffa72644;
-                        border-radius: 6px;
-                        overflow: hidden;
-                        max-width: 340px;
-                    }
-                    table.infobox caption { color: #ffa726; font-weight: 700; padding: 8px; }
-                    table.infobox th, table.infobox td { padding: 6px 10px; border-bottom: 1px solid #ffa72611; vertical-align: top; }
-                    /* Regular tables */
-                    table { border-collapse: collapse; margin: 12px 0; }
-                    table th, table td { border: 1px solid #ffa72633; padding: 6px 10px; }
-                    table th { background: #16213e; color: #ffa726; }
-                    /* Lists */
-                    ul, ol { padding-left: 1.6em; }
-                    li { margin: 4px 0; }
-                    /* Quotes */
-                    blockquote {
-                        border-left: 4px solid #ffa72677;
+    static string WrapInDocument(string body, string displayTitle) => $$"""
+        <!DOCTYPE html>
+        <html lang="en">
+        <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <meta name="referrer" content="no-referrer">
+            <base href="https://starwars.fandom.com/wiki/" target="_blank">
+            <title>{{WebUtility.HtmlEncode(displayTitle)}}</title>
+            <style>
+                :root { color-scheme: dark; }
+                body {
+                    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, Ubuntu, sans-serif;
+                    background: #1a1a2e;
+                    color: #e0e0e0;
+                    margin: 0;
+                    padding: 24px 48px 64px;
+                    line-height: 1.65;
+                    font-size: 16px;
+                }
+                a { color: #66bb6a; text-decoration: none; }
+                a:hover { text-decoration: underline; }
+                a.new { color: #ef5350; }
+                a.external { color: #ffa726; }
+                a.external::after { content: " \2197"; font-size: 0.8em; opacity: 0.7; }
+                h1, h2, h3, h4, h5, h6 {
+                    color: #ffa726;
+                    font-weight: 600;
+                    margin-top: 1.5em;
+                    margin-bottom: 0.5em;
+                    line-height: 1.25;
+                }
+                h1 { font-size: 2.2em; border-bottom: 2px solid #ffa72655; padding-bottom: 8px; margin-top: 0; }
+                h2 { font-size: 1.7em; border-bottom: 1px solid #ffa72633; padding-bottom: 4px; }
+                h3 { font-size: 1.35em; }
+                h4 { font-size: 1.15em; }
+                p { margin: 0.85em 0; }
+                img { max-width: 100%; height: auto; border-radius: 4px; }
+                figure { margin: 16px 0; }
+                figcaption { font-size: 0.9em; color: #aaa; font-style: italic; text-align: center; margin-top: 4px; }
+                /* Portable infobox (Wookieepedia's main infobox structure) */
+                aside.portable-infobox {
+                    float: right;
+                    margin: 0 0 20px 24px;
+                    padding: 0;
+                    background: #16213e;
+                    border: 1px solid #ffa72644;
+                    border-radius: 8px;
+                    max-width: 340px;
+                    font-size: 0.92em;
+                    overflow: hidden;
+                }
+                aside.portable-infobox .pi-title {
+                    color: #ffa726;
+                    font-size: 1.15em;
+                    font-weight: 700;
+                    padding: 10px 14px;
+                    background: linear-gradient(180deg, #1f2a4d, #16213e);
+                    border-bottom: 1px solid #ffa72633;
+                }
+                aside.portable-infobox .pi-image, aside.portable-infobox figure { margin: 0; }
+                aside.portable-infobox .pi-image img { width: 100%; max-width: none; border-radius: 0; }
+                aside.portable-infobox .pi-header,
+                aside.portable-infobox .pi-section-navigation {
+                    background: #1f2a4d;
+                    color: #ffa726;
+                    font-weight: 600;
+                    padding: 6px 14px;
+                    border-bottom: 1px solid #ffa72622;
+                    border-top: 1px solid #ffa72622;
+                    text-align: center;
+                }
+                aside.portable-infobox .pi-data {
+                    display: flex;
+                    padding: 6px 14px;
+                    border-bottom: 1px solid #ffa72611;
+                }
+                aside.portable-infobox .pi-data:last-child { border-bottom: 0; }
+                aside.portable-infobox .pi-data-label { font-weight: 600; flex: 0 0 38%; color: #cccccc; padding-right: 8px; }
+                aside.portable-infobox .pi-data-value { flex: 1; color: #e0e0e0; }
+                /* Legacy table-based infobox fallback */
+                table.infobox {
+                    float: right;
+                    margin: 0 0 16px 24px;
+                    border-collapse: collapse;
+                    background: #16213e;
+                    border: 1px solid #ffa72644;
+                    border-radius: 6px;
+                    overflow: hidden;
+                    max-width: 340px;
+                }
+                table.infobox caption { color: #ffa726; font-weight: 700; padding: 8px; }
+                table.infobox th, table.infobox td { padding: 6px 10px; border-bottom: 1px solid #ffa72611; vertical-align: top; }
+                /* Regular tables */
+                table { border-collapse: collapse; margin: 12px 0; }
+                table th, table td { border: 1px solid #ffa72633; padding: 6px 10px; }
+                table th { background: #16213e; color: #ffa726; }
+                /* Lists */
+                ul, ol { padding-left: 1.6em; }
+                li { margin: 4px 0; }
+                /* Quotes */
+                blockquote {
+                    border-left: 4px solid #ffa72677;
+                    margin: 16px 0;
+                    padding: 8px 16px;
+                    background: rgba(22, 33, 62, 0.45);
+                    font-style: italic;
+                }
+                .quote, .pull-quote {
+                    border-left: 4px solid #ffa72677;
+                    padding: 8px 16px;
+                    margin: 16px 0;
+                    background: rgba(22, 33, 62, 0.45);
+                    font-style: italic;
+                }
+                code, pre {
+                    background: #16213e;
+                    padding: 2px 6px;
+                    border-radius: 3px;
+                    font-size: 0.9em;
+                }
+                pre { padding: 12px; overflow-x: auto; }
+                /* References block at the bottom of the article */
+                .references, ol.references, .reflist {
+                    font-size: 0.85em;
+                    color: #aaa;
+                    border-top: 1px solid #ffa72622;
+                    padding-top: 12px;
+                    margin-top: 24px;
+                }
+                .reference { font-size: 0.75em; vertical-align: super; }
+                /* Belt-and-braces: hide any chrome the regex missed */
+                .mw-editsection, .editsection, .noprint,
+                .navbox, .ambox, .messagebox, .metadata,
+                .printfooter, .catlinks, .mw-jump-link,
+                .mw-indicators, .siteSub, .navigation-not-searchable,
+                .toc, .toctitle, .vector-toc, .interlanguage-links,
+                .nv-talk, .nv-edit, .quote-mark {
+                    display: none !important;
+                }
+                hr { border: 0; border-top: 1px solid #ffa72633; margin: 24px 0; }
+                /* Responsive: collapse infobox below content on narrow viewports */
+                @media (max-width: 720px) {
+                    body { padding: 16px; }
+                    aside.portable-infobox, table.infobox {
+                        float: none;
                         margin: 16px 0;
-                        padding: 8px 16px;
-                        background: rgba(22, 33, 62, 0.45);
-                        font-style: italic;
+                        max-width: 100%;
                     }
-                    .quote, .pull-quote {
-                        border-left: 4px solid #ffa72677;
-                        padding: 8px 16px;
-                        margin: 16px 0;
-                        background: rgba(22, 33, 62, 0.45);
-                        font-style: italic;
-                    }
-                    code, pre {
-                        background: #16213e;
-                        padding: 2px 6px;
-                        border-radius: 3px;
-                        font-size: 0.9em;
-                    }
-                    pre { padding: 12px; overflow-x: auto; }
-                    /* References block at the bottom of the article */
-                    .references, ol.references, .reflist {
-                        font-size: 0.85em;
-                        color: #aaa;
-                        border-top: 1px solid #ffa72622;
-                        padding-top: 12px;
-                        margin-top: 24px;
-                    }
-                    .reference { font-size: 0.75em; vertical-align: super; }
-                    /* Belt-and-braces: hide any chrome the regex missed */
-                    .mw-editsection, .editsection, .noprint,
-                    .navbox, .ambox, .messagebox, .metadata,
-                    .printfooter, .catlinks, .mw-jump-link,
-                    .mw-indicators, .siteSub, .navigation-not-searchable,
-                    .toc, .toctitle, .vector-toc, .interlanguage-links,
-                    .nv-talk, .nv-edit, .quote-mark {
-                        display: none !important;
-                    }
-                    hr { border: 0; border-top: 1px solid #ffa72633; margin: 24px 0; }
-                    /* Responsive: collapse infobox below content on narrow viewports */
-                    @media (max-width: 720px) {
-                        body { padding: 16px; }
-                        aside.portable-infobox, table.infobox {
-                            float: none;
-                            margin: 16px 0;
-                            max-width: 100%;
-                        }
-                        h1 { font-size: 1.8em; }
-                        h2 { font-size: 1.4em; }
-                    }
-                </style>
-            </head>
-            <body>
-                <h1>{{WebUtility.HtmlEncode(displayTitle)}}</h1>
-                {{body}}
-            </body>
-            </html>
-            """;
+                    h1 { font-size: 1.8em; }
+                    h2 { font-size: 1.4em; }
+                }
+            </style>
+        </head>
+        <body>
+            <h1>{{WebUtility.HtmlEncode(displayTitle)}}</h1>
+            {{body}}
+        </body>
+        </html>
+        """;
 }

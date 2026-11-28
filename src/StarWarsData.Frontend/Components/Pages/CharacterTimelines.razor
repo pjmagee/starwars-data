@@ -792,7 +792,11 @@ else
         }
 
         _searching = true;
+        // Also called from OnGlobalFilterChangedAsync (GlobalFilterService event, outside an
+        // EventCallback) where nothing else renders the spinner before the search awaits.
+#pragma warning disable BL0012
         StateHasChanged();
+#pragma warning restore BL0012
 
         try
         {

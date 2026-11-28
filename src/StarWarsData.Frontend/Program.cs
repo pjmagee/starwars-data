@@ -37,23 +37,19 @@ builder
 builder
     .Services.AddAuthentication(OpenIdConnectDefaults.AuthenticationScheme)
     .AddCookie(CookieAuthenticationDefaults.AuthenticationScheme)
-    .AddKeycloakOpenIdConnect(
-        "keycloak",
-        realm: "starwars-data",
-        options =>
-        {
-            options.ClientId = "starwars-frontend";
-            options.ResponseType = OpenIdConnectResponseType.Code;
-            options.SaveTokens = true;
-            options.RequireHttpsMetadata = false;
-            options.GetClaimsFromUserInfoEndpoint = true;
-            options.UsePkce = true;
-            options.MapInboundClaims = false;
-            options.SignInScheme = CookieAuthenticationDefaults.AuthenticationScheme;
-            options.TokenValidationParameters.NameClaimType = "preferred_username";
-            options.TokenValidationParameters.RoleClaimType = "roles";
-        }
-    );
+    .AddKeycloakOpenIdConnect("keycloak", realm: "starwars-data", options =>
+    {
+        options.ClientId = "starwars-frontend";
+        options.ResponseType = OpenIdConnectResponseType.Code;
+        options.SaveTokens = true;
+        options.RequireHttpsMetadata = false;
+        options.GetClaimsFromUserInfoEndpoint = true;
+        options.UsePkce = true;
+        options.MapInboundClaims = false;
+        options.SignInScheme = CookieAuthenticationDefaults.AuthenticationScheme;
+        options.TokenValidationParameters.NameClaimType = "preferred_username";
+        options.TokenValidationParameters.RoleClaimType = "roles";
+    });
 
 builder
     .Services.AddKeycloakAuthorization(options =>
@@ -86,14 +82,11 @@ builder
 builder.Services.AddScoped<UserIdDelegatingHandler>();
 builder.Services.AddTransient<RateLimitMessageHandler>();
 builder
-    .Services.AddHttpClient(
-        "StarWarsData",
-        client =>
-        {
-            client.BaseAddress = new Uri("http+https://apiservice:80");
-            client.Timeout = TimeSpan.FromMinutes(5);
-        }
-    )
+    .Services.AddHttpClient("StarWarsData", client =>
+    {
+        client.BaseAddress = new Uri("http+https://apiservice:80");
+        client.Timeout = TimeSpan.FromMinutes(5);
+    })
     .RemoveAllResilienceHandlers()
     .AddHttpMessageHandler<UserIdDelegatingHandler>()
     // AGUIChatClient calls EnsureSuccessStatusCode() and discards the body. The
@@ -106,13 +99,10 @@ builder
 // iframe pulls article HTML from /wookieepedia/article, which calls Fandom's
 // MediaWiki action=parse API with a polite UA. Separate from the "StarWarsData"
 // client because it talks to a different host with different headers.
-builder.Services.AddHttpClient(
-    "Wookieepedia",
-    client =>
-    {
-        client.Timeout = TimeSpan.FromSeconds(15);
-    }
-);
+builder.Services.AddHttpClient("Wookieepedia", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(15);
+});
 
 var app = builder.Build();
 

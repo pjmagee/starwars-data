@@ -1,5 +1,5 @@
-using StarWarsData.Models.Entities;
 using MongoDB.Bson;
+using StarWarsData.Models.Entities;
 using StarWarsData.Services.KnowledgeGraph.NodeBuilders;
 using StarWarsData.Services.KnowledgeGraph.NodeBuilders.Types;
 using StarWarsData.Tests.Infrastructure;

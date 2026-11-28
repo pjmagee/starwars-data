@@ -7,14 +7,10 @@ namespace StarWarsData.ApiService.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public class ChatSessionsController(ChatSessionService chatSessionService, IChatClient chatClient)
-    : ControllerBase
+public class ChatSessionsController(ChatSessionService chatSessionService, IChatClient chatClient) : ControllerBase
 {
     [HttpGet]
-    public async Task<ActionResult<List<ChatSessionSummary>>> GetSessions(
-        [FromHeader(Name = "X-User-Id")] string? userId,
-        CancellationToken ct
-    )
+    public async Task<ActionResult<List<ChatSessionSummary>>> GetSessions([FromHeader(Name = "X-User-Id")] string? userId, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(userId))
             return Unauthorized();
@@ -23,11 +19,7 @@ public class ChatSessionsController(ChatSessionService chatSessionService, IChat
     }
 
     [HttpGet("{sessionId:guid}")]
-    public async Task<ActionResult<ChatSessionDetail>> GetSession(
-        Guid sessionId,
-        [FromHeader(Name = "X-User-Id")] string? userId,
-        CancellationToken ct
-    )
+    public async Task<ActionResult<ChatSessionDetail>> GetSession(Guid sessionId, [FromHeader(Name = "X-User-Id")] string? userId, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(userId))
             return Unauthorized();
@@ -39,11 +31,7 @@ public class ChatSessionsController(ChatSessionService chatSessionService, IChat
     }
 
     [HttpPost]
-    public async Task<ActionResult<Guid>> SaveSession(
-        [FromHeader(Name = "X-User-Id")] string? userId,
-        [FromBody] SaveChatSessionRequest request,
-        CancellationToken ct
-    )
+    public async Task<ActionResult<Guid>> SaveSession([FromHeader(Name = "X-User-Id")] string? userId, [FromBody] SaveChatSessionRequest request, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(userId))
             return Unauthorized();
@@ -53,12 +41,7 @@ public class ChatSessionsController(ChatSessionService chatSessionService, IChat
     }
 
     [HttpPut("{sessionId:guid}")]
-    public async Task<IActionResult> UpdateSession(
-        Guid sessionId,
-        [FromHeader(Name = "X-User-Id")] string? userId,
-        [FromBody] SaveChatSessionRequest request,
-        CancellationToken ct
-    )
+    public async Task<IActionResult> UpdateSession(Guid sessionId, [FromHeader(Name = "X-User-Id")] string? userId, [FromBody] SaveChatSessionRequest request, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(userId))
             return Unauthorized();
@@ -68,11 +51,7 @@ public class ChatSessionsController(ChatSessionService chatSessionService, IChat
     }
 
     [HttpDelete("{sessionId:guid}")]
-    public async Task<IActionResult> DeleteSession(
-        Guid sessionId,
-        [FromHeader(Name = "X-User-Id")] string? userId,
-        CancellationToken ct
-    )
+    public async Task<IActionResult> DeleteSession(Guid sessionId, [FromHeader(Name = "X-User-Id")] string? userId, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(userId))
             return Unauthorized();
@@ -82,10 +61,7 @@ public class ChatSessionsController(ChatSessionService chatSessionService, IChat
     }
 
     [HttpPost("summarize")]
-    public async Task<ActionResult<string>> SummarizeTitle(
-        [FromBody] SummarizeRequest request,
-        CancellationToken ct
-    )
+    public async Task<ActionResult<string>> SummarizeTitle([FromBody] SummarizeRequest request, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(request.Prompt))
             return BadRequest();

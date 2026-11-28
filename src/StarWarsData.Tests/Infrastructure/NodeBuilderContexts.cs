@@ -24,7 +24,8 @@ public static class NodeBuilderContexts
         int targetPageId = 200,
         Realm realm = Realm.Starwars,
         int sourcePageId = 100,
-        Continuity continuity = Continuity.Canon)
+        Continuity continuity = Continuity.Canon
+    )
     {
         var targetUrl = $"/wiki/{targetTitle.Replace(' ', '_')}";
 
@@ -75,7 +76,8 @@ public static class NodeBuilderContexts
         string? wikiUrl = null,
         string? imageUrl = null,
         IReadOnlyDictionary<string, int>? wikiUrlToPageId = null,
-        IReadOnlyDictionary<int, string>? nodeTypeByPageId = null)
+        IReadOnlyDictionary<int, string>? nodeTypeByPageId = null
+    )
     {
         wikiUrl ??= $"/wiki/{sourceTitle.Replace(' ', '_')}";
 

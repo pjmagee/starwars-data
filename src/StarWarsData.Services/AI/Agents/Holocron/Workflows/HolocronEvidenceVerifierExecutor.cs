@@ -61,11 +61,9 @@ internal sealed class HolocronEvidenceVerifierExecutor : Executor<string, string
 
     public override async ValueTask<string> HandleAsync(string message, IWorkflowContext context, CancellationToken ct = default)
     {
-        var consolidated =
-            await context.ReadStateAsync<HolocronConsolidatedProposals>(HolocronConsolidatorExecutor.KeyConsolidated, HolocronConsolidatorExecutor.Scope, ct)
+        var consolidated = await context.ReadStateAsync<HolocronConsolidatedProposals>(HolocronConsolidatorExecutor.KeyConsolidated, HolocronConsolidatorExecutor.Scope, ct)
             ?? new HolocronConsolidatedProposals([], [], [], [], 0, 0, 0);
-        var node =
-            await context.ReadStateAsync<HolocronNodeSnapshot>(HolocronContextDiscoveryExecutor.KeyNode, HolocronContextDiscoveryExecutor.Scope, ct)
+        var node = await context.ReadStateAsync<HolocronNodeSnapshot>(HolocronContextDiscoveryExecutor.KeyNode, HolocronContextDiscoveryExecutor.Scope, ct)
             ?? throw new InvalidOperationException("HolocronVerifier: no node in Discovery state");
 
         await _jobService.TransitionAsync(_jobId, HolocronJobStatus.Verifying, null, ct);

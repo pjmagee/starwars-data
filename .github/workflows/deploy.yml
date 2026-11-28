@@ -21,23 +21,25 @@ jobs:
   build-and-publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0 # Full history for GitVersion
 
+      # GitTools v4.x = GitVersion 6. v5 requires GitVersion 7, which (7.0.1) exits 1 with no
+      # output against this repo even after `gitversion config migrate` + validate — revisit.
       - name: Install GitVersion
-        uses: gittools/actions/gitversion/setup@v3
+        uses: gittools/actions/gitversion/setup@v4.7.2
         with:
           versionSpec: "6.x"
 
       - name: Calculate version
         id: version
-        uses: gittools/actions/gitversion/execute@v3
+        uses: gittools/actions/gitversion/execute@v4.7.2
 
       - name: Setup .NET
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: "10.0.x"
+          dotnet-version: "11.0.x"
 
       - name: Install Aspire CLI
         run: |
@@ -56,7 +58,7 @@ jobs:
         run: dotnet test --project src/StarWarsData.Tests -c Release --no-build --filter 'TestCategory=Unit'
 
       - name: Log in to GHCR
-        uses: docker/login-action@v3
+        uses: docker/login-action@v4
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -103,7 +105,7 @@ jobs:
           fi
 
       - name: Upload deployment artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: release
           path: ./aspire-output/

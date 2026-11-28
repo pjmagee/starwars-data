@@ -35,38 +35,34 @@ public class EventsAtLocationServiceTests
         var nodes = MongoContainerFixture.GetDatabase(Db).GetCollection<GraphNode>(Collections.KgNodes);
         var edges = MongoContainerFixture.GetDatabase(Db).GetCollection<RelationshipEdge>(Collections.KgEdges);
 
-        await nodes.InsertManyAsync(
-            [
-                MongoContainerFixture.Node(Yavin4, "Yavin 4", KgNodeTypes.CelestialBody),
-                MongoContainerFixture.Node(1, "Battle of Yavin", KgNodeTypes.Battle, "https://wiki/Battle_of_Yavin"),
-                MongoContainerFixture.Node(2, "Evacuation of Yavin 4", KgNodeTypes.Mission),
-                MongoContainerFixture.Node(3, "Duel on Yavin 4", KgNodeTypes.Duel),
-                MongoContainerFixture.Node(4, "Legends Skirmish", KgNodeTypes.Battle, continuity: Continuity.Legends),
-                MongoContainerFixture.Node(5, "Jedi Praxeum", KgNodeTypes.Structure), // non-event source
-                MongoContainerFixture.Node(6, "Undated Raid", KgNodeTypes.Battle),
-                MongoContainerFixture.Node(200, "Yavin system", KgNodeTypes.System),
-            ]
-        );
+        await nodes.InsertManyAsync([
+            MongoContainerFixture.Node(Yavin4, "Yavin 4", KgNodeTypes.CelestialBody),
+            MongoContainerFixture.Node(1, "Battle of Yavin", KgNodeTypes.Battle, "https://wiki/Battle_of_Yavin"),
+            MongoContainerFixture.Node(2, "Evacuation of Yavin 4", KgNodeTypes.Mission),
+            MongoContainerFixture.Node(3, "Duel on Yavin 4", KgNodeTypes.Duel),
+            MongoContainerFixture.Node(4, "Legends Skirmish", KgNodeTypes.Battle, continuity: Continuity.Legends),
+            MongoContainerFixture.Node(5, "Jedi Praxeum", KgNodeTypes.Structure), // non-event source
+            MongoContainerFixture.Node(6, "Undated Raid", KgNodeTypes.Battle),
+            MongoContainerFixture.Node(200, "Yavin system", KgNodeTypes.System),
+        ]);
 
-        await edges.InsertManyAsync(
-            [
-                // Battle of Yavin reaches Yavin 4 via TWO labels — must collapse to one row.
-                Edge(1, Yavin4, "happened_at", KgNodeTypes.Battle, "Battle of Yavin", year: 0),
-                Edge(1, Yavin4, "took_place_at", KgNodeTypes.Battle, "Battle of Yavin", year: 0),
-                Edge(2, Yavin4, "took_place_at", KgNodeTypes.Mission, "Evacuation of Yavin 4", year: 4),
-                Edge(3, Yavin4, "took_place_at", KgNodeTypes.Duel, "Duel on Yavin 4", year: -3700),
-                Edge(4, Yavin4, "took_place_at", KgNodeTypes.Battle, "Legends Skirmish", year: 5, continuity: Continuity.Legends),
-                // Structure → located_at: spatial label but NOT an event source — excluded.
-                Edge(5, Yavin4, "located_at", KgNodeTypes.Structure, "Jedi Praxeum", year: 0),
-                // Battle but a non-spatial label — excluded.
-                Edge(6, Yavin4, "participated_in", KgNodeTypes.Battle, "Undated Raid", year: null),
-                // Undated event with a valid spatial label — included, sorts last.
-                Edge(6, Yavin4, "took_place_at", KgNodeTypes.Battle, "Undated Raid", year: null),
-                // Containment: Yavin 4 sits in the Yavin system (200). Drives the
-                // Phase 2 roll-up — querying the system surfaces the planet's events.
-                Edge(Yavin4, 200, "in_system", KgNodeTypes.CelestialBody, "Yavin 4", year: null),
-            ]
-        );
+        await edges.InsertManyAsync([
+            // Battle of Yavin reaches Yavin 4 via TWO labels — must collapse to one row.
+            Edge(1, Yavin4, "happened_at", KgNodeTypes.Battle, "Battle of Yavin", year: 0),
+            Edge(1, Yavin4, "took_place_at", KgNodeTypes.Battle, "Battle of Yavin", year: 0),
+            Edge(2, Yavin4, "took_place_at", KgNodeTypes.Mission, "Evacuation of Yavin 4", year: 4),
+            Edge(3, Yavin4, "took_place_at", KgNodeTypes.Duel, "Duel on Yavin 4", year: -3700),
+            Edge(4, Yavin4, "took_place_at", KgNodeTypes.Battle, "Legends Skirmish", year: 5, continuity: Continuity.Legends),
+            // Structure → located_at: spatial label but NOT an event source — excluded.
+            Edge(5, Yavin4, "located_at", KgNodeTypes.Structure, "Jedi Praxeum", year: 0),
+            // Battle but a non-spatial label — excluded.
+            Edge(6, Yavin4, "participated_in", KgNodeTypes.Battle, "Undated Raid", year: null),
+            // Undated event with a valid spatial label — included, sorts last.
+            Edge(6, Yavin4, "took_place_at", KgNodeTypes.Battle, "Undated Raid", year: null),
+            // Containment: Yavin 4 sits in the Yavin system (200). Drives the
+            // Phase 2 roll-up — querying the system surfaces the planet's events.
+            Edge(Yavin4, 200, "in_system", KgNodeTypes.CelestialBody, "Yavin 4", year: null),
+        ]);
 
         _service = new EventsAtLocationService(NullLogger<EventsAtLocationService>.Instance, Options.Create(new SettingsOptions { DatabaseName = Db }), _client);
     }

@@ -46,9 +46,9 @@ Cite the docs URL you read in the report-back. "I checked the docs" without a UR
 
 # MudBlazor + Blazor versions
 
-- **MudBlazor 9.4.0** (both projects).
+- **MudBlazor** — version pinned in `StarWarsData.Frontend.csproj` / `StarWarsData.Admin.csproj` (not duplicated here). The `mudblazor` MCP server's `--version` in `.mcp.json` / `.vscode/mcp.json` must match it.
 - Blazor: **Interactive Server** mode for both Frontend and Admin (no WebAssembly).
-- .NET 10 — preview language features enabled, nullable reference types enabled.
+- .NET 11 (`src/Directory.Build.props`) — preview language features, nullable reference types, `TreatWarningsAsErrors`. The .NET 11 Blazor analyzers are therefore build errors: **BL0012** (redundant `StateHasChanged`) and **BL0016** (JS interop not guarded by try/catch) — follow the patterns already in the codebase rather than suppressing.
 
 # Hard rule: deviations require an ADR
 

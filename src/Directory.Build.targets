@@ -1,0 +1,17 @@
+<Project>
+  <!--
+    Git hooks (Husky.Net, .husky/): installed automatically on restore so every clone and worktree
+    gets the pre-commit gate (CSharpier on staged .cs + Unit test tier) without a manual step.
+    Runs once per restore (pinned to StarWarsData.Models, which every project references).
+    Skipped in CI (CI=true on GitHub Actions) and when HUSKY=0. `dotnet husky install` only sets
+    core.hooksPath=.husky, so it is idempotent and cheap.
+  -->
+  <Target
+    Name="InstallGitHooks"
+    BeforeTargets="Restore;CollectPackageReferences"
+    Condition="'$(MSBuildProjectName)' == 'StarWarsData.Models' and '$(CI)' != 'true' and '$(HUSKY)' != '0' and Exists('$(MSBuildThisFileDirectory)../.husky/task-runner.json')"
+  >
+    <Exec Command="dotnet tool restore" WorkingDirectory="$(MSBuildThisFileDirectory).." StandardOutputImportance="Low" StandardErrorImportance="High" IgnoreExitCode="true" />
+    <Exec Command="dotnet husky install" WorkingDirectory="$(MSBuildThisFileDirectory).." StandardOutputImportance="Low" StandardErrorImportance="High" IgnoreExitCode="true" />
+  </Target>
+</Project>

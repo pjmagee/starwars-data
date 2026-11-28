@@ -44,11 +44,11 @@ public class DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOpti
 
     static BsonDocument WithTemplate(string infoboxType, BsonDocument extra)
     {
-       var filter = TemplateFilter(infoboxType);
-       foreach (var el in extra)
-           filter[el.Name] = el.Value;
-       return filter;
-   }
+        var filter = TemplateFilter(infoboxType);
+        foreach (var el in extra)
+            filter[el.Name] = el.Value;
+        return filter;
+    }
 
     private async Task<List<BsonDocument>> FindProjectedAsync(BsonDocument filter, int limit, params string[] keepLabels)
     {
@@ -73,33 +73,25 @@ public class DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOpti
             { InfoboxBsonFields.Data, dataFilter },
         };
 
-        return await Pages
-            .Find(filter)
-            .Limit(limit)
-            .Project(projection)
-            .ToListAsync();
+        return await Pages.Find(filter).Limit(limit).Project(projection).ToListAsync();
     }
 
     static string GetTitle(BsonArray data) =>
-        data.OfType<BsonDocument>()
-            .FirstOrDefault(x => x[InfoboxBsonFields.Label].AsString == InfoboxFieldLabels.Titles)
-            ?[InfoboxBsonFields.Values].AsBsonArray.FirstOrDefault()?.AsString ?? "";
+        data.OfType<BsonDocument>().FirstOrDefault(x => x[InfoboxBsonFields.Label].AsString == InfoboxFieldLabels.Titles)?[InfoboxBsonFields.Values].AsBsonArray.FirstOrDefault()?.AsString ?? "";
 
     static List<string> GetLabelValues(BsonArray data, string label) =>
-        data.OfType<BsonDocument>()
-            .FirstOrDefault(x => x[InfoboxBsonFields.Label].AsString == label)
-            ?[InfoboxBsonFields.Values].AsBsonArray.Select(v => v.AsString).ToList() ?? [];
+        data.OfType<BsonDocument>().FirstOrDefault(x => x[InfoboxBsonFields.Label].AsString == label)?[InfoboxBsonFields.Values].AsBsonArray.Select(v => v.AsString).ToList() ?? [];
 
     [Description(
         """
-            FALLBACK TOOL. Prefer search_entities (KG) first — it is type-agnostic and canonical.
-            Only use this if the KG call returned empty AND you need raw infobox text matching.
-            When you use this, append the fallback disclosure to your answer (see system prompt).
+        FALLBACK TOOL. Prefer search_entities (KG) first — it is type-agnostic and canonical.
+        Only use this if the KG call returned empty AND you need raw infobox text matching.
+        When you use this, append the fallback disclosure to your answer (see system prompt).
 
-            Search the Pages collection for entities by name.
-            Matches the 'Titles' label in infobox.Data under the given infobox type.
-            Returns id, name, continuity, and wikiUrl for each match.
-            """
+        Search the Pages collection for entities by name.
+        Matches the 'Titles' label in infobox.Data under the given infobox type.
+        Returns id, name, continuity, and wikiUrl for each match.
+        """
     )]
     public async Task<List<PageSummaryDto>> SearchByName(
         [Description(InfoboxTypeParamDescription)] string infoboxType,
@@ -131,14 +123,14 @@ public class DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOpti
 
     [Description(
         """
-            FALLBACK TOOL. Prefer get_entity_properties (KG) — it batches up to 20 IDs and returns
-            the canonical property dict. Only use this when you need the exact raw infobox layout
-            (label order, duplicate labels, unnormalized values) for one specific page. When you
-            use this, append the fallback disclosure to your answer (see system prompt).
+        FALLBACK TOOL. Prefer get_entity_properties (KG) — it batches up to 20 IDs and returns
+        the canonical property dict. Only use this when you need the exact raw infobox layout
+        (label order, duplicate labels, unnormalized values) for one specific page. When you
+        use this, append the fallback disclosure to your answer (see system prompt).
 
-            Get the full infobox data for a specific page by its integer PageId.
-            Returns all infobox.Data labels and values for the entity.
-            """
+        Get the full infobox data for a specific page by its integer PageId.
+        Returns all infobox.Data labels and values for the entity.
+        """
     )]
     public async Task<PageDetailDto?> GetPageById([Description(InfoboxTypeParamDescription)] string infoboxType, [Description("The integer _id (PageId) of the page")] int id)
     {
@@ -163,14 +155,14 @@ public class DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOpti
 
     [Description(
         """
-            FALLBACK TOOL. Prefer count_nodes_by_property (KG) — it returns the same shape with
-            contributing source nodes for citations, and works across the whole knowledge graph.
-            Only use this when the field you're sampling is raw infobox text not modeled in the
-            KG. When you use this, append the fallback disclosure to your answer.
+        FALLBACK TOOL. Prefer count_nodes_by_property (KG) — it returns the same shape with
+        contributing source nodes for citations, and works across the whole knowledge graph.
+        Only use this when the field you're sampling is raw infobox text not modeled in the
+        KG. When you use this, append the fallback disclosure to your answer.
 
-            Get distinct values and counts for a specific infobox.Data label across pages of a given type.
-            Use to explore what values exist for a field before writing aggregations.
-            """
+        Get distinct values and counts for a specific infobox.Data label across pages of a given type.
+        Use to explore what values exist for a field before writing aggregations.
+        """
     )]
     public async Task<List<ValueCountDto>> SampleLabelValues(
         [Description(InfoboxTypeParamDescription)] string infoboxType,
@@ -201,22 +193,22 @@ public class DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOpti
 
     [Description(
         """
-            FALLBACK TOOL. Prefer the KG path FIRST — for "X from Y" / "entities where field = value"
-            questions, use search_entities(Y) + get_entity_relationships (walks reverse edges from Y
-            to find every entity that points at it). The KG handles link-bearing fields canonically
-            and supports reverse lookup natively. Only use this Pages-side regex search when the KG
-            returned empty AND you believe the raw infobox text has the answer. When you use this,
-            append the fallback disclosure to your answer (see system prompt).
+        FALLBACK TOOL. Prefer the KG path FIRST — for "X from Y" / "entities where field = value"
+        questions, use search_entities(Y) + get_entity_relationships (walks reverse edges from Y
+        to find every entity that points at it). The KG handles link-bearing fields canonically
+        and supports reverse lookup natively. Only use this Pages-side regex search when the KG
+        returned empty AND you believe the raw infobox text has the answer. When you use this,
+        append the fallback disclosure to your answer (see system prompt).
 
-            Search pages where a specific infobox.Data label contains a matching value.
-            Example: find Character pages with Homeworld containing 'Tatooine', or Battle pages
-            with Place containing 'Yavin'.
+        Search pages where a specific infobox.Data label contains a matching value.
+        Example: find Character pages with Homeworld containing 'Tatooine', or Battle pages
+        with Place containing 'Yavin'.
 
-            SELF-CORRECTING ON EMPTY: If no pages match, the response includes `availableLabels` —
-            the actual labels that exist on this infobox type, ranked by usage. If that list does
-            NOT contain the label you used, you guessed the wrong field name. Pick a real one from
-            `availableLabels` and retry. Do NOT keep guessing label names.
-            """
+        SELF-CORRECTING ON EMPTY: If no pages match, the response includes `availableLabels` —
+        the actual labels that exist on this infobox type, ranked by usage. If that list does
+        NOT contain the label you used, you guessed the wrong field name. Pick a real one from
+        `availableLabels` and retry. Do NOT keep guessing label names.
+        """
     )]
     public async Task<SearchPagesByPropertyResult> SearchByProperty(
         [Description(InfoboxTypeParamDescription)] string infoboxType,
@@ -309,14 +301,14 @@ public class DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOpti
 
     [Description(
         """
-            FALLBACK-PATH DISCOVERY TOOL. Only use when you are already in the Pages-side fallback
-            path because a KG query returned empty. For KG schema introspection use
-            describe_entity_schema instead. Do NOT use this tool as a planning step for a first
-            query — if you're still at the planning stage, you should be on the KG path.
+        FALLBACK-PATH DISCOVERY TOOL. Only use when you are already in the Pages-side fallback
+        path because a KG query returned empty. For KG schema introspection use
+        describe_entity_schema instead. Do NOT use this tool as a planning step for a first
+        query — if you're still at the planning stage, you should be on the KG path.
 
-            Discover which infobox.Data labels actually exist on a given infobox type, ranked by usage.
-            Use before search_pages_by_property to avoid guessing label names.
-            """
+        Discover which infobox.Data labels actually exist on a given infobox type, ranked by usage.
+        Use before search_pages_by_property to avoid guessing label names.
+        """
     )]
     public Task<List<LabelPageCountDto>> ListInfoboxLabels(
         [Description(InfoboxTypeParamDescription)] string infoboxType,
@@ -326,15 +318,15 @@ public class DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOpti
 
     [Description(
         """
-            FALLBACK TOOL. Prefer get_entity_properties (KG) — it batches up to 20 IDs at once and
-            returns the full canonical property dict, from which you can pluck any single field
-            client-side. Only use this Pages-side single-field lookup when you specifically need
-            the raw infobox text (duplicate labels, raw formatting) for one field on one page.
-            When you use this, append the fallback disclosure to your answer.
+        FALLBACK TOOL. Prefer get_entity_properties (KG) — it batches up to 20 IDs at once and
+        returns the full canonical property dict, from which you can pluck any single field
+        client-side. Only use this Pages-side single-field lookup when you specifically need
+        the raw infobox text (duplicate labels, raw formatting) for one field on one page.
+        When you use this, append the fallback disclosure to your answer.
 
-            Get the values of a specific infobox.Data label for a page you already know the id of.
-            Example: get 'Affiliation(s)' or 'Children' values for a character with a known PageId.
-            """
+        Get the values of a specific infobox.Data label for a page you already know the id of.
+        Example: get 'Affiliation(s)' or 'Children' values for a character with a known PageId.
+        """
     )]
     public async Task<List<string>> GetPropertyValues(
         [Description(InfoboxTypeParamDescription)] string infoboxType,
@@ -369,28 +361,28 @@ public class DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOpti
 
     [Description(
         """
-            FALLBACK TOOL. Prefer find_entities_by_year (KG) — it uses parsed temporal facets with
-            semantic filters (lifespan.start, conflict.end, institutional.reorganized, etc.) and
-            handles year ranges, calendar systems, and BBY/ABY sort-keys natively. Only use this
-            Pages-side string match when you need to find a literal date string in raw infobox
-            text (e.g. a date with contextual suffix like '19 BBY, Polis Massa'). When you use
-            this, append the fallback disclosure to your answer.
+        FALLBACK TOOL. Prefer find_entities_by_year (KG) — it uses parsed temporal facets with
+        semantic filters (lifespan.start, conflict.end, institutional.reorganized, etc.) and
+        handles year ranges, calendar systems, and BBY/ABY sort-keys natively. Only use this
+        Pages-side string match when you need to find a literal date string in raw infobox
+        text (e.g. a date with contextual suffix like '19 BBY, Polis Massa'). When you use
+        this, append the fallback disclosure to your answer.
 
-            Search pages whose temporal infobox.Data labels contain a specific date string.
-            Works with any temporal field: Born, Died, Date, Beginning, End, Date established,
-            Date dissolved, Date reorganized, Constructed, Destroyed, Release date, etc.
-            Matches partial strings so '19 BBY' also matches '19 BBY, Polis Massa'.
-            """
+        Search pages whose temporal infobox.Data labels contain a specific date string.
+        Works with any temporal field: Born, Died, Date, Beginning, End, Date established,
+        Date dissolved, Date reorganized, Constructed, Destroyed, Release date, etc.
+        Matches partial strings so '19 BBY' also matches '19 BBY, Polis Massa'.
+        """
     )]
     public async Task<List<PageDateMatchDto>> SearchByDate(
         [Description(InfoboxTypeParamDescription)] string infoboxType,
         [Description("BBY/ABY date string to search for, e.g. '19 BBY', '4 ABY', '0 BBY'")] string date,
         [Description(
             """
-                Which infobox.Data label to search. Common values: 'Born', 'Died', 'Date', 'Beginning', 'End',
-                'Date established', 'Date dissolved', 'Date reorganized', 'Date restored', 'Date fragmented',
-                'Constructed', 'Destroyed', 'Release date', 'Publication date', 'Air date'. Defaults to 'Date'.
-                """
+            Which infobox.Data label to search. Common values: 'Born', 'Died', 'Date', 'Beginning', 'End',
+            'Date established', 'Date dissolved', 'Date reorganized', 'Date restored', 'Date fragmented',
+            'Constructed', 'Destroyed', 'Release date', 'Publication date', 'Air date'. Defaults to 'Date'.
+            """
         )]
             string dateLabel = "Date",
         [Description(ContinuityParamDescription)] string? continuity = null,
@@ -428,16 +420,16 @@ public class DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOpti
 
     [Description(
         """
-            FALLBACK TOOL. Prefer get_entity_relationships (KG) — it walks BIDIRECTIONAL edges and
-            returns both outgoing (X → targets) and incoming (sources → X, flipped and relabeled)
-            edges in one call. That is exactly what cross-reference lookup is. For "X referenced
-            from Battle pages" use search_entities(X) + get_entity_relationships(entityId=X_id,
-            labelFilter="fought_by" or similar). Only use this Pages-side regex when the KG path
-            returned empty. When you use this, append the fallback disclosure to your answer.
+        FALLBACK TOOL. Prefer get_entity_relationships (KG) — it walks BIDIRECTIONAL edges and
+        returns both outgoing (X → targets) and incoming (sources → X, flipped and relabeled)
+        edges in one call. That is exactly what cross-reference lookup is. For "X referenced
+        from Battle pages" use search_entities(X) + get_entity_relationships(entityId=X_id,
+        labelFilter="fought_by" or similar). Only use this Pages-side regex when the KG path
+        returned empty. When you use this, append the fallback disclosure to your answer.
 
-            Search pages that reference a given entity by its wikiUrl in their infobox.Data links.
-            Use for cross-references — e.g. find all Battle pages that link to a specific Character's wikiUrl.
-            """
+        Search pages that reference a given entity by its wikiUrl in their infobox.Data links.
+        Use for cross-references — e.g. find all Battle pages that link to a specific Character's wikiUrl.
+        """
     )]
     public async Task<List<PageSummaryDto>> SearchByLink(
         [Description(InfoboxTypeParamDescription)] string infoboxType,
@@ -478,15 +470,15 @@ public class DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOpti
 
     [Description(
         """
-            FALLBACK-PATH DISCOVERY TOOL. Prefer get_relationship_types (KG) for a single entity's
-            available edge labels, or describe_relationship_labels (KG) for type-level label
-            introspection with from/to types and descriptions. Only use this when you're already
-            in the Pages-side fallback path.
+        FALLBACK-PATH DISCOVERY TOOL. Prefer get_relationship_types (KG) for a single entity's
+        available edge labels, or describe_relationship_labels (KG) for type-level label
+        introspection with from/to types and descriptions. Only use this when you're already
+        in the Pages-side fallback path.
 
-            Discover which infobox labels contain links (relationships to other pages) for a given entity type.
-            Returns label names ranked by how many pages have links under that label.
-            If pageId is provided, returns only labels with links for that specific entity.
-            """
+        Discover which infobox labels contain links (relationships to other pages) for a given entity type.
+        Returns label names ranked by how many pages have links under that label.
+        If pageId is provided, returns only labels with links for that specific entity.
+        """
     )]
     public async Task<object> SampleLinkLabels(
         [Description(InfoboxTypeParamDescription)] string infoboxType,
@@ -543,12 +535,12 @@ public class DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOpti
 
     [Description(
         """
-            FALLBACK-PATH DISCOVERY TOOL. Prefer list_entity_types (KG) — same shape, same data,
-            but aligned with the rest of the KG toolset. Only use this when you're already in
-            the Pages-side fallback path.
+        FALLBACK-PATH DISCOVERY TOOL. Prefer list_entity_types (KG) — same shape, same data,
+        but aligned with the rest of the KG toolset. Only use this when you're already in
+        the Pages-side fallback path.
 
-            List all distinct infobox type names from the Pages collection.
-            """
+        List all distinct infobox type names from the Pages collection.
+        """
     )]
     public async Task<List<string>> ListInfoboxTypes()
     {
@@ -570,10 +562,10 @@ public class DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOpti
 
     [Description(
         """
-            List all timeline event category names.
-            Each category corresponds to a timeline collection (e.g. 'Battle', 'Character', 'War').
-            Call before render_timeline to discover valid category names.
-            """
+        List all timeline event category names.
+        Each category corresponds to a timeline collection (e.g. 'Battle', 'Character', 'War').
+        Call before render_timeline to discover valid category names.
+        """
     )]
     public async Task<List<string>> ListTimelineCategories()
     {

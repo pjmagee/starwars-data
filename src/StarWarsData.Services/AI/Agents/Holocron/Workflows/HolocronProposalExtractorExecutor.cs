@@ -97,24 +97,18 @@ internal sealed class HolocronProposalExtractorExecutor : Executor<string, strin
 
     public override async ValueTask<string> HandleAsync(string message, IWorkflowContext context, CancellationToken ct = default)
     {
-        var node =
-            await context.ReadStateAsync<HolocronNodeSnapshot>(HolocronContextDiscoveryExecutor.KeyNode, HolocronContextDiscoveryExecutor.Scope, ct)
+        var node = await context.ReadStateAsync<HolocronNodeSnapshot>(HolocronContextDiscoveryExecutor.KeyNode, HolocronContextDiscoveryExecutor.Scope, ct)
             ?? throw new InvalidOperationException("HolocronExtractor: no node in Discovery state");
-        var outEdges =
-            await context.ReadStateAsync<List<RelationshipEdge>>(HolocronContextDiscoveryExecutor.KeyOutEdges, HolocronContextDiscoveryExecutor.Scope, ct)
+        var outEdges = await context.ReadStateAsync<List<RelationshipEdge>>(HolocronContextDiscoveryExecutor.KeyOutEdges, HolocronContextDiscoveryExecutor.Scope, ct)
             ?? throw new InvalidOperationException("HolocronExtractor: no outEdges in Discovery state");
-        var inEdges =
-            await context.ReadStateAsync<List<RelationshipEdge>>(HolocronContextDiscoveryExecutor.KeyInEdges, HolocronContextDiscoveryExecutor.Scope, ct)
+        var inEdges = await context.ReadStateAsync<List<RelationshipEdge>>(HolocronContextDiscoveryExecutor.KeyInEdges, HolocronContextDiscoveryExecutor.Scope, ct)
             ?? throw new InvalidOperationException("HolocronExtractor: no inEdges in Discovery state");
-        var neighbours =
-            await context.ReadStateAsync<List<HolocronNeighbour>>(HolocronContextDiscoveryExecutor.KeyNeighbours, HolocronContextDiscoveryExecutor.Scope, ct)
+        var neighbours = await context.ReadStateAsync<List<HolocronNeighbour>>(HolocronContextDiscoveryExecutor.KeyNeighbours, HolocronContextDiscoveryExecutor.Scope, ct)
             ?? throw new InvalidOperationException("HolocronExtractor: no neighbours in Discovery state");
-        var canonicalLabels =
-            await context.ReadStateAsync<List<HolocronCanonicalLabel>>(HolocronContextDiscoveryExecutor.KeyCanonicalLabels, HolocronContextDiscoveryExecutor.Scope, ct)
+        var canonicalLabels = await context.ReadStateAsync<List<HolocronCanonicalLabel>>(HolocronContextDiscoveryExecutor.KeyCanonicalLabels, HolocronContextDiscoveryExecutor.Scope, ct)
             ?? throw new InvalidOperationException("HolocronExtractor: no canonicalLabels in Discovery state");
         var ownPageChunks = await context.ReadStateAsync<List<HolocronChunkPayload>>(HolocronContextDiscoveryExecutor.KeyOwnPageChunks, HolocronContextDiscoveryExecutor.Scope, ct) ?? [];
-        var batches =
-            await context.ReadStateAsync<List<HolocronBatch>>(HolocronBundlerExecutor.KeyBatches, HolocronBundlerExecutor.Scope, ct)
+        var batches = await context.ReadStateAsync<List<HolocronBatch>>(HolocronBundlerExecutor.KeyBatches, HolocronBundlerExecutor.Scope, ct)
             ?? throw new InvalidOperationException("HolocronExtractor: no batches in Bundler state");
 
         // Restore per-batch progress from MongoDB (survives mid-extraction process kills).

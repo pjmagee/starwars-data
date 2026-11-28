@@ -12,27 +12,19 @@ namespace StarWarsData.Frontend.Services;
 /// </summary>
 public class UserIdDelegatingHandler(IHttpContextAccessor httpContextAccessor) : DelegatingHandler
 {
-    protected override Task<HttpResponseMessage> SendAsync(
-        HttpRequestMessage request,
-        CancellationToken cancellationToken
-    )
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         var httpContext = httpContextAccessor.HttpContext;
         if (httpContext?.User.Identity?.IsAuthenticated == true)
         {
-            var userId =
-                httpContext.User.FindFirst("sub")?.Value
-                ?? httpContext.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
+            var userId = httpContext.User.FindFirst("sub")?.Value ?? httpContext.User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
 
             if (!string.IsNullOrEmpty(userId))
             {
                 request.Headers.Remove("X-User-Id");
                 request.Headers.Add("X-User-Id", userId);
 
-                var roles = httpContext
-                    .User.FindAll("roles")
-                    .Select(c => c.Value)
-                    .Distinct();
+                var roles = httpContext.User.FindAll("roles").Select(c => c.Value).Distinct();
                 var rolesHeader = string.Join(",", roles);
                 if (!string.IsNullOrEmpty(rolesHeader))
                 {

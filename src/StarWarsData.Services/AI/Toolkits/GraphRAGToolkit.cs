@@ -45,17 +45,16 @@ public class GraphRAGToolkit
         _nodesCollection = db.GetCollection<GraphNode>(Collections.KgNodesEnriched);
         _galaxyYears = db.GetCollection<GalaxyYearDocument>(Collections.GalaxyYears);
         _galaxyYearsRaw = db.GetCollection<BsonDocument>(Collections.GalaxyYears);
-   }
+    }
 
-   static KgTemporalFacetDto ToFacetDto(Models.Entities.TemporalFacet f, bool includeOrder = false) => new(f.Field, f.Semantic, f.Calendar, f.Year, f.Text, includeOrder ? f.Order : null);
+    static KgTemporalFacetDto ToFacetDto(Models.Entities.TemporalFacet f, bool includeOrder = false) => new(f.Field, f.Semantic, f.Calendar, f.Year, f.Text, includeOrder ? f.Order : null);
 
     /// <summary>
     /// Shared CSV PageId parser used by get_entity_properties and get_entity_timeline.
     /// </summary>
     static List<int> ParseIds(string csv, int max)
     {
-        return csv
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+        return csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .Select(s => int.TryParse(s, out var id) ? id : (int?)null)
             .Where(id => id.HasValue)
             .Select(id => id!.Value)
@@ -100,27 +99,27 @@ public class GraphRAGToolkit
 
     [Description(
         """
-            PRIMARY ENTRY POINT for ANY entity lookup. Start here before any Pages-side search.
-            This is the default front door for every question that names an entity or asks
-            about one — "Tell me about X", "X and Y", "What is X", "who is X", etc.
+        PRIMARY ENTRY POINT for ANY entity lookup. Start here before any Pages-side search.
+        This is the default front door for every question that names an entity or asks
+        about one — "Tell me about X", "X and Y", "What is X", "who is X", etc.
 
-            Search the knowledge graph for entities by name. Returns entities with their type,
-            properties, and temporal lifecycle. Use to resolve entity names to PageIds before
-            calling other graph tools.
+        Search the knowledge graph for entities by name. Returns entities with their type,
+        properties, and temporal lifecycle. Use to resolve entity names to PageIds before
+        calling other graph tools.
 
-            ROUTING:
-              "Tell me about X" / "Compare X and Y" → search_entities → render_infobox
-              "X's relationships / mentors / allies" (TEXT) → search_entities → get_entity_relationships
-              "X's family tree / relationship graph / hierarchy / network" (VISUAL)
-                → search_entities → get_relationship_types → render_graph
-              "When did X happen / live" → search_entities → get_entity_timeline
-              "X from Y" (food from Tatooine, battles of the Clone Wars, etc.)
-                → search_entities(Y) → get_entity_relationships with reverse edges
+        ROUTING:
+          "Tell me about X" / "Compare X and Y" → search_entities → render_infobox
+          "X's relationships / mentors / allies" (TEXT) → search_entities → get_entity_relationships
+          "X's family tree / relationship graph / hierarchy / network" (VISUAL)
+            → search_entities → get_relationship_types → render_graph
+          "When did X happen / live" → search_entities → get_entity_timeline
+          "X from Y" (food from Tatooine, battles of the Clone Wars, etc.)
+            → search_entities(Y) → get_entity_relationships with reverse edges
 
-            ANTI-PATTERN: Do not call this tool to "discover" obvious facts. If the user named
-            entities directly, look up the names you already have. Never call this tool more than
-            once per distinct entity in a single turn.
-            """
+        ANTI-PATTERN: Do not call this tool to "discover" obvious facts. If the user named
+        entities directly, look up the names you already have. Never call this tool more than
+        once per distinct entity in a single turn.
+        """
     )]
     public async Task<List<KgNodeDto>> SearchEntities(
         [Description("Entity name to search for (case-insensitive partial match)")] string query,
@@ -135,27 +134,27 @@ public class GraphRAGToolkit
 
     [Description(
         """
-            Find entities that existed during a year or year range.
-            Pass a single year OR a range (year + yearEnd) to find everything active in that window.
+        Find entities that existed during a year or year range.
+        Pass a single year OR a range (year + yearEnd) to find everything active in that window.
 
-            The 'semantic' parameter filters by temporal dimension:
-              lifespan      = who was alive
-              conflict      = battles/wars/missions happening
-              institutional = governments/organizations existing
-              construction  = structures/ships built
-              creation      = artifacts/devices existing
-              publication   = media released (real-world CE years)
+        The 'semantic' parameter filters by temporal dimension:
+          lifespan      = who was alive
+          conflict      = battles/wars/missions happening
+          institutional = governments/organizations existing
+          construction  = structures/ships built
+          creation      = artifacts/devices existing
+          publication   = media released (real-world CE years)
 
-            Typical render follow-up:
-              - year/range lists → render_data_table with names, types, and years
-              - short prose summary → render_markdown
-            Do NOT stop after this tool and answer in plain text — always finish with a render_* tool.
+        Typical render follow-up:
+          - year/range lists → render_data_table with names, types, and years
+          - short prose summary → render_markdown
+        Do NOT stop after this tool and answer in plain text — always finish with a render_* tool.
 
-            Examples:
-              'Characters alive in 19 BBY' → year=-19, type='Character', semantic='lifespan' → render_data_table
-              'Wars during 4000-1000 BBY'  → year=-4000, yearEnd=-1000, type='War', semantic='conflict' → render_data_table
-              'Books published in 2015'    → year=2015, type='Book', semantic='publication' → render_data_table
-            """
+        Examples:
+          'Characters alive in 19 BBY' → year=-19, type='Character', semantic='lifespan' → render_data_table
+          'Wars during 4000-1000 BBY'  → year=-4000, yearEnd=-1000, type='War', semantic='conflict' → render_data_table
+          'Books published in 2015'    → year=2015, type='Book', semantic='publication' → render_data_table
+        """
     )]
     public async Task<List<KgNodeDto>> FindEntitiesByYear(
         [Description("Start year or single year (sort-key: -19 = 19 BBY, 4 = 4 ABY, or CE year for publications)")] int year,
@@ -172,25 +171,25 @@ public class GraphRAGToolkit
 
     [Description(
         """
-            Get properties (attributes) of one or more knowledge graph entities — height, eye color, classification, etc.
-            Accepts a single PageId or a comma-separated list of PageIds for batch lookups (max 20).
-            Use for factual questions about entity characteristics. Call search_entities first to get PageIds.
+        Get properties (attributes) of one or more knowledge graph entities — height, eye color, classification, etc.
+        Accepts a single PageId or a comma-separated list of PageIds for batch lookups (max 20).
+        Use for factual questions about entity characteristics. Call search_entities first to get PageIds.
 
-            CRITICAL: ALWAYS batch every PageId you need into ONE call. Calling this tool in a
-            loop, once per entity, is the most expensive mistake the agent can make and is
-            ALWAYS wrong. If you need 8 character profiles, that is ONE call with 8 IDs, not 8
-            calls with 1 ID each.
+        CRITICAL: ALWAYS batch every PageId you need into ONE call. Calling this tool in a
+        loop, once per entity, is the most expensive mistake the agent can make and is
+        ALWAYS wrong. If you need 8 character profiles, that is ONE call with 8 IDs, not 8
+        calls with 1 ID each.
 
-            HOLOCRON ENRICHMENTS: Each result may include an `enrichments` array of agent-added
-            facts (Add / Augment / FillGap operations) that AREN'T in the canonical infobox-derived
-            `properties`. Each entry has a one-sentence `claim`, the proposed `value`, and an
-            `evidenceCount`. These come from the Holocron AI agent and are evidence-backed but
-            secondary to `properties` (the wiki infobox is the canonical truth foundation). When
-            answering, you may use enrichment values to enrich a response, but mark them as
-            "agent-derived" or "noted by the Holocron" if the user is asking a precision question.
-            Full evidence + reasoning is at /holocron in the UI; cite values from `properties`
-            preferentially when both have the same field.
-            """
+        HOLOCRON ENRICHMENTS: Each result may include an `enrichments` array of agent-added
+        facts (Add / Augment / FillGap operations) that AREN'T in the canonical infobox-derived
+        `properties`. Each entry has a one-sentence `claim`, the proposed `value`, and an
+        `evidenceCount`. These come from the Holocron AI agent and are evidence-backed but
+        secondary to `properties` (the wiki infobox is the canonical truth foundation). When
+        answering, you may use enrichment values to enrich a response, but mark them as
+        "agent-derived" or "noted by the Holocron" if the user is asking a precision question.
+        Full evidence + reasoning is at /holocron in the UI; cite values from `properties`
+        preferentially when both have the same field.
+        """
     )]
     public async Task<List<KgNodeDetailDto>> GetEntityProperties([Description("Comma-separated PageIds (e.g. '12345' or '12345,67890,11111'). Max 20.")] string entityIds)
     {
@@ -224,52 +223,52 @@ public class GraphRAGToolkit
 
     [Description(
         """
-            PRIMARY TOOL for "X from Y", "who connects to Z", org / alliance queries,
-            cross-reference lookup, and any question asking for entities related to a named
-            entity. This is the front door for reverse-lookup questions — it walks BIDIRECTIONAL
-            edges so you query from Y and get every X that points at it, even when Y's own page
-            never enumerates its consumers. Prefer this over search_pages_by_property and
-            search_pages_by_link for all relationship questions.
+        PRIMARY TOOL for "X from Y", "who connects to Z", org / alliance queries,
+        cross-reference lookup, and any question asking for entities related to a named
+        entity. This is the front door for reverse-lookup questions — it walks BIDIRECTIONAL
+        edges so you query from Y and get every X that points at it, even when Y's own page
+        never enumerates its consumers. Prefer this over search_pages_by_property and
+        search_pages_by_link for all relationship questions.
 
-            NOT FOR VISUAL GRAPHS. If the question implies a visual output — "family tree",
-            "relationship graph", "hierarchy", "network", "show me X's connections" — do NOT
-            use this tool. Use the render_graph workflow instead:
-              search_entities → get_relationship_types → render_graph.
-            This tool returns raw data for TEXT/TABLE answers about relationships.
+        NOT FOR VISUAL GRAPHS. If the question implies a visual output — "family tree",
+        "relationship graph", "hierarchy", "network", "show me X's connections" — do NOT
+        use this tool. Use the render_graph workflow instead:
+          search_entities → get_relationship_types → render_graph.
+        This tool returns raw data for TEXT/TABLE answers about relationships.
 
-            CRITICAL — DISCOVER ALL RELEVANT LABELS BEFORE FILTERING. The same concept is often
-            represented by MULTIPLE edge labels. "Food from Tatooine" lives under both
-            `found_at` (71 edges) AND `originates_from` (18 edges) — picking just one of the two
-            misses most of the data. ALWAYS either:
-              (a) Call get_relationship_types(entityId) first to see all available labels for the
-                  root, then pass the relevant ones as a comma-separated labelFilter, OR
-              (b) Call this with NO labelFilter to get ALL incoming and outgoing edges grouped by
-                  label, then read the result to discover which labels matter and (only if needed)
-                  re-call with a filter.
+        CRITICAL — DISCOVER ALL RELEVANT LABELS BEFORE FILTERING. The same concept is often
+        represented by MULTIPLE edge labels. "Food from Tatooine" lives under both
+        `found_at` (71 edges) AND `originates_from` (18 edges) — picking just one of the two
+        misses most of the data. ALWAYS either:
+          (a) Call get_relationship_types(entityId) first to see all available labels for the
+              root, then pass the relevant ones as a comma-separated labelFilter, OR
+          (b) Call this with NO labelFilter to get ALL incoming and outgoing edges grouped by
+              label, then read the result to discover which labels matter and (only if needed)
+              re-call with a filter.
 
-            Examples of the reverse-lookup power:
-              "food and drink from Tatooine"
-                → search_entities("Tatooine") → get_relationship_types(tatooineId)
-                → get_entity_relationships(tatooineId, labelFilter="found_at,originates_from")
-                  (returns ALL Foods/Plants linked to Tatooine via either label, ~80 items)
-              "who trained under Yoda"
-                → search_entities("Yoda") → get_entity_relationships(yodaId,
-                  labelFilter="master_of,trained")  (apprentice labels — discover variants first)
-              "battles commanded by Anakin"
-                → search_entities("Anakin") → get_entity_relationships(anakinId,
-                  labelFilter="commanded,fought_in")  (multiple military-role labels)
+        Examples of the reverse-lookup power:
+          "food and drink from Tatooine"
+            → search_entities("Tatooine") → get_relationship_types(tatooineId)
+            → get_entity_relationships(tatooineId, labelFilter="found_at,originates_from")
+              (returns ALL Foods/Plants linked to Tatooine via either label, ~80 items)
+          "who trained under Yoda"
+            → search_entities("Yoda") → get_entity_relationships(yodaId,
+              labelFilter="master_of,trained")  (apprentice labels — discover variants first)
+          "battles commanded by Anakin"
+            → search_entities("Anakin") → get_entity_relationships(anakinId,
+              labelFilter="commanded,fought_in")  (multiple military-role labels)
 
-            ANTI-PATTERN: do NOT pick a single label from prior knowledge. Edge labels in this KG
-            are normalized from infobox field names and the same semantic concept may have several
-            variants. When in doubt, no filter beats a wrong filter.
+        ANTI-PATTERN: do NOT pick a single label from prior knowledge. Edge labels in this KG
+        are normalized from infobox field names and the same semantic concept may have several
+        variants. When in doubt, no filter beats a wrong filter.
 
-            Get all direct relationships for an entity, grouped by relationship label.
-            BIDIRECTIONAL: returns both outgoing edges AND inbound edges rewritten with their
-            reverse label so they read from the entity's perspective. For example, battles
-            commanded by Anakin (stored as Battle → commanded_by → Anakin) appear on Anakin as
-            'commanded → Battle'.
-            Label filter accepts either the forward (commanded_by) or reverse (commanded) form.
-            """
+        Get all direct relationships for an entity, grouped by relationship label.
+        BIDIRECTIONAL: returns both outgoing edges AND inbound edges rewritten with their
+        reverse label so they read from the entity's perspective. For example, battles
+        commanded by Anakin (stored as Battle → commanded_by → Anakin) appear on Anakin as
+        'commanded → Battle'.
+        Label filter accepts either the forward (commanded_by) or reverse (commanded) form.
+        """
     )]
     public async Task<EntityRelationshipsDto> GetEntityRelationships(
         [Description("The PageId of the entity (from search_entities)")] int entityId,
@@ -325,10 +324,10 @@ public class GraphRAGToolkit
 
     [Description(
         """
-            List what types of relationships an entity has in the knowledge graph.
-            Returns each relationship label with its count and description.
-            Use to discover available relationship types before filtering with get_entity_relationships.
-            """
+        List what types of relationships an entity has in the knowledge graph.
+        Returns each relationship label with its count and description.
+        Use to discover available relationship types before filtering with get_entity_relationships.
+        """
     )]
     public async Task<List<RelationshipTypeDto>> GetRelationshipTypes(
         [Description("The PageId of the entity (from search_entities)")] int entityId,
@@ -341,15 +340,15 @@ public class GraphRAGToolkit
 
     [Description(
         """
-            Traverse the relationship graph from an entity up to N hops deep.
-            Returns all connected entities and their relationships as context for answering questions.
-            Use for broad exploration ('Show me everyone connected to Yoda', 'What is Palpatine's network?').
-            For simple direct relationships, prefer get_entity_relationships.
+        Traverse the relationship graph from an entity up to N hops deep.
+        Returns all connected entities and their relationships as context for answering questions.
+        Use for broad exploration ('Show me everyone connected to Yoda', 'What is Palpatine's network?').
+        For simple direct relationships, prefer get_entity_relationships.
 
-            Optionally restrict to a temporal window via yearFrom/yearTo (sort-key years, negative = BBY).
-            Edges without temporal bounds are still included — the filter only prunes edges whose
-            known [fromYear, toYear] interval falls entirely outside the window.
-            """
+        Optionally restrict to a temporal window via yearFrom/yearTo (sort-key years, negative = BBY).
+        Edges without temporal bounds are still included — the filter only prunes edges whose
+        known [fromYear, toYear] interval falls entirely outside the window.
+        """
     )]
     public async Task<GraphTraversalDto> TraverseGraph(
         [Description("The PageId of the starting entity (from search_entities)")] int entityId,
@@ -373,33 +372,33 @@ public class GraphRAGToolkit
 
     [Description(
         """
-            Walk a hierarchy-shaped relationship (e.g. apprentice_of, parent_of, successor_of,
-            predecessor_of, member_of) from an entity and return the full chain up to N hops
-            ordered by depth. Use for TEXTUAL lineage questions like 'Yoda's master chain',
-            'successors of the Galactic Republic', 'Palpatine's apprentices down the line'.
+        Walk a hierarchy-shaped relationship (e.g. apprentice_of, parent_of, successor_of,
+        predecessor_of, member_of) from an entity and return the full chain up to N hops
+        ordered by depth. Use for TEXTUAL lineage questions like 'Yoda's master chain',
+        'successors of the Galactic Republic', 'Palpatine's apprentices down the line'.
 
-            NOT FOR VISUAL FAMILY TREES. If the question asks for a "family tree", "ancestry
-            graph", or visual hierarchy, use render_graph(layoutMode=Tree) instead — it renders
-            an interactive D3 visualization. This tool returns a text chain only.
+        NOT FOR VISUAL FAMILY TREES. If the question asks for a "family tree", "ancestry
+        graph", or visual hierarchy, use render_graph(layoutMode=Tree) instead — it renders
+        an interactive D3 visualization. This tool returns a text chain only.
 
-            Direction is mechanical (not semantic), because different labels have different
-            semantic directions:
-              - 'forward'  walks along the stored edge direction (root is the fromId of the
-                            first hop; next seed is each edge's toId).
-              - 'reverse'  walks against the stored edge direction (root is the toId of the
-                            first hop; next seed is each edge's fromId).
+        Direction is mechanical (not semantic), because different labels have different
+        semantic directions:
+          - 'forward'  walks along the stored edge direction (root is the fromId of the
+                        first hop; next seed is each edge's toId).
+          - 'reverse'  walks against the stored edge direction (root is the toId of the
+                        first hop; next seed is each edge's fromId).
 
-            Concrete examples:
-              apprentice_of  forward → yields Yoda's masters (apprentice → master → grandmaster).
-              apprentice_of  reverse → yields Yoda's apprentices (master → apprentice → ...).
-              parent_of      forward → yields descendants (parent → child → grandchild).
-              parent_of      reverse → yields ancestors (child → parent → grandparent).
-              successor_of   forward → yields successor chain (older → newer).
-              successor_of   reverse → yields predecessor chain.
+        Concrete examples:
+          apprentice_of  forward → yields Yoda's masters (apprentice → master → grandmaster).
+          apprentice_of  reverse → yields Yoda's apprentices (master → apprentice → ...).
+          parent_of      forward → yields descendants (parent → child → grandchild).
+          parent_of      reverse → yields ancestors (child → parent → grandparent).
+          successor_of   forward → yields successor chain (older → newer).
+          successor_of   reverse → yields predecessor chain.
 
-            This is the right tool for any single-label lineage question. For broader
-            neighborhood exploration across many labels, use traverse_graph.
-            """
+        This is the right tool for any single-label lineage question. For broader
+        neighborhood exploration across many labels, use traverse_graph.
+        """
     )]
     public async Task<LineageDto> GetLineage(
         [Description("The PageId of the starting entity (from search_entities)")] int entityId,
@@ -437,15 +436,15 @@ public class GraphRAGToolkit
 
     [Description(
         """
-            Find how two entities are connected in the knowledge graph.
-            Returns the shortest path between them with relationship labels and evidence.
-            Use for 'How is Palpatine connected to Luke Skywalker?' or
-            'What is the relationship between the Jedi Order and the Republic?'.
+        Find how two entities are connected in the knowledge graph.
+        Returns the shortest path between them with relationship labels and evidence.
+        Use for 'How is Palpatine connected to Luke Skywalker?' or
+        'What is the relationship between the Jedi Order and the Republic?'.
 
-            Optionally restrict the path to edges active within a temporal window via yearFrom/yearTo
-            (sort-key years, negative = BBY). Useful for 'How was Anakin connected to Padmé between
-            22 BBY and 19 BBY?'. Edges without temporal bounds are still considered.
-            """
+        Optionally restrict the path to edges active within a temporal window via yearFrom/yearTo
+        (sort-key years, negative = BBY). Useful for 'How was Anakin connected to Padmé between
+        22 BBY and 19 BBY?'. Edges without temporal bounds are still considered.
+        """
     )]
     public async Task<ConnectionsDto> FindConnections(
         [Description("PageId of the first entity")] int entityId1,
@@ -473,31 +472,31 @@ public class GraphRAGToolkit
 
     [Description(
         """
-            Semantic search over 800K+ wiki article passages using AI embeddings.
-            Finds content by MEANING, not keywords — understands concepts, paraphrases, and indirect references.
-            Returns the most relevant passages with title, wikiUrl, sectionUrl (deep link), and text.
+        Semantic search over 800K+ wiki article passages using AI embeddings.
+        Finds content by MEANING, not keywords — understands concepts, paraphrases, and indirect references.
+        Returns the most relevant passages with title, wikiUrl, sectionUrl (deep link), and text.
 
-            ROUTING:
-              "Why did X happen?" / "What caused Y?" / "Explain X" → semantic_search → render_markdown
-              "What was X's philosophy / motivation?" → semantic_search → render_markdown
-              "Aftermath / consequences / legacy of X" → semantic_search → render_markdown
-              For exact name lookups, use search_entities or keyword_search instead.
+        ROUTING:
+          "Why did X happen?" / "What caused Y?" / "Explain X" → semantic_search → render_markdown
+          "What was X's philosophy / motivation?" → semantic_search → render_markdown
+          "Aftermath / consequences / legacy of X" → semantic_search → render_markdown
+          For exact name lookups, use search_entities or keyword_search instead.
 
-            DO NOT use this for temporal fact queries such as:
-              - "Who was alive during the Clone Wars?"
-              - "What governments existed in 19 BBY?"
-              - "Tell me about the rise and fall of the Galactic Republic"
-              - "What Star Wars books were published in 2015?"
-            Those belong to find_entities_by_year or get_entity_timeline, then a render_* tool.
+        DO NOT use this for temporal fact queries such as:
+          - "Who was alive during the Clone Wars?"
+          - "What governments existed in 19 BBY?"
+          - "Tell me about the rise and fall of the Galactic Republic"
+          - "What Star Wars books were published in 2015?"
+        Those belong to find_entities_by_year or get_entity_timeline, then a render_* tool.
 
-            CRITICAL — DO NOT FAN OUT. Issue ONE broad query, not many narrow ones.
-            "Strategic mistakes at Endor" is a SINGLE search, not eight searches for "shield generator",
-            "Death Star II", "Bothan spies", "Ewoks", "overconfidence" etc. Embeddings find concepts
-            from a single phrase — you do not need to enumerate sub-topics. If the first call returns
-            relevant snippets, SYNTHESIZE the answer; do not search again with reworded variants.
-            Cap yourself at TWO semantic_search calls per question; if you cannot answer after two,
-            you have enough material — write the answer.
-            """
+        CRITICAL — DO NOT FAN OUT. Issue ONE broad query, not many narrow ones.
+        "Strategic mistakes at Endor" is a SINGLE search, not eight searches for "shield generator",
+        "Death Star II", "Bothan spies", "Ewoks", "overconfidence" etc. Embeddings find concepts
+        from a single phrase — you do not need to enumerate sub-topics. If the first call returns
+        relevant snippets, SYNTHESIZE the answer; do not search again with reworded variants.
+        Cap yourself at TWO semantic_search calls per question; if you cannot answer after two,
+        you have enough material — write the answer.
+        """
     )]
     public async Task<SemanticSearchResultDto> SemanticSearch(
         [Description("Natural language search query, e.g. 'Battle of Endor aftermath', 'Darth Vader's redemption'")] string query,
@@ -538,10 +537,10 @@ public class GraphRAGToolkit
 
     [Description(
         """
-            Get a complete snapshot of the galaxy at a specific year: territory control, events, and era context.
-            Pre-computed — instant response. Use for 'What was happening in 19 BBY?'.
-            Follow with render_markdown or render_timeline — do not reply with plain text alone.
-            """
+        Get a complete snapshot of the galaxy at a specific year: territory control, events, and era context.
+        Pre-computed — instant response. Use for 'What was happening in 19 BBY?'.
+        Follow with render_markdown or render_timeline — do not reply with plain text alone.
+        """
     )]
     public async Task<GalaxyYearResultDto> GetGalaxyYear([Description("Year in sort-key format (-19 = 19 BBY, 4 = 4 ABY)")] int year)
     {
@@ -606,21 +605,21 @@ public class GraphRAGToolkit
 
     [Description(
         """
-            Get the full temporal lifecycle of one or more entities with rich semantic facets.
-            Accepts a single PageId or comma-separated PageIds (max 10).
-            Returns all temporal data points: birth/death for characters,
-            established/dissolved/reorganized/restored/fragmented for institutions,
-            beginning/end for conflicts, constructed/destroyed for structures, release dates for publications.
-            Each facet includes the semantic dimension, calendar system, parsed year, and original text.
-            ALWAYS pass multiple IDs in one call rather than calling this function multiple times.
+        Get the full temporal lifecycle of one or more entities with rich semantic facets.
+        Accepts a single PageId or comma-separated PageIds (max 10).
+        Returns all temporal data points: birth/death for characters,
+        established/dissolved/reorganized/restored/fragmented for institutions,
+        beginning/end for conflicts, constructed/destroyed for structures, release dates for publications.
+        Each facet includes the semantic dimension, calendar system, parsed year, and original text.
+        ALWAYS pass multiple IDs in one call rather than calling this function multiple times.
 
-            This is the PRIMARY tool for lifecycle questions like "rise and fall", "when was X reorganized",
-            or "what happened to Y over time". The correct pattern is:
-              search_entities → get_entity_timeline (ONE batched call) → render_markdown with the
-              lifecycle steps in chronological order.
-            Do NOT start with semantic_search for these questions, and do NOT stop at plain text after this call.
-            Use for 'When was the Galactic Republic reorganized?', 'When did Yoda die?'.
-            """
+        This is the PRIMARY tool for lifecycle questions like "rise and fall", "when was X reorganized",
+        or "what happened to Y over time". The correct pattern is:
+          search_entities → get_entity_timeline (ONE batched call) → render_markdown with the
+          lifecycle steps in chronological order.
+        Do NOT start with semantic_search for these questions, and do NOT stop at plain text after this call.
+        Use for 'When was the Galactic Republic reorganized?', 'When did Yoda die?'.
+        """
     )]
     public async Task<List<EntityTimelineDto>> GetEntityTimeline([Description("Comma-separated PageIds (e.g. '12345' or '12345,67890'). Max 10.")] string entityIds)
     {
@@ -653,10 +652,10 @@ public class GraphRAGToolkit
 
     [Description(
         """
-            List all entity types available in the knowledge graph with counts.
-            Use to discover valid type values for find_entities_by_year and search_entities.
-            Returns types sorted by count descending.
-            """
+        List all entity types available in the knowledge graph with counts.
+        Use to discover valid type values for find_entities_by_year and search_entities.
+        Returns types sorted by count descending.
+        """
     )]
     public async Task<List<TypeCountDto>> ListEntityTypes([Description("Only include types that have temporal facets. Default true.")] bool temporalOnly = true)
     {
@@ -677,14 +676,14 @@ public class GraphRAGToolkit
 
     [Description(
         """
-            List all relationship labels in the knowledge graph with global usage counts.
-            Returns label + count only — NO entity-type pairing info.
+        List all relationship labels in the knowledge graph with global usage counts.
+        Returns label + count only — NO entity-type pairing info.
 
-            For most cases prefer describe_relationship_labels (KGAnalytics): it also returns
-            fromTypes/toTypes/description, which is what you actually need to choose a label
-            for a count_*/group_* query. Use THIS tool only when you genuinely need the
-            top-N most-used labels in the graph as a discovery overview.
-            """
+        For most cases prefer describe_relationship_labels (KGAnalytics): it also returns
+        fromTypes/toTypes/description, which is what you actually need to choose a label
+        for a count_*/group_* query. Use THIS tool only when you genuinely need the
+        top-N most-used labels in the graph as a discovery overview.
+        """
     )]
     public async Task<List<LabelCountDto>> ListRelationshipLabels([Description("Max results (default 50)")] int limit = 50)
     {

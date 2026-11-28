@@ -41,10 +41,10 @@ public class PageDownloader
         _markdownConverter = new ReverseMarkdown.Converter(
             new ReverseMarkdown.Config
             {
-                UnknownTags = Config.UnknownTagsOption.Bypass,
                 GithubFlavored = true,
-                RemoveComments = true,
-                SmartHrefHandling = true,
+                Tags = { Unknown = Config.UnknownTagsOption.Bypass },
+                Formatting = { RemoveComments = true },
+                Links = { SmartHref = true },
             }
         );
     }
@@ -382,14 +382,14 @@ public class PageDownloader
 
         return new DataValue
         {
-            Values =
-                doc.Body?.Text()
-                    .Split('\n')
-                    .Concat(doc.QuerySelectorAll("li").SelectMany(static x => x.Text().Split('\n')))
-                    .Select(static x => x.Trim(' ', '\'', '"', ',', '.', ':', '-'))
-                    .Where(static line => !string.IsNullOrWhiteSpace(line))
-                    .Distinct()
-                    .ToList() ?? new List<string>(),
+            Values = doc.Body?.Text()
+                .Split('\n')
+                .Concat(doc.QuerySelectorAll("li").SelectMany(static x => x.Text().Split('\n')))
+                .Select(static x => x.Trim(' ', '\'', '"', ',', '.', ':', '-'))
+                .Where(static line => !string.IsNullOrWhiteSpace(line))
+                .Distinct()
+                .ToList()
+                ?? new List<string>(),
             Links = doc.QuerySelectorAll("a").Select(LinkSelector).ToList(),
         };
     }

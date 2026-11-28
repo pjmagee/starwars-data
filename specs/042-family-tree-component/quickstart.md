@@ -10,7 +10,7 @@ Dev-verification recipes for the family tree feature. Covers vendoring the JS bu
 
 - The branch `feature/042-family-tree-component` is checked out.
 - `starwars-dev` has a populated KG (`raw.pages.infobox` + `kg.nodes` + `kg.edges`) — the [ONBOARDING.md](../../ONBOARDING.md) snapshot restore is the cheapest way to get there.
-- AppHost can start under your local Aspire CLI: `aspire run --isolated --detach --project src/StarWarsData.AppHost`.
+- AppHost can start under your local Aspire CLI: `aspire run --isolated --detach --apphost src/StarWarsData.AppHost/StarWarsData.AppHost.csproj`.
 
 ---
 
@@ -63,7 +63,7 @@ Then add this to the `<head>` block of `App.razor`, alongside the existing d3 re
 ## 2. Start the AppHost
 
 ```pwsh
-aspire run --isolated --detach --project src/StarWarsData.AppHost
+aspire run --isolated --detach --apphost src/StarWarsData.AppHost/StarWarsData.AppHost.csproj
 ```
 
 Once Aspire reports the frontend resource is Running:

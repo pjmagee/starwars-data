@@ -19,8 +19,7 @@ public static class MongoContainerFixture
     private static MongoDbContainer? _container;
     private static IMongoClient? _client;
 
-    public static IMongoClient Client =>
-        _client ?? throw new InvalidOperationException("MongoContainerFixture not initialized — call EnsureInitializedAsync from [ClassInitialize]");
+    public static IMongoClient Client => _client ?? throw new InvalidOperationException("MongoContainerFixture not initialized — call EnsureInitializedAsync from [ClassInitialize]");
 
     public static async Task EnsureInitializedAsync()
     {

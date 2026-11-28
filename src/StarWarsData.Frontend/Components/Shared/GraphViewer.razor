@@ -366,7 +366,14 @@
 
     async Task RenderGraph()
     {
-        _jsModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/d3-graph.js");
+        try
+        {
+            _jsModule ??= await JS.InvokeAsync<IJSObjectReference>("import", "./js/d3-graph.js");
+        }
+        catch (Exception ex) when (JSInteropExtensions.IsTeardown(ex))
+        {
+            return; // circuit gone before the module loaded — nothing to render into
+        }
 
         var nodes = GraphData.Nodes.Select(n => new
         {
@@ -395,10 +402,11 @@
 
         _dotnetRef?.Dispose();
         _dotnetRef = DotNetObjectReference.Create(this);
-        await _jsModule.InvokeVoidAsync("renderForceGraph", _containerId, data, _dotnetRef);
+        if (!await _jsModule.TryInvokeVoidAsync("renderForceGraph", _containerId, data, _dotnetRef))
+            return; // circuit torn down mid-render
 
         if (EnableKeyboardShortcuts)
-            await _jsModule.InvokeVoidAsync("registerKeyboardShortcuts", _dotnetRef);
+            await _jsModule.TryInvokeVoidAsync("registerKeyboardShortcuts", _dotnetRef);
 
         // RenderGraph runs from OnAfterRenderAsync, outside the normal parameter-driven
         // render cycle. The temporal slider and other overlay controls depend on
@@ -429,9 +437,10 @@
             rootId = newRootId,
         };
 
-        await _jsModule.InvokeVoidAsync("expandNode", payload);
-        var stats = await _jsModule.InvokeAsync<GraphStatsDto>("getStats");
-        return (stats.Nodes, stats.Edges);
+        if (!await _jsModule.TryInvokeVoidAsync("expandNode", payload))
+            return (0, 0);
+        var stats = await _jsModule.TryInvokeAsync<GraphStatsDto>("getStats");
+        return stats is { Succeeded: true, Value: { } s } ? (s.Nodes, s.Edges) : (0, 0);
     }
 
     record GraphStatsDto(int Nodes, int Edges);
@@ -479,20 +488,20 @@
     }
 
     void ToggleFullscreen() => _fullscreen = !_fullscreen;
-    async Task ZoomIn() { if (_jsModule is not null) await _jsModule.InvokeVoidAsync("zoomIn"); }
-    async Task ZoomOut() { if (_jsModule is not null) await _jsModule.InvokeVoidAsync("zoomOut"); }
-    async Task FitToScreen() { if (_jsModule is not null) await _jsModule.InvokeVoidAsync("fitToScreen"); }
+    async Task ZoomIn() { if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("zoomIn"); }
+    async Task ZoomOut() { if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("zoomOut"); }
+    async Task FitToScreen() { if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("fitToScreen"); }
 
     async Task OnTickChanged(int tickIndex)
     {
         _selectedTickIndex = tickIndex;
         var year = _temporalTicks[tickIndex];
-        if (_jsModule is not null) await _jsModule.InvokeVoidAsync("filterByYear", year);
+        if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("filterByYear", year);
     }
 
     async Task ClearYearFilter()
     {
-        if (_jsModule is not null) await _jsModule.InvokeVoidAsync("filterByYear", (int?)null);
+        if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("filterByYear", (int?)null);
     }
 
     async Task OnNodeSearchChanged()
@@ -501,11 +510,13 @@
         if (string.IsNullOrWhiteSpace(_nodeSearch))
         {
             _nodeSearchCount = 0;
-            await _jsModule.InvokeVoidAsync("highlightNodes", "");
+            await _jsModule.TryInvokeVoidAsync("highlightNodes", "");
         }
         else
         {
-            _nodeSearchCount = await _jsModule.InvokeAsync<int>("highlightNodes", _nodeSearch);
+            var matches = await _jsModule.TryInvokeAsync<int>("highlightNodes", _nodeSearch);
+            if (matches.Succeeded)
+                _nodeSearchCount = matches.Value;
         }
     }
 
@@ -514,7 +525,7 @@
         _nodeSearch = "";
         _nodeSearchCount = 0;
         if (_jsModule is not null)
-            await _jsModule.InvokeVoidAsync("highlightNodes", "");
+            await _jsModule.TryInvokeVoidAsync("highlightNodes", "");
     }
 
     void CloseNodePanel() { _selectedNodePage = null; _selectedNodeId = 0; _loadingNodeDetails = false; }
