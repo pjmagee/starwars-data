@@ -28,59 +28,41 @@ public static class ToolNames
         public const string RenderAurebesh = "render_aurebesh";
     }
 
-    /// <summary><see cref="GraphRAGToolkit"/> — KG-backed retrieval and semantic search.</summary>
+    /// <summary>
+    /// <see cref="GraphRAGToolkit"/> — knowledge-graph retrieval shared by Ask and Copilot.
+    /// Six tools since the spec-046 consolidation (ADR-013); the former
+    /// get_entity_properties / get_entity_timeline / get_relationship_types are
+    /// <see cref="GetEntityDetails"/>, and get_entity_relationships / traverse_graph /
+    /// get_lineage / find_connections are the modes of <see cref="GetRelationships"/>.
+    /// </summary>
     public static class GraphRAG
     {
         public const string SearchEntities = "search_entities";
+        public const string GetEntityDetails = "get_entity_details";
+        public const string GetRelationships = "get_relationships";
         public const string FindEntitiesByYear = "find_entities_by_year";
-        public const string GetEntityProperties = "get_entity_properties";
-        public const string GetEntityTimeline = "get_entity_timeline";
-        public const string GetEntityRelationships = "get_entity_relationships";
-        public const string GetRelationshipTypes = "get_relationship_types";
-        public const string TraverseGraph = "traverse_graph";
-        public const string GetLineage = "get_lineage";
-        public const string FindConnections = "find_connections";
         public const string GetGalaxyYear = "get_galaxy_year";
-        public const string ListEntityTypes = "list_entity_types";
-        public const string ListRelationshipLabels = "list_relationship_labels";
         public const string SemanticSearch = "semantic_search";
     }
 
-    /// <summary><see cref="DataExplorerToolkit"/> — raw <c>raw.pages</c> lookups.</summary>
+    /// <summary><see cref="DataExplorerToolkit"/> — raw <c>raw.pages</c> fallback (Ask only).</summary>
     public static class DataExplorer
     {
-        public const string SearchPagesByName = "search_pages_by_name";
-        public const string GetPageById = "get_page_by_id";
-        public const string GetPageProperty = "get_page_property";
-        public const string SearchPagesByProperty = "search_pages_by_property";
-        public const string SearchPagesByDate = "search_pages_by_date";
-        public const string SearchPagesByLink = "search_pages_by_link";
-        public const string SamplePropertyValues = "sample_property_values";
-        public const string SampleLinkLabels = "sample_link_labels";
-        public const string ListInfoboxTypes = "list_infobox_types";
-        public const string ListInfoboxLabels = "list_infobox_labels";
-        public const string ListTimelineCategories = "list_timeline_categories";
+        public const string SearchPages = "search_pages";
+        public const string GetPage = "get_page";
     }
 
-    /// <summary><see cref="KGAnalyticsToolkit"/> — aggregation and counting over the KG.</summary>
+    /// <summary>
+    /// <see cref="KGAnalyticsToolkit"/> — aggregation and discovery over the KG, shared by Ask
+    /// and Copilot. <see cref="CountEntities"/> covers every former count_*/group_* tool;
+    /// <see cref="DescribeSchema"/> every former list_*/describe_* tool.
+    /// </summary>
     public static class KGAnalytics
     {
-        public const string DescribeRelationshipLabels = "describe_relationship_labels";
-        public const string CountRelatedEntities = "count_related_entities";
-        public const string CountNodesByProperty = "count_nodes_by_property";
-        public const string CountByYearRange = "count_by_year_range";
-        public const string CountEdgesBetweenTypes = "count_edges_between_types";
+        public const string CountEntities = "count_entities";
         public const string TopConnectedEntities = "top_connected_entities";
-        public const string EntityProfile = "entity_profile";
-        public const string CountNodesByType = "count_nodes_by_type";
-        public const string CountPropertyForRelatedEntities = "count_property_for_related_entities";
-        public const string GroupEntitiesByConnection = "group_entities_by_connection";
-        public const string CompareEntities = "compare_entities";
-        public const string DescribeEntitySchema = "describe_entity_schema";
-        public const string FindByLifecycleTransition = "find_by_lifecycle_transition";
-        public const string CountLifecycleTransitions = "count_lifecycle_transitions";
-        public const string ListLabelsByCategory = "list_labels_by_category";
-        public const string GetRelationshipsByCategory = "get_relationships_by_category";
+        public const string CountByYearRange = "count_by_year_range";
+        public const string DescribeSchema = "describe_schema";
     }
 
     /// <summary>Wiki / external search tools registered outside the toolkit classes.</summary>

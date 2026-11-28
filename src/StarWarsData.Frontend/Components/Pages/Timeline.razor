@@ -248,7 +248,7 @@
                     return $"No timeline event with pageId {pageId} is currently loaded. Use timeline_set_categories / timeline_set_eras "
                         + "to load the relevant slice, then retry.";
                 return $"Focused '{match.Title}' ({match.DisplayYear}, pageId {pageId}). The user's next question will be answered "
-                    + "with this event as the SUBJECT — you can call get_entity_properties / get_entity_relationships on the pageId directly.";
+                    + "with this event as the SUBJECT — you can call get_entity_details / get_relationships on the pageId directly.";
             },
             name: "timeline_select_event",
             description: "Focus a specific event on the active timeline by its KG pageId. Scrolls it into view, outlines it, "

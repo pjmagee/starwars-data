@@ -1,38 +1,54 @@
+using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.AI;
-using MongoDB.Bson;
 using MongoDB.Driver;
 using StarWarsData.Models;
 using StarWarsData.Models.Entities;
+using StarWarsData.Services.AI.RequestContext;
 using StarWarsData.Services.KnowledgeGraph.Definitions;
 
 namespace StarWarsData.Services;
 
 /// <summary>
-/// AI tools for KG-backed analytics — real MongoDB aggregation pipelines that return
-/// chart-ready numeric data.
+/// Knowledge-graph aggregation and discovery tools shared by the Ask agent and the Copilot
+/// (spec 046 FR-5, ADR-013). Four tools replace the previous sixteen:
+/// <c>count_entities</c> (group a type by a property or a relationship),
+/// <c>top_connected_entities</c> (rank by edge count), <c>count_by_year_range</c>
+/// (time series) and <c>describe_schema</c> (types, labels, dated events — read from the data).
 ///
-/// The agent picks a tool to aggregate KG data, then feeds the results into
-/// <c>render_chart</c>/<c>render_data_table</c> from <see cref="ComponentToolkit"/>.
-/// Every result comes from the knowledge graph rather than model estimation, so
-/// counts are grounded in real documents.
-///
-/// Discovery tools (<c>describe_relationship_labels</c>, <c>describe_entity_schema</c>,
-/// <c>list_labels_by_category</c>) should be called first to learn valid label names,
-/// entity types, and directions before running aggregations.
+/// Every count comes from a real MongoDB aggregation, never from the model. Continuity
+/// defaults from the ambient site filter (<see cref="IToolFilterContext"/>). Aggregations are
+/// never silently widened to another continuity — an empty result explains why and lists
+/// what does exist instead.
 /// </summary>
-public class KGAnalyticsToolkit
+public partial class KGAnalyticsToolkit
 {
     readonly KnowledgeGraphQueryService _kg;
-    readonly IMongoCollection<RelationshipLabel> _labels;
+    readonly IMongoDatabase _database;
+    readonly IToolFilterContext _filter;
+    readonly bool _includeTimelineCategories;
+    readonly ConcurrentDictionary<string, (DateTime At, SchemaDto Value)> _overviewCache = new();
 
-    const string ContinuityParamDescription = "Optional continuity filter: Canon, Legends, or omit for all";
+    const string ContinuityParamDescription = GraphRAGToolkit.ContinuityParamDescription;
+    const string GroupByType = "type";
+    const int MaxBuckets = 200;
+    static readonly TimeSpan OverviewCacheLifetime = TimeSpan.FromHours(6);
 
-    public KGAnalyticsToolkit(KnowledgeGraphQueryService kg, IMongoClient mongoClient, string databaseName)
+    [GeneratedRegex(@"^[a-z]+(\.[a-z]+)?$")]
+    private static partial Regex SemanticPattern();
+
+    /// <param name="includeTimelineCategories">
+    /// True for the Ask agent only: adds the timeline category names to the schema overview
+    /// (they are an input of its timeline renderer; meaningless to the Copilot).
+    /// </param>
+    public KGAnalyticsToolkit(KnowledgeGraphQueryService kg, IMongoClient mongoClient, string databaseName, IToolFilterContext? filterContext = null, bool includeTimelineCategories = false)
     {
         _kg = kg;
-        _labels = mongoClient.GetDatabase(databaseName).GetCollection<RelationshipLabel>(Collections.KgLabels);
+        _database = mongoClient.GetDatabase(databaseName);
+        _filter = filterContext ?? FixedToolFilterContext.None;
+        _includeTimelineCategories = includeTimelineCategories;
     }
 
     static string YearDisplay(int year) =>
@@ -40,583 +56,566 @@ public class KGAnalyticsToolkit
         : year == 0 ? "0 BBY/ABY"
         : $"{year} ABY";
 
+    static string ContinuitySuffix(ContinuityScope scope) =>
+        scope.Filter is { } c ? $" The {c} continuity filter was applied{(scope.IsAmbient ? " (site setting)" : "")}; pass continuity=\"Both\" to count every continuity." : "";
+
     /// <summary>
-    /// Properties that are genuinely categorical (few distinct values expected).
-    /// The sparse-redirect should NOT fire for these — few values is correct, not a sign
-    /// that the data is modeled as edges.
+    /// Canonical type name, or an error message when the name matches nothing. A synonym that
+    /// was mapped ("Planet" → CelestialBody) is reported through <paramref name="notes"/>.
     /// </summary>
-    static bool IsCategoricalProperty(string property) =>
-        property.Equals("Era", StringComparison.OrdinalIgnoreCase)
-        || property.Equals("Period", StringComparison.OrdinalIgnoreCase)
-        || property.Equals("Epoch", StringComparison.OrdinalIgnoreCase)
-        || property.Equals("Phase", StringComparison.OrdinalIgnoreCase)
-        || property.Equals("Alignment", StringComparison.OrdinalIgnoreCase)
-        || property.Equals("Gender", StringComparison.OrdinalIgnoreCase)
-        || property.Equals("Outcome", StringComparison.OrdinalIgnoreCase);
-
-    [Description(
-        """
-        Count entities of one type connected to each entity of another type via a relationship label.
-        Example: 'Deadliest wars by battles' → entityType='War', relatedType='Battle', label='battle_in'.
-
-        LABEL VALIDATION: An empty result almost always means the label doesn't connect this
-        type pair, NOT that data is missing. Before calling, if you haven't confirmed the
-        label connects (entityType, relatedType) this session, call
-        describe_relationship_labels(labels=[<candidate>]) and check fromTypes/toTypes.
-        Common gotchas: Organization↔Character uses affiliated_with (not member_of for most
-        orgs); Battle↔War uses battle_in (not part_of); CelestialBody↔Government uses
-        governed_by (not ruled_by). If your first call returns [], call
-        describe_relationship_labels next — never just guess another label.
-
-        Best for: Bar, Pie, Donut, Rose, StackedBar charts.
-        """
-    )]
-    public async Task<List<NamedCountDto>> CountRelatedEntities(
-        [Description("Entity type to group by (e.g. War, Organization, Planet)")] string entityType,
-        [Description("Related entity type being counted (e.g. Battle, Character, Starship)")] string relatedType,
-        [Description("KG edge label connecting them (e.g. battle_in, member_of, fought_on)")] string label,
-        [Description("'source' when entityType is the fromType in edges, 'target' when it's the toType.")] string groupBy = "source",
-        [Description("Sort order: 'desc' for highest first, 'asc' for lowest first")] string sort = "desc",
-        [Description("Max results (default 20, max 50)")] int limit = 20,
-        [Description(ContinuityParamDescription)] string? continuity = null
-    )
+    async Task<(string? Canonical, string? Error)> ResolveTypeAsync(string? type, List<string>? notes = null)
     {
-        var results = await _kg.CountRelatedEntitiesAsync(entityType, relatedType, label, groupBySource: groupBy != "target", continuity, limit);
-
-        if (sort == "asc")
-            results.Reverse();
-
-        return results.Select(r => new NamedCountDto(r.name, r.id, r.count)).ToList();
+        if (string.IsNullOrWhiteSpace(type))
+            return (null, null);
+        var (canonical, note, closest) = await _kg.ResolveTypeNameAsync(type);
+        if (canonical is null)
+            return (null, note + (closest.Count == 0 ? " Call describe_schema with no arguments for the list of types." : ""));
+        if (note is not null)
+            notes?.Add(note);
+        return (canonical, null);
     }
 
+    // ── count_entities ───────────────────────────────────────────────────
+
     [Description(
         """
-        PRIMARY TOOL for property aggregation on the KG. Call this for ANY property you want
-        to group entities by — it's safe to call even if you're not sure whether the field
-        is a true scalar or a link-bearing field that's been promoted to an edge. The
-        response is SELF-CORRECTING: if the property aggregation comes back sparse and a
-        stronger edge label exists for that source type, the response carries a Note plus
-        RecommendedEdgeLabels pointing you to group_entities_by_connection.
-
-        Read the response in this order:
-          1. If `note` is populated → the property data is sparse. Switch to
-             group_entities_by_connection(sourceType=<entityType>, label=<top recommended
-             edge label>) and discard `results`. Do NOT chart the sparse residual.
-          2. If `note` is null → `results` is the canonical answer. Each row has
-             up to `maxSources` contributing nodes (pageId + title + wikiUrl) for citations.
-
-        Examples that work directly (no redirect):
-          'ForcePower by Alignment' → entityType='ForcePower', property='Alignment' (170 rows)
-          'Character by Gender'     → entityType='Character', property='Gender' (33k+ rows)
-          'Battle by Outcome'       → entityType='Battle', property='Outcome' (3500+ rows)
-
-        Examples that will trigger a redirect (sparse property → edge label hint):
-          'Character by Species'    → property aggregation has 48 residuals; note will say
-                                      "use group_entities_by_connection with label=species"
-          'Food by Place of origin' → property aggregation is empty; note will redirect
-                                      to label=originates_from / found_at
-
-        AFTER THIS TOOL RETURNS → call render_chart (when a chart was requested) or
-        render_data_table (for tabular output). Do NOT write the counts as plain text.
-
-        EXCEPTION — categorical properties (Era, Period, Epoch, Phase, Alignment, Gender):
-        These naturally have few values (< 20). If the sparse-redirect note fires for one
-        of these, IGNORE IT — chart the results directly. The redirect is wrong here because
-        the property is genuinely categorical, not a mis-modeled edge.
-
-        Best for: Pie, Donut, Rose, Bar charts. Trust the note for non-categorical fields.
+        Count entities of a type grouped by one dimension — chart-ready rows from the knowledge
+        graph. `groupBy` is an infobox property (Gender, Alignment, Era, Outcome), a relationship
+        (species, homeworld, affiliated_with, part_of_conflict — rows are then the linked entities), or
+        "type" for the overall type distribution. The tool works out whether the field is stored
+        as a property or as a relationship and which way the edges run; `groupedBy` reports it.
+        To count only the entities connected to one entity, add scopeEntityId + scopeLabel
+        (species of Jedi Order members: entityType=Character, groupBy=species,
+        scopeEntityId=<Jedi Order pageId>, scopeLabel=member_of).
+        An empty result lists the properties and relationship labels that do exist.
         """
     )]
-    public async Task<CountNodesByPropertyResult> CountNodesByProperty(
-        [Description("Entity type to aggregate (e.g. Character, Starship, CelestialBody, ForcePower)")] string entityType,
-        [Description("Property name to group by (e.g. Alignment, Gender, Homeworld, Manufacturer). Case-sensitive.")] string property,
-        [Description("Max results (default 20, max 50)")] int limit = 20,
-        [Description("Max contributing source nodes attached per row (default 5, max 25). Use 1 if you only need a single citation per row.")] int maxSources = 5,
+    public async Task<CountResultDto> CountEntities(
+        [Description("Property name, relationship label, or \"type\".")] string groupBy,
+        [Description("Entity type being counted, e.g. Character, Battle, ForcePower. Required unless groupBy is \"type\" or a scope is given.")] string? entityType = null,
+        [Description("Optional: count only entities linked to this pageId.")] int? scopeEntityId = null,
+        [Description("Relationship linking the counted entities to scopeEntityId, e.g. member_of, affiliated_with, fought_in. Either direction.")] string? scopeLabel = null,
+        [Description("Relationship grouping only: keep rows whose linked entity is of this type, e.g. Organization.")] string? linkedType = null,
+        [Description("Max rows (default 20, max 50).")] int limit = 20,
+        [Description("Property grouping only: example entities returned per row for citations (default 3, max 10).")] int maxSources = 3,
         [Description(ContinuityParamDescription)] string? continuity = null
     )
     {
-        var raw = await _kg.CountNodesByPropertyAsync(entityType, property, continuity, limit, maxSources);
-        var results = raw.Select(r => new ValueCountDto(r.value, r.count, r.sources)).ToList();
-        var totalMatched = results.Sum(r => r.Count);
+        var scope = _filter.ResolveContinuity(continuity);
+        limit = Math.Clamp(limit, 1, 50);
+        maxSources = Math.Clamp(maxSources, 1, 10);
+        groupBy = MongoSafe.Sanitize(groupBy).Trim();
+        var notes = new List<string>();
 
-        // Self-correcting hint: when the property aggregation came back sparse, check whether
-        // there's a much stronger edge label on this source type. If so, the agent should be
-        // redirected to group_entities_by_connection instead of charting the residual.
-        // "Sparse" = total matched count is small in absolute terms (< 20). For genuinely
-        // populated scalar fields like Alignment (170 rows on ForcePower), no hint fires.
-        //
-        // EXCEPTION: categorical properties (Era, Period, Epoch, Alignment, Gender, Outcome)
-        // naturally have few distinct values — the sparse redirect is a false positive for these.
-        if (totalMatched < 20 && !IsCategoricalProperty(property))
+        if (groupBy.Length == 0)
+            return new CountResultDto("nothing", [], 0, "groupBy is required: a property name, a relationship label, or \"type\".");
+
+        if (groupBy.Equals(GroupByType, StringComparison.OrdinalIgnoreCase) && scopeEntityId is null)
         {
-            var edgeLabels = await _kg.GetEdgeLabelsForSourceTypeAsync(entityType, continuity);
-            // Find labels that have substantially more data than the property — these are the
-            // ones the agent should switch to. Cap at top 3 to keep the hint concise.
-            var stronger = edgeLabels.Where(e => e.count >= Math.Max(totalMatched * 5, 10)).Take(3).Select(e => new LabelCountDto(e.label, e.count)).ToList();
+            var types = await _kg.CountNodesByTypeAsync(scope.Arg, limit);
+            return new CountResultDto(
+                "entity type",
+                types.Select(t => new CountRowDto(t.type, t.count)).ToList(),
+                types.Sum(t => t.count),
+                types.Count == 0 ? "No entities." + ContinuitySuffix(scope) : null
+            );
+        }
 
-            if (stronger.Count > 0)
+        var (type, typeError) = await ResolveTypeAsync(entityType, notes);
+        if (typeError is not null)
+            return new CountResultDto("nothing", [], 0, typeError);
+
+        // Optional scope: only entities linked to one root entity.
+        IReadOnlyCollection<int>? scopedIds = null;
+        if (scopeEntityId is { } rootId)
+        {
+            if (string.IsNullOrWhiteSpace(scopeLabel))
+                return await ScopeHintAsync(rootId, scope, "scopeLabel is required with scopeEntityId — the relationship that links the counted entities to it.");
+
+            var ids = await _kg.GetLinkedEntityIdsAsync(rootId, scopeLabel, type, scope.Filter);
+            if (ids.Count == 0 && type is not null)
             {
-                var topAlt = stronger[0];
-                var note =
-                    $"Property '{property}' on type '{entityType}' aggregated to only {totalMatched} entries — "
-                    + $"this field appears to be stored as an edge in kg.edges, not as a node property. "
-                    + $"Switch to: group_entities_by_connection(sourceType='{entityType}', label='{topAlt.Label}') "
-                    + $"which has {topAlt.Count} edges. Other candidate labels: "
-                    + string.Join(", ", stronger.Skip(1).Select(s => $"{s.Label} ({s.Count})"))
-                    + ". DO NOT chart the sparse `results` — they are misleading.";
-                return new CountNodesByPropertyResult(results, totalMatched, stronger, note);
+                ids = await _kg.GetLinkedEntityIdsAsync(rootId, scopeLabel, null, scope.Filter);
+                if (ids.Count > 0)
+                {
+                    notes.Add($"No {type} is linked by '{scopeLabel}'; counted the linked entities of every type instead.");
+                    type = null;
+                }
+            }
+            if (ids.Count == 0)
+                return await ScopeHintAsync(rootId, scope, $"No entity is linked to pageId {rootId} by '{scopeLabel}'.");
+            scopedIds = ids;
+        }
+        else if (type is null)
+        {
+            return new CountResultDto("nothing", [], 0, "entityType is required (or pass scopeEntityId + scopeLabel, or groupBy=\"type\").");
+        }
+
+        // Decide property vs relationship. An infobox field that links to other pages
+        // ("Species", "Homeworld", "Affiliation(s)") is stored as edges, not as a property.
+        string? relationshipLabel = null;
+        if (FieldSemantics.Relationships.TryGetValue(groupBy, out var fieldDefinition))
+        {
+            relationshipLabel = fieldDefinition.Label;
+            if (!fieldDefinition.Label.Equals(groupBy, StringComparison.OrdinalIgnoreCase))
+                notes.Add($"'{groupBy}' is stored as the relationship '{fieldDefinition.Label}'.");
+        }
+        else if (IsKnownLabel(groupBy))
+        {
+            relationshipLabel = groupBy;
+        }
+
+        var scopeText = scopedIds is null ? "" : $" linked to pageId {scopeEntityId} by '{scopeLabel}'";
+        var subject = type ?? "entities";
+
+        if (relationshipLabel is not null)
+        {
+            var byRelationship = await CountRelationshipAsync(subject, type, scopedIds, relationshipLabel, linkedType, scope, limit, scopeText);
+            if (byRelationship is not null)
+                return byRelationship with { Note = Join(notes, byRelationship.Note) };
+
+            // Not edges after all — fall through to the property with the same name.
+            notes.Add($"No '{relationshipLabel}' edges found for {subject}{scopeText}; tried it as a property.");
+        }
+
+        var property = CanonicalProperty(type, groupBy);
+        if (KnowledgeGraphQueryService.IsSafePropertyName(property))
+        {
+            var buckets = scopedIds is null
+                ? await _kg.CountNodesByPropertyAsync(type!, property, scope.Arg, limit, maxSources)
+                : await _kg.CountPropertyForNodesAsync(scopedIds, property, type, limit, maxSources);
+            if (buckets.Count > 0)
+            {
+                var rows = buckets.Select(b => new CountRowDto(b.value, b.count, Sources: b.sources.Count > 0 ? b.sources : null)).ToList();
+                return new CountResultDto($"property '{property}' of {subject}{scopeText}", rows, rows.Sum(r => r.Count), Join(notes));
             }
         }
 
-        // For categorical properties with zero results, suggest a year-range fallback
-        if (totalMatched == 0 && IsCategoricalProperty(property))
+        // The property is empty: the name may be a relationship label the registry does not know.
+        if (relationshipLabel is null)
         {
-            var note =
-                $"Property '{property}' on type '{entityType}' returned 0 results — this property "
-                + $"may not be populated for this entity type. Try count_by_year_range to partition "
-                + $"'{entityType}' entities by time period instead, then render_chart with those results.";
-            return new CountNodesByPropertyResult(results, totalMatched, Note: note);
+            var slug = groupBy.ToLowerInvariant().Replace(' ', '_');
+            var byRelationship = await CountRelationshipAsync(subject, type, scopedIds, slug, linkedType, scope, limit, scopeText);
+            if (byRelationship is not null)
+                return byRelationship with { Note = Join(notes, byRelationship.Note) };
         }
 
-        return new CountNodesByPropertyResult(results, totalMatched);
-    }
-
-    [Description(
-        """
-        Count nodes or events bucketed by year ranges for temporal charts.
-        Without 'semantic': counts by the entity's startYear (when it came into existence).
-        With 'semantic': counts by a specific temporal facet for precise lifecycle queries.
-
-        Semantic dimensions:
-          lifespan.start (born), lifespan.end (died)
-          conflict.start (war/battle began), conflict.end (war/battle ended)
-          institutional.start (founded), institutional.end (dissolved), institutional.reorganized
-          construction.start (built), construction.end (destroyed)
-          creation.start (created), publication.start (released)
-
-        Examples:
-          'Characters who died per year in Clone Wars' → entityType='Character', startYear=-22, endYear=-19, semantic='lifespan.end'
-          'Battles started per year' → entityType='Battle', semantic='conflict.start'
-          'Ships built per decade' → entityType='Starship', bucket=10, semantic='construction.start'
-
-        Best for: TimeSeries, Line, Pie, Bar charts. When the user asked for a Pie/Bar chart and this returns data, ALWAYS follow with render_chart — year-range buckets are valid chart categories.
-        """
-    )]
-    public async Task<List<YearCountDto>> CountByYearRange(
-        [Description("Entity type to count (e.g. Battle, Character, Starship)")] string entityType,
-        [Description("Start year in sort-key format (-22 = 22 BBY, 4 = 4 ABY)")] int startYear,
-        [Description("End year in sort-key format")] int endYear,
-        [Description("Bucket size in years (1 = per year, 10 = per decade, 100 = per century)")] int bucket = 1,
-        [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("Optional temporal facet semantic filter (prefix-matches). Omit to use the flat startYear envelope.")] string? semantic = null
-    )
-    {
-        var results = await _kg.CountByYearRangeAsync(entityType, startYear, endYear, bucket, continuity, semantic);
-        return results.Select(r => new YearCountDto(r.year, YearDisplay(r.year), r.count)).ToList();
-    }
-
-    [Description(
-        """
-        Count edges between two entity types, grouped by relationship label.
-        Use to discover HOW two types are connected before drilling deeper with count_related_entities.
-        Example: 'How are Wars and Characters connected?' → fromType='War', toType='Character'.
-        Best for: Bar, StackedBar charts.
-        """
-    )]
-    public async Task<List<LabelCountDto>> CountEdgesBetweenTypes(
-        [Description("Source entity type (e.g. War, Organization)")] string fromType,
-        [Description("Target entity type (e.g. Character, Battle, Planet)")] string toType,
-        [Description("Max results (default 20, max 50)")] int limit = 20,
-        [Description(ContinuityParamDescription)] string? continuity = null
-    )
-    {
-        var results = await _kg.CountEdgesBetweenTypesAsync(fromType, toType, continuity, limit);
-        return results.Select(r => new LabelCountDto(r.label, r.count)).ToList();
-    }
-
-    [Description(
-        """
-        Rank entities by total number of relationships (edge degree).
-        Example: 'Most connected characters' → entityType='Character'.
-        'Most referenced planets in battles' → entityType='Planet', label='fought_on'.
-        Best for: Bar, Donut charts.
-        """
-    )]
-    public async Task<List<NamedDegreeDto>> TopConnectedEntities(
-        [Description("Optional entity type filter. Omit for all types.")] string? entityType = null,
-        [Description("Optional edge label filter. Omit for all labels.")] string? label = null,
-        [Description("Max results (default 20, max 50)")] int limit = 20,
-        [Description(ContinuityParamDescription)] string? continuity = null
-    )
-    {
-        var results = await _kg.TopConnectedEntitiesAsync(entityType, label, continuity, limit);
-        return results.Select(r => new NamedDegreeDto(r.name, r.id, r.degree)).ToList();
-    }
-
-    [Description(
-        """
-        Get a multi-dimensional profile of a single entity by counting edges across multiple labels.
-        Returns one count per label — perfect for Radar charts comparing entities.
-        Example: Clone Wars profile → entityId=<clone wars pageId>, labels=['battle_in','combatant_in','fought_on','fought_by'].
-        Best for: Radar charts; also useful for StackedBar when comparing multiple entities.
-        """
-    )]
-    public async Task<List<DimensionCountDto>> EntityProfile(
-        [Description("The PageId of the entity (from search_entities)")] int entityId,
-        [Description("List of edge labels to count (each becomes a Radar axis or StackedBar dimension)")] List<string> labels,
-        [Description(ContinuityParamDescription)] string? continuity = null
-    )
-    {
-        var results = await _kg.EntityProfileAsync(entityId, labels, continuity);
-        return results.Select(r => new DimensionCountDto(r.dimension, r.count)).ToList();
-    }
-
-    [Description(
-        """
-        Count knowledge graph nodes grouped by entity type.
-        Returns the distribution of entity types in the KG.
-        Best for: Pie, Donut, Bar charts showing overall KG composition.
-        """
-    )]
-    public async Task<List<TypeCountDto>> CountNodesByType([Description(ContinuityParamDescription)] string? continuity = null, [Description("Max results (default 30, max 50)")] int limit = 30)
-    {
-        var results = await _kg.CountNodesByTypeAsync(continuity, limit);
-        return results.Select(r => new TypeCountDto(r.type, r.count)).ToList();
-    }
-
-    [Description(
-        """
-        For a specific named entity, get the property distribution of its connected entities.
-        Each result row carries up to `maxSources` contributing nodes (pageId + title + wikiUrl)
-        so the agent can cite them in `references` on the render tool. When `count: 1`, that
-        single source IS the answer for that bucket — always cite it. Use these wikiUrls —
-        never invent citations.
-
-        Example: 'Species breakdown of Jedi Order members' → rootEntityId=<Jedi Order pageId>,
-          label='member_of', property='Species', rootIsTarget=true (members point TO the Jedi Order).
-        'Homeworlds of Imperial officers' → rootEntityId=<Galactic Empire pageId>, label='member_of', property='Homeworld'.
-        Best for: Pie, Donut, Rose, Bar charts with named-entity context.
-        """
-    )]
-    public async Task<List<ValueCountDto>> CountPropertyForRelatedEntities(
-        [Description("PageId of the root entity (e.g. the Jedi Order, Galactic Empire). Use search_entities to find it.")] int rootEntityId,
-        [Description("Edge label connecting entities to the root (e.g. 'member_of', 'trained_by', 'fought_in')")] string label,
-        [Description("Property to group the connected entities by (e.g. 'Species', 'Homeworld', 'Gender'). Case-sensitive.")] string property,
-        [Description(
-            """
-            Whether the root entity is the TARGET of the edges (true) or the SOURCE (false).
-            For 'member_of' edges, members are FROM and the org is TO — so rootIsTarget=true.
-            For 'trained' edges from a master, the master is FROM — so rootIsTarget=false.
-            """
-        )]
-            bool rootIsTarget = true,
-        [Description("Max results (default 20, max 50)")] int limit = 20,
-        [Description("Max contributing source nodes attached per row (default 5, max 25). Use 1 if you only need a single citation per row.")] int maxSources = 5,
-        [Description(ContinuityParamDescription)] string? continuity = null
-    )
-    {
-        var results = await _kg.CountPropertyForRelatedEntitiesAsync(rootEntityId, label, property, rootIsTarget, continuity, limit, maxSources);
-        return results.Select(r => new ValueCountDto(r.value, r.count, r.sources)).ToList();
-    }
-
-    [Description(
-        """
-        PRIMARY TOOL for aggregation grouped by a LINKED entity. This is the right tool
-        whenever the grouping dimension is a field that points to another entity — Species,
-        Homeworld, Affiliation, Place, Origin, Faction, War, Manufacturer, etc. If you were
-        about to call count_nodes_by_property for a field that references another entity,
-        call THIS instead. Queries kg.edges directly and returns real, canonical counts
-        grouped by the target entity's name.
-
-        Examples:
-          'Characters by Species'                 → sourceType='Character', label='species'
-          'Characters by Homeworld'               → sourceType='Character', label='homeworld'
-          'Characters grouped by faction'         → sourceType='Character', label='member_of'
-          'Battles grouped by war'                → sourceType='Battle',   label='battle_in'
-          'Food by Place of origin'               → sourceType='Food',     label='originates_from'
-          'Planets grouped by governing faction'  → sourceType='CelestialBody', label='governed_by'
-
-        Best for: Bar, Pie, Donut charts where the X-axis is a named entity (faction, war,
-        planet, species, etc).
-
-        LABEL VALIDATION: Same rule as count_related_entities — KG label naming is
-        non-obvious (member_of vs affiliated_with, governed_by vs ruled_by). If you haven't
-        confirmed the label is the right one for this sourceType this session, call
-        describe_relationship_labels(labels=[<candidate>]) first and check fromTypes. If your
-        first call returns [], call describe_relationship_labels next — never just guess
-        another label.
-        """
-    )]
-    public async Task<List<NamedCountDto>> GroupEntitiesByConnection(
-        [Description("Type of the source entities being grouped (e.g. Character, Battle, CelestialBody)")] string sourceType,
-        [Description("Edge label from source to target (e.g. 'member_of', 'battle_in', 'governed_by')")] string label,
-        [Description("Optional target type filter (e.g. 'Organization', 'War'). Omit for all.")] string? targetType = null,
-        [Description("Max groups (default 20, max 50)")] int limit = 20,
-        [Description(ContinuityParamDescription)] string? continuity = null
-    )
-    {
-        var results = await _kg.GroupEntitiesByConnectionAsync(sourceType, label, targetType, continuity, limit);
-        return results.Select(r => new NamedCountDto(r.name, r.id, r.count)).ToList();
-    }
-
-    [Description(
-        """
-        Compare multiple named entities side-by-side across relationship dimensions.
-        Returns one series per entity with counts for each label — perfect for Radar and StackedBar comparisons.
-        Example: 'Compare Yoda vs Palpatine vs Dooku' → entityIds=[yodaId, palpatineId, dookuId],
-          labels=['trained','trained_by','member_of','fought_in','allied_with'].
-        Best for: Radar (overlay profiles), StackedBar (side-by-side dimensions).
-        """
-    )]
-    public async Task<List<EntityComparisonDto>> CompareEntities(
-        [Description("PageIds of the entities to compare (max 10). Use search_entities to find them.")] List<int> entityIds,
-        [Description("Edge labels to measure for each entity (each becomes an axis/dimension)")] List<string> labels,
-        [Description(ContinuityParamDescription)] string? continuity = null
-    )
-    {
-        var results = await _kg.CompareEntitiesAsync(entityIds, labels, continuity);
-
-        return results.Select(r => new EntityComparisonDto(EntityId: r.entityId, Name: r.entityName, Dimensions: r.dimensions.Select(d => new DimensionCountDto(d.label, d.count)).ToList())).ToList();
-    }
-
-    [Description(
-        """
-        CANONICAL label-discovery tool. Returns each label's fromTypes, toTypes, reverse,
-        description, and usage count — enough to confirm whether a label connects the two
-        entity types you intend to query.
-
-        Use this before any count_*/group_* call whose `label` parameter is a guess. The
-        response's fromTypes/toTypes fields are the source of truth — if your candidate label
-        isn't in there for the pair you care about, the count would have returned [].
-
-        Pass `labels=[<candidate>]` to validate a specific guess. Omit `labels` only when you
-        need a top-N overview of what exists — usually wasteful; prefer the targeted form.
-
-        This is strictly more informative than list_relationship_labels (GraphRAG) — that one
-        returns label + count only, with no type-pair info. Prefer this tool unless you only
-        need the global label count.
-        """
-    )]
-    public async Task<List<RelationshipLabelDto>> DescribeRelationshipLabels(
-        [Description("Optional list of specific label names to describe. If omitted, returns the top labels by usage count.")] List<string>? labels = null,
-        [Description("Max results when not filtering by specific labels (default 30)")] int limit = 30
-    )
-    {
-        List<RelationshipLabel> results;
-
-        if (labels is { Count: > 0 })
+        // Nothing matched: say what the type does have so the next call is not a guess.
+        var suggestions = new List<string>();
+        if (type is not null)
         {
-            results = await _labels.Find(Builders<RelationshipLabel>.Filter.In(l => l.Label, labels)).ToListAsync();
-        }
-        else
-        {
-            results = await _labels.Find(FilterDefinition<RelationshipLabel>.Empty).SortByDescending(l => l.UsageCount).Limit(Math.Min(limit, 50)).ToListAsync();
+            var labels = await _kg.GetEdgeLabelsForSourceTypeAsync(type, scope.Arg);
+            if (labels.Count > 0)
+                suggestions.Add("relationships: " + string.Join(", ", labels.Take(12).Select(l => $"{l.label} ({l.count})")));
+            var properties = InfoboxDefinitionRegistry
+                .ForTemplate(type)
+                .Properties.Where(p => !p.Equals("Titles", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(p => p, StringComparer.OrdinalIgnoreCase)
+                .Take(20)
+                .ToList();
+            if (properties.Count > 0)
+                suggestions.Add("properties: " + string.Join(", ", properties));
         }
 
-        return results
-            .Select(l => new RelationshipLabelDto(Label: l.Label, Reverse: l.Reverse, Description: l.Description, FromTypes: l.FromTypes, ToTypes: l.ToTypes, UsageCount: l.UsageCount))
-            .ToList();
+        notes.Add($"No {subject}{scopeText} has '{groupBy}' as a property or relationship." + ContinuitySuffix(scope));
+        return new CountResultDto("nothing", [], 0, Join(notes), suggestions.Count > 0 ? suggestions : null);
     }
 
-    [Description(
-        """
-        Introspect the schema of an entity type — which infobox fields it has, classified as
-        properties/relationships/temporal facets, plus which labels are primary for that type.
-        Use this to understand what data is available for a type before writing queries.
-        Example: describe_entity_schema('Battle') shows commanders1/2, side1/2, unit1/2,
-        Date (temporal), Outcome (property), etc.
-        """
-    )]
-    public EntitySchemaDto DescribeEntitySchema([Description("Entity type name, e.g. 'Battle', 'Character', 'Government'")] string type)
+    async Task<CountResultDto?> CountRelationshipAsync(
+        string subject,
+        string? type,
+        IReadOnlyCollection<int>? scopedIds,
+        string label,
+        string? linkedType,
+        ContinuityScope scope,
+        int limit,
+        string scopeText
+    )
     {
-        var def = InfoboxDefinitionRegistry.ForTemplate(type);
-        var primary = DefaultLabelSelector.GetDefaults(type, def.Relationships.Values.Select(r => r.Label).Distinct()).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var result = await _kg.CountByRelationshipAsync(type, scopedIds, label, linkedType, scope.Filter, limit);
+        string? note = null;
 
-        return new EntitySchemaDto(
-            Type: type,
-            Properties: def.Properties.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList(),
-            TemporalFields: def.TemporalFields.Select(kv => new TemporalFieldDto(kv.Key, kv.Value.Semantic, kv.Value.Calendar)).OrderBy(x => x.Field, StringComparer.OrdinalIgnoreCase).ToList(),
-            Relationships: def.Relationships.Select(kv => new SchemaRelationshipDto(
-                    Field: kv.Key,
-                    Label: kv.Value.Label,
-                    Reverse: kv.Value.Reverse,
-                    Targets: kv.Value.ExpectedTargetTypes?.ToList(),
-                    Category: kv.Value.Category,
-                    Description: kv.Value.Description,
-                    Primary: primary.Contains(kv.Value.Label)
-                ))
-                .OrderBy(x => x.Field, StringComparer.OrdinalIgnoreCase)
-                .ToList()
+        // Self-recovery: an over-narrow linkedType is the usual reason a known label counts nothing.
+        if (result.Rows.Count == 0 && !string.IsNullOrWhiteSpace(linkedType))
+        {
+            result = await _kg.CountByRelationshipAsync(type, scopedIds, label, null, scope.Filter, limit);
+            if (result.Rows.Count > 0)
+                note = $"No '{label}' edge reaches a {linkedType}; dropped linkedType. Rows carry the linked entity's actual type.";
+        }
+
+        if (result.Rows.Count == 0)
+            return null;
+
+        var rows = result.Rows.Select(r => new CountRowDto(r.Name, r.Count, r.PageId, r.Type)).ToList();
+        var shape =
+            result.CountedSide == KnowledgeGraphQueryService.EdgeSide.From
+                ? $"{subject}{scopeText} grouped by the entity they point to via '{result.Label}'"
+                : $"{subject}{scopeText} grouped by the entity that points to them via '{result.Label}'";
+        return new CountResultDto(shape, rows, rows.Sum(r => r.Count), note);
+    }
+
+    /// <summary>A scope that matched nothing: return the labels the root entity actually has.</summary>
+    async Task<CountResultDto> ScopeHintAsync(int rootId, ContinuityScope scope, string message)
+    {
+        var counts = await _kg.GetRelationshipLabelCountsAsync([rootId], scope.Filter);
+        var suggestions =
+            counts.TryGetValue(rootId, out var labels) && labels.Count > 0
+                ? new List<string> { "labels on this entity: " + string.Join(", ", labels.OrderByDescending(kv => kv.Value).Take(15).Select(kv => $"{kv.Key} ({kv.Value})")) }
+                : null;
+        return new CountResultDto(
+            "nothing",
+            [],
+            0,
+            message + (suggestions is null ? " The entity has no relationships." + ContinuitySuffix(scope) : " Use one of its labels as scopeLabel."),
+            suggestions
         );
     }
 
+    static bool IsKnownLabel(string value) =>
+        KnowledgeGraphQueryService.LabelVariants(value).Count > 1 || FieldSemantics.Relationships.Values.Any(d => d.Label.Equals(value, StringComparison.OrdinalIgnoreCase)) || value.Contains('_');
+
+    /// <summary>Fix the casing of a property name against the type's infobox schema ("gender" → "Gender").</summary>
+    static string CanonicalProperty(string? type, string property)
+    {
+        if (type is not null && InfoboxDefinitionRegistry.ForTemplate(type).Properties.TryGetValue(property, out var declared))
+            return declared;
+        return FieldSemantics.Properties.FirstOrDefault(p => p.Equals(property, StringComparison.OrdinalIgnoreCase)) ?? property;
+    }
+
+    static string? Join(List<string> notes, string? extra = null)
+    {
+        var all = extra is null ? notes : [.. notes, extra];
+        return all.Count == 0 ? null : string.Join(" ", all);
+    }
+
+    // ── top_connected_entities ───────────────────────────────────────────
+
     [Description(
         """
-        Find entities that experienced a specific lifecycle transition within a year range,
-        using temporal facet semantics.
-        Example: 'Governments reorganized between 20 BBY and 4 BBY' →
-          semantic='institutional.reorganized', startYear=-20, endYear=-4.
-
-        Semantic dimensions and roles:
-          lifespan.start/end                   (born/died)
-          conflict.start/end/point             (war began/ended/happened)
-          institutional.start/end/reorganized/restored/fragmented/suspended
-          construction.start/end/rebuilt       (built/destroyed)
-          creation.start/end/discovered        (device created/retired/discovered)
-          publication.release/start/end        (media released/first-issue/last-issue)
-          usage.start/end                      (first/last employed)
-
-        Returns entities with the facet text so you can see the transition reason.
+        Rank individual entities by how many relationships they have (both directions). Optionally
+        only entities of one type and/or only one relationship label — e.g. most connected
+        characters; wars with the most battles (entityType=War, label=part_of_conflict).
         """
     )]
-    public async Task<List<LifecycleTransitionDto>> FindByLifecycleTransition(
-        [Description("Exact semantic dimension.role (e.g. 'institutional.reorganized', 'lifespan.end', 'conflict.start')")] string semantic,
-        [Description("Start year in sort-key format (-19 = 19 BBY, 4 = 4 ABY, or CE year for publication)")] int startYear,
-        [Description("End year in sort-key format")] int endYear,
-        [Description("Optional entity type filter (e.g. 'Government', 'Character'). Omit for all.")] string? entityType = null,
-        [Description("Max results (default 30, max 100)")] int limit = 30,
+    public async Task<RankingResultDto> TopConnectedEntities(
+        [Description("Entity type to rank, e.g. Character. Omit for all types.")] string? entityType = null,
+        [Description("Relationship label to count, e.g. part_of_conflict. Omit for all relationships.")] string? label = null,
+        [Description("Max rows (default 20, max 50).")] int limit = 20,
         [Description(ContinuityParamDescription)] string? continuity = null
     )
     {
-        var results = await _kg.FindByLifecycleTransitionAsync(semantic, startYear, endYear, entityType, continuity, Math.Min(limit, 100));
+        var scope = _filter.ResolveContinuity(continuity);
+        var notes = new List<string>();
+        var (type, typeError) = await ResolveTypeAsync(entityType, notes);
+        if (typeError is not null)
+            return new RankingResultDto([], typeError);
 
-        return results
-            .Select(r => new LifecycleTransitionDto(PageId: r.pageId, Name: r.name, Type: r.type, Transition: new LifecycleTransitionDetailDto(r.semantic, r.year, r.text, r.calendar)))
-            .ToList();
-    }
+        var ranked = await _kg.RankEntitiesByEdgesAsync(type, label, scope.Filter, limit);
+        if (ranked.Count > 0)
+            return new RankingResultDto(ranked.Select(r => new NamedDegreeDto(r.name, r.id, r.type, r.degree)).ToList(), Join(notes));
 
-    [Description(
-        """
-        Count lifecycle transitions per year bucket for time-series charts.
-        Example: 'Governments reorganized per decade' → semantic='institutional.reorganized', bucket=10.
-        'Characters who died per year during the Clone Wars' → semantic='lifespan.end', startYear=-22, endYear=-19, bucket=1.
-
-        More precise than count_by_year_range for lifecycle transitions because it directly
-        counts the semantic facets rather than relying on the node's startYear envelope.
-        Best for: TimeSeries, Line charts.
-        """
-    )]
-    public async Task<List<YearCountDto>> CountLifecycleTransitions(
-        [Description("Semantic dimension.role, e.g. 'institutional.reorganized', 'lifespan.end', 'conflict.start'")] string semantic,
-        [Description("Start year in sort-key format")] int startYear,
-        [Description("End year in sort-key format")] int endYear,
-        [Description("Bucket size in years (1 = per year, 10 = per decade, 100 = per century)")] int bucket = 1,
-        [Description("Optional entity type filter")] string? entityType = null,
-        [Description(ContinuityParamDescription)] string? continuity = null
-    )
-    {
-        var results = await _kg.CountLifecycleTransitionsAsync(semantic, startYear, endYear, bucket, entityType, continuity);
-        return results.Select(r => new YearCountDto(r.year, YearDisplay(r.year), r.count)).ToList();
-    }
-
-    [Description(
-        """
-        List all edge labels that belong to a specific semantic category.
-        Categories declared in FieldSemantics: family, mentorship, military, political, location,
-        astronomy, biological, cultural, religion, economic, publication, creator, possession,
-        usage, sports, music, food, temporal, sequence, composition, medical, honors.
-        Example: list_labels_by_category('family') → child_of, parent_of, sibling_of, partner_of, has_relative, family.
-        """
-    )]
-    public LabelsByCategoryDto ListLabelsByCategory([Description("Category name (e.g. 'family', 'military', 'publication')")] string category)
-    {
-        var labels = FieldSemantics
-            .Relationships.Values.Where(d => string.Equals(d.Category, category, StringComparison.OrdinalIgnoreCase))
-            .DistinctBy(d => d.Label)
-            .Select(d => new CategoryLabelDto(Label: d.Label, Reverse: d.Reverse, Description: d.Description, Targets: d.ExpectedTargetTypes?.ToList()))
-            .OrderBy(x => x.Label, StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        return new LabelsByCategoryDto(category, labels.Count, labels);
-    }
-
-    [Description(
-        """
-        Get an entity's relationships narrowed to a single semantic category.
-        Returns connected entities grouped by label, scoped to one topical lens.
-        Example: Anakin's military relationships → category='military'.
-        Use instead of get_entity_relationships when you only want one topic —
-        avoids noise from unrelated relationship categories.
-        """
-    )]
-    public async Task<RelationshipsByCategoryDto> GetRelationshipsByCategory(
-        [Description("The PageId of the entity (from search_entities)")] int entityId,
-        [Description("Semantic category: family, mentorship, military, political, location, publication, etc.")] string category,
-        [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("Max edges (default 50, max 200)")] int limit = 50
-    )
-    {
-        var categoryLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var d in FieldSemantics.Relationships.Values)
+        if (!string.IsNullOrWhiteSpace(label) && type is not null)
         {
-            if (string.Equals(d.Category, category, StringComparison.OrdinalIgnoreCase))
+            var outgoing = await _kg.GetEdgeLabelsForSourceTypeAsync(type, scope.Arg);
+            var incoming = await _kg.GetEdgeLabelsForTargetTypeAsync(type, scope.Filter);
+            var known = outgoing.Concat(incoming).GroupBy(l => l.label).Select(g => (label: g.Key, count: g.Sum(x => x.count))).OrderByDescending(l => l.count).Take(15).ToList();
+            return new RankingResultDto([], $"No '{label}' edge touches a {type}. Labels on {type}: {string.Join(", ", known.Select(l => $"{l.label} ({l.count})"))}." + ContinuitySuffix(scope));
+        }
+
+        return new RankingResultDto([], "No relationships matched." + ContinuitySuffix(scope));
+    }
+
+    // ── count_by_year_range ──────────────────────────────────────────────
+
+    [Description(
+        """
+        Count entities per year bucket for time-series charts. Without `semantic`, buckets by each
+        entity's start year. With a lifecycle event — lifespan.end (deaths), lifespan.start
+        (births), conflict.start, institutional.reorganized, publication.release … — buckets by
+        that dated event, and entityType becomes optional. An empty result lists the events that
+        exist for the type.
+        """
+    )]
+    public async Task<YearCountResultDto> CountByYearRange(
+        [Description("Start of the range. " + GraphRAGToolkit.YearParamConvention)] int startYear,
+        [Description("End of the range.")] int endYear,
+        [Description("Entity type, e.g. Battle, Character, Book. Required unless `semantic` is a full dimension.role.")] string? entityType = null,
+        [Description("Dated event to count: dimension.role (lifespan.end) or a dimension (publication).")] string? semantic = null,
+        [Description("Years per bucket: 1, 10, 100, … (default 1).")] int bucket = 1,
+        [Description(ContinuityParamDescription)] string? continuity = null
+    )
+    {
+        var scope = _filter.ResolveContinuity(continuity);
+        var start = Math.Min(startYear, endYear);
+        var end = Math.Max(startYear, endYear);
+        bucket = Math.Max(bucket, 1);
+        var notes = new List<string>();
+
+        var (type, typeError) = await ResolveTypeAsync(entityType, notes);
+        if (typeError is not null)
+            return new YearCountResultDto([], 0, "nothing", typeError);
+
+        semantic = string.IsNullOrWhiteSpace(semantic) ? null : semantic.Trim().ToLowerInvariant();
+        if (semantic is not null && !SemanticPattern().IsMatch(semantic))
+            return new YearCountResultDto([], 0, "nothing", $"'{semantic}' is not a dated-event name. Use dimension.role such as lifespan.end, conflict.start or publication.release.");
+
+        // Keep the series chartable: widen the bucket instead of returning thousands of rows.
+        if ((long)(end - start) / bucket > MaxBuckets)
+        {
+            var widened = (int)Math.Ceiling((end - start) / (double)MaxBuckets);
+            notes.Add($"Bucket widened from {bucket} to {widened} years to keep the series under {MaxBuckets} points.");
+            bucket = widened;
+        }
+
+        List<(int year, int count)> buckets;
+        string countedBy;
+        if (semantic is not null && semantic.Contains('.'))
+        {
+            buckets = await _kg.CountLifecycleTransitionsAsync(semantic, start, end, bucket, type, scope.Arg);
+            countedBy = $"'{semantic}' events of {type ?? "all types"}";
+        }
+        else if (type is null)
+        {
+            return new YearCountResultDto([], 0, "nothing", "entityType is required unless `semantic` is a full dimension.role such as lifespan.end.");
+        }
+        else
+        {
+            buckets = await _kg.CountByYearRangeAsync(type, start, end, bucket, scope.Arg, semantic);
+            countedBy = semantic is null ? $"start year of {type}" : $"'{semantic}.*' events of {type}";
+        }
+
+        var rows = buckets.Select(b => new YearCountDto(b.year, YearDisplay(b.year), b.count)).ToList();
+        if (rows.Count > 0)
+            return new YearCountResultDto(rows, rows.Sum(r => r.Count), countedBy, Join(notes));
+
+        var recorded = await _kg.GetTemporalSemanticsAsync(type, scope.Filter);
+        notes.Add($"Nothing counted by {countedBy} between {YearDisplay(start)} and {YearDisplay(end)}." + ContinuitySuffix(scope));
+        return new YearCountResultDto(
+            [],
+            0,
+            countedBy,
+            Join(notes),
+            recorded.Count > 0 ? [$"events recorded for {type ?? "all types"}: " + string.Join(", ", recorded.Take(15).Select(r => $"{r.semantic} ({r.count})"))] : null
+        );
+    }
+
+    // ── describe_schema ──────────────────────────────────────────────────
+
+    [Description(
+        """
+        What the knowledge graph contains — call it when unsure of a type, property or relationship
+        name instead of guessing.
+          no arguments            entity types with counts, relationship labels by category, the
+                                  dated-event vocabulary and the year/continuity conventions
+          entityType              its properties, dated fields and events, and the relationship
+                                  labels actually present to and from it, with edge counts
+          entityType + relatedType the labels that connect the two types, with direction
+          labels                  meaning, reverse label and the type pairs each label connects
+          category                the labels in one category (family, military, political, …)
+        """
+    )]
+    public async Task<SchemaDto> DescribeSchema(
+        [Description("Entity type to describe, e.g. Battle.")] string? entityType = null,
+        [Description("Second type: list the labels connecting entityType and relatedType.")] string? relatedType = null,
+        [Description("Relationship labels to explain, e.g. [\"member_of\", \"affiliated_with\"].")] List<string>? labels = null,
+        [Description("Label category to list, e.g. family.")] string? category = null,
+        [Description(ContinuityParamDescription)] string? continuity = null
+    )
+    {
+        var scope = _filter.ResolveContinuity(continuity);
+        var cleanLabels = MongoSafe.SanitizeAll(labels).Select(l => l.Trim()).Where(l => l.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).Take(12).ToList();
+        var notes = new List<string>();
+
+        var nothingRequested = string.IsNullOrWhiteSpace(entityType) && cleanLabels.Count == 0 && string.IsNullOrWhiteSpace(category);
+        if (nothingRequested)
+            return await OverviewAsync(scope);
+
+        EntityTypeSchemaDto? typeSchema = null;
+        List<TypePairLabelDto>? connecting = null;
+        if (!string.IsNullOrWhiteSpace(entityType))
+        {
+            var (type, typeError) = await ResolveTypeAsync(entityType, notes);
+            if (type is null)
             {
-                categoryLabels.Add(d.Label);
-                if (!string.IsNullOrEmpty(d.Reverse))
-                    categoryLabels.Add(d.Reverse);
+                notes.Add(typeError!);
+            }
+            else if (!string.IsNullOrWhiteSpace(relatedType))
+            {
+                var (related, relatedError) = await ResolveTypeAsync(relatedType, notes);
+                if (related is null)
+                {
+                    notes.Add(relatedError!);
+                }
+                else
+                {
+                    var forward = await _kg.CountEdgesBetweenTypesAsync(type, related, scope.Arg, 15);
+                    var backward = type.Equals(related, StringComparison.Ordinal) ? [] : await _kg.CountEdgesBetweenTypesAsync(related, type, scope.Arg, 15);
+                    connecting = forward
+                        .Select(l => new TypePairLabelDto(l.label, type, related, l.count))
+                        .Concat(backward.Select(l => new TypePairLabelDto(l.label, related, type, l.count)))
+                        .OrderByDescending(l => l.Edges)
+                        .ToList();
+                    if (connecting.Count == 0)
+                        notes.Add($"No edges connect {type} and {related} directly." + ContinuitySuffix(scope));
+                }
+            }
+            else
+            {
+                typeSchema = await DescribeTypeAsync(type, scope);
             }
         }
 
-        if (categoryLabels.Count == 0)
-            return new RelationshipsByCategoryDto(
-                EntityId: entityId,
-                EntityName: null,
-                Category: category,
-                Relationships: new Dictionary<string, List<CategoryRelationshipTargetDto>>(),
-                TotalEdges: 0,
-                Note: $"No labels registered under category '{category}'. Try list_labels_by_category to see valid categories."
-            );
+        Dictionary<string, List<string>>? categories = null;
+        if (!string.IsNullOrWhiteSpace(category))
+        {
+            var inCategory = FieldSemantics
+                .Relationships.Values.Where(d => string.Equals(d.Category, category.Trim(), StringComparison.OrdinalIgnoreCase))
+                .Select(d => d.Label)
+                .Distinct()
+                .OrderBy(l => l)
+                .ToList();
+            if (inCategory.Count == 0)
+                notes.Add($"'{category}' is not a label category. Categories: {string.Join(", ", GraphRAGToolkit.Categories())}.");
+            else
+                categories = new Dictionary<string, List<string>> { [category.Trim().ToLowerInvariant()] = inCategory };
+        }
 
-        var labelFilter = string.Join(",", categoryLabels);
-        var edges = await _kg.GetAllEdgesForEntityAsync(entityId, labelFilter, continuity, Math.Min(limit, 200));
+        var labelInfo = cleanLabels.Count > 0 ? await DescribeLabelsAsync(cleanLabels, scope, notes) : null;
 
-        if (edges.Count == 0)
-            return new RelationshipsByCategoryDto(
-                EntityId: entityId,
-                EntityName: null,
-                Category: category,
-                Relationships: new Dictionary<string, List<CategoryRelationshipTargetDto>>(),
-                TotalEdges: 0
-            );
-
-        // Batch-enrich target nodes with wikiUrl so each relationship target is directly citable
-        // from this single tool call — no follow-up search_entities needed to build references.
-        var targetIds = edges.Select(e => e.ToId).Distinct().ToList();
-        var enrichment = await _kg.GetNodePropertiesBatchAsync(targetIds);
-
-        var grouped = edges
-            .GroupBy(e => e.Label)
-            .ToDictionary(
-                g => g.Key,
-                g =>
-                    g.Select(e =>
-                        {
-                            enrichment.TryGetValue(e.ToId, out var info);
-                            return new CategoryRelationshipTargetDto(e.ToId, e.ToName, e.ToType, e.FromYear, e.ToYear, WikiUrl: info?.WikiUrl);
-                        })
-                        .ToList()
-            );
-
-        return new RelationshipsByCategoryDto(EntityId: entityId, EntityName: edges[0].FromName, Category: category, Relationships: grouped, TotalEdges: edges.Count);
+        return new SchemaDto(LabelCategories: categories, EntityType: typeSchema, ConnectingLabels: connecting, Labels: labelInfo, Note: notes.Count > 0 ? string.Join(" ", notes) : null);
     }
 
-    public IReadOnlyList<AITool> AsAIFunctions(JsonSerializerOptions serializerOptions) =>
+    async Task<EntityTypeSchemaDto> DescribeTypeAsync(string type, ContinuityScope scope)
+    {
+        var definition = InfoboxDefinitionRegistry.ForTemplate(type);
+        var fieldByLabel = definition.Relationships.GroupBy(kv => kv.Value.Label, StringComparer.OrdinalIgnoreCase).ToDictionary(g => g.Key, g => g.First().Key, StringComparer.OrdinalIgnoreCase);
+
+        var outgoingTask = _kg.GetEdgeLabelsForSourceTypeAsync(type, scope.Arg);
+        var incomingTask = _kg.GetEdgeLabelsForTargetTypeAsync(type, scope.Filter);
+        var eventsTask = _kg.GetTemporalSemanticsAsync(type, scope.Filter);
+        await Task.WhenAll(outgoingTask, incomingTask, eventsTask);
+
+        TypeLabelDto Describe((string label, int count) l, bool outgoing)
+        {
+            var known = FieldSemantics.Relationships.Values.FirstOrDefault(d => d.Label.Equals(l.label, StringComparison.OrdinalIgnoreCase));
+            return new TypeLabelDto(
+                l.label,
+                l.count,
+                Reverse: string.IsNullOrEmpty(known?.Reverse) ? null : known!.Reverse,
+                Category: string.IsNullOrEmpty(known?.Category) ? null : known!.Category,
+                InfoboxField: outgoing && fieldByLabel.TryGetValue(l.label, out var field) ? field : null
+            );
+        }
+
+        return new EntityTypeSchemaDto(
+            Type: type,
+            Properties: definition.Properties.OrderBy(p => p, StringComparer.OrdinalIgnoreCase).ToList(),
+            DatedFields: definition.TemporalFields.Select(kv => new TemporalFieldDto(kv.Key, kv.Value.Semantic, kv.Value.Calendar)).OrderBy(x => x.Field, StringComparer.OrdinalIgnoreCase).ToList(),
+            DatedEvents: eventsTask.Result.Select(e => new LabelCountDto(e.semantic, e.count)).ToList(),
+            OutgoingRelationships: outgoingTask.Result.Take(25).Select(l => Describe(l, outgoing: true)).ToList(),
+            IncomingRelationships: incomingTask.Result.Take(15).Select(l => Describe(l, outgoing: false)).ToList()
+        );
+    }
+
+    async Task<List<LabelInfoDto>> DescribeLabelsAsync(List<string> labels, ContinuityScope scope, List<string> notes)
+    {
+        // Ask for every spelling so a reverse-form label ("master_of") still finds its edges.
+        var spellings = labels.SelectMany(KnowledgeGraphQueryService.LabelVariants).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var pairs = await _kg.GetLabelTypePairsAsync(spellings, scope.Filter);
+        var result = new List<LabelInfoDto>();
+
+        foreach (var label in labels)
+        {
+            var known = FieldSemantics.Relationships.Values.FirstOrDefault(d => d.Label.Equals(label, StringComparison.OrdinalIgnoreCase));
+            var asReverseOf = FieldSemantics.Relationships.Values.FirstOrDefault(d => d.Reverse.Equals(label, StringComparison.OrdinalIgnoreCase));
+            var own = pairs.Where(p => p.label.Equals(label, StringComparison.OrdinalIgnoreCase)).ToList();
+
+            var connects = own.Select(p => $"{p.fromType} → {p.toType} ({p.count})").ToList();
+            var edges = own.Sum(p => p.count);
+            string? description = string.IsNullOrEmpty(known?.Description) ? null : known!.Description;
+
+            if (own.Count == 0 && asReverseOf is not null)
+            {
+                // Stored under the forward label; read its pairs backwards.
+                var forward = pairs.Where(p => p.label.Equals(asReverseOf.Label, StringComparison.OrdinalIgnoreCase)).ToList();
+                connects = forward.Select(p => $"{p.toType} → {p.fromType} ({p.count})").ToList();
+                edges = forward.Sum(p => p.count);
+                description = $"Reverse reading of '{asReverseOf.Label}' edges.";
+            }
+
+            if (edges == 0)
+                notes.Add($"'{label}' has no edges{(scope.Filter is { } c ? $" in {c}" : "")}.");
+
+            result.Add(
+                new LabelInfoDto(
+                    label,
+                    edges,
+                    connects,
+                    Reverse: known is not null && !string.IsNullOrEmpty(known.Reverse) ? known.Reverse : asReverseOf?.Label,
+                    Category: known?.Category ?? asReverseOf?.Category,
+                    Description: description
+                )
+            );
+        }
+
+        return result;
+    }
+
+    async Task<SchemaDto> OverviewAsync(ContinuityScope scope)
+    {
+        var key = scope.Arg ?? "all";
+        if (_overviewCache.TryGetValue(key, out var cached) && DateTime.UtcNow - cached.At < OverviewCacheLifetime)
+            return cached.Value;
+
+        var typesTask = _kg.CountNodesByTypeAsync(scope.Arg, 50);
+        var eventsTask = _kg.GetTemporalSemanticsAsync(null, scope.Filter);
+        await Task.WhenAll(typesTask, eventsTask);
+
+        var categories = FieldSemantics
+            .Relationships.Values.Where(d => !string.IsNullOrEmpty(d.Category))
+            .GroupBy(d => d.Category, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(g => g.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Select(d => d.Label).Distinct().OrderBy(l => l).ToList());
+
+        List<string>? timelineCategories = null;
+        if (_includeTimelineCategories)
+        {
+            var names = await (await _database.ListCollectionNamesAsync()).ToListAsync();
+            timelineCategories = names
+                .Where(n => n.StartsWith(Collections.TimelinePrefix, StringComparison.Ordinal))
+                .Select(n => n[Collections.TimelinePrefix.Length..])
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+        }
+
+        var overview = new SchemaDto(
+            EntityTypes: typesTask.Result.Select(t => new TypeCountDto(t.type, t.count)).ToList(),
+            LabelCategories: categories,
+            DatedEvents: eventsTask.Result.Select(e => new LabelCountDto(e.semantic, e.count)).ToList(),
+            TimelineCategories: timelineCategories,
+            Conventions:
+            [
+                "Years are sort keys: negative = BBY, positive = ABY (-19 = 19 BBY). Real-world dates (publications, real people) use CE years (2015).",
+                "A dated event is dimension.role, e.g. lifespan.start/end, conflict.start/end/point, institutional.start/end/reorganized, publication.release.",
+                "Relationship labels are read from the entity's side; an inbound edge appears under its reverse label.",
+                "The site's continuity filter (Canon or Legends) applies by default; pass continuity=\"Both\" to span both.",
+                "Entity types shown are the 50 most common; any type name returned by a tool is valid.",
+            ],
+            Note: scope.Filter is { } c ? $"Counts are for {c}." : null
+        );
+
+        _overviewCache[key] = (DateTime.UtcNow, overview);
+        return overview;
+    }
+
+    public IReadOnlyList<AITool> AsAIFunctions(JsonSerializerOptions serializerOptions)
+    {
+        return
         [
-            AIFunctionFactory.Create(DescribeRelationshipLabels, ToolNames.KGAnalytics.DescribeRelationshipLabels, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(CountRelatedEntities, ToolNames.KGAnalytics.CountRelatedEntities, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(CountNodesByProperty, ToolNames.KGAnalytics.CountNodesByProperty, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(CountByYearRange, ToolNames.KGAnalytics.CountByYearRange, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(CountEdgesBetweenTypes, ToolNames.KGAnalytics.CountEdgesBetweenTypes, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(TopConnectedEntities, ToolNames.KGAnalytics.TopConnectedEntities, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(EntityProfile, ToolNames.KGAnalytics.EntityProfile, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(CountNodesByType, ToolNames.KGAnalytics.CountNodesByType, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(CountPropertyForRelatedEntities, ToolNames.KGAnalytics.CountPropertyForRelatedEntities, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(GroupEntitiesByConnection, ToolNames.KGAnalytics.GroupEntitiesByConnection, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(CompareEntities, ToolNames.KGAnalytics.CompareEntities, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(DescribeEntitySchema, ToolNames.KGAnalytics.DescribeEntitySchema, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(FindByLifecycleTransition, ToolNames.KGAnalytics.FindByLifecycleTransition, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(CountLifecycleTransitions, ToolNames.KGAnalytics.CountLifecycleTransitions, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(ListLabelsByCategory, ToolNames.KGAnalytics.ListLabelsByCategory, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(GetRelationshipsByCategory, ToolNames.KGAnalytics.GetRelationshipsByCategory, serializerOptions: serializerOptions),
+            ToolArgumentCoercion.Create(CountEntities, ToolNames.KGAnalytics.CountEntities, serializerOptions),
+            ToolArgumentCoercion.Create(TopConnectedEntities, ToolNames.KGAnalytics.TopConnectedEntities, serializerOptions),
+            ToolArgumentCoercion.Create(CountByYearRange, ToolNames.KGAnalytics.CountByYearRange, serializerOptions),
+            ToolArgumentCoercion.Create(DescribeSchema, ToolNames.KGAnalytics.DescribeSchema, serializerOptions),
         ];
+    }
 }

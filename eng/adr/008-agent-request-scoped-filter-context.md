@@ -3,7 +3,7 @@
 **Status:** Accepted
 **Date:** 2026-04-30
 **Decision maker:** Patrick Magee
-**Cross-refs:** [ADR-002 AI Agent Toolkits](002-ai-agent-toolkits.md), [Design-022 Page-Aware Copilot Sidebar](../../specs/022-galaxy-map-copilot/spec.md), [Design-029 Continuity-aware Agent Tools](../../specs/029-agent-filter-context/spec.md)
+**Related:** [ADR-002 AI Agent Toolkits](002-ai-agent-toolkits.md), [ADR-013 Consolidated Agent Tool Surface](013-consolidated-agent-tool-surface.md), [Design-022 Page-Aware Copilot Sidebar](../../specs/022-galaxy-map-copilot/spec.md), [Design-029 Continuity-aware Agent Tools](../../specs/029-agent-filter-context/spec.md)
 
 > **Update (2026-05-18):** Option C is no longer a proposal — Phase 1 shipped on
 > the `feature/copilot-sidebar` branch (merged to `main`, commits `616ae44dd2` /
@@ -18,6 +18,17 @@
 > Design-029 (the remaining ~5–10 tools, `get_galaxy_year` return filtering,
 > Mongo MCP wrappers, prompt-line removal) are **not yet built**; the
 > "Consequences" section below still describes them as pending work.
+
+> **Update (2026-11-28):** the remaining native tools are wired on branch
+> `feat/046-c-tools` ([ADR-013](013-consolidated-agent-tool-surface.md), spec 046 FR-3).
+> Every toolkit — GraphRAG, KGAnalytics, DataExplorer, `keyword_search` and the graph
+> render descriptors — now defaults `continuity` from the request context through one
+> shared rule (`IToolFilterContext` + `ToolFilterContextExtensions.ResolveContinuity` in
+> `src/StarWarsData.Services/AI/RequestContext/ToolFilterContext.cs`); an explicit
+> `Canon`/`Legends`/`Both` argument still overrides. The "Touches ~5–10 tools"
+> consequence below is done for the native tools, on both agents. Still open: the
+> MongoDB MCP read tools (spec 046 Track A) and removing the last continuity prose from
+> the prompts (Track D).
 
 ## Context
 
