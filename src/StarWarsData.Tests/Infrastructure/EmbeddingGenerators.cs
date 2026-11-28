@@ -21,7 +21,7 @@ public sealed class NoOpEmbeddingGenerator : IEmbeddingGenerator<string, Embeddi
 }
 
 /// <summary>
-/// Deterministic fake embedding generator that returns hash-derived 1536-dim vectors.
+/// Deterministic fake embedding generator that returns hash-derived vectors of <see cref="Dimensions"/> length.
 /// Optionally throws a token-limit error for inputs containing a chosen substring.
 /// </summary>
 public sealed class FakeEmbeddingGenerator : IEmbeddingGenerator<string, Embedding<float>>
@@ -30,10 +30,19 @@ public sealed class FakeEmbeddingGenerator : IEmbeddingGenerator<string, Embeddi
 
     public string? FailOnSubstring { get; set; }
 
+    /// <summary>Vector length — mirrors the production default (<c>Settings.EmbeddingDimensions</c>).</summary>
+    public static int Dimensions { get; } = new StarWarsData.Models.SettingsOptions().EmbeddingDimensions;
+
+    /// <summary>Every GenerateAsync call, as the list of inputs it carried (batching assertions).</summary>
+    public List<IReadOnlyList<string>> Calls { get; } = [];
+
     public Task<GeneratedEmbeddings<Embedding<float>>> GenerateAsync(IEnumerable<string> values, EmbeddingGenerationOptions? options = null, CancellationToken cancellationToken = default)
     {
+        var inputs = values.ToList();
+        lock (Calls)
+            Calls.Add(inputs);
         var embeddings = new List<Embedding<float>>();
-        foreach (var value in values)
+        foreach (var value in inputs)
         {
             if (FailOnSubstring is not null && value.Contains(FailOnSubstring))
                 throw new InvalidOperationException(
@@ -41,7 +50,7 @@ public sealed class FakeEmbeddingGenerator : IEmbeddingGenerator<string, Embeddi
                 );
 
             var hash = value.GetHashCode();
-            var vector = new float[1536];
+            var vector = new float[Dimensions];
             var rng = new Random(hash);
             for (int i = 0; i < vector.Length; i++)
                 vector[i] = (float)(rng.NextDouble() * 2 - 1);

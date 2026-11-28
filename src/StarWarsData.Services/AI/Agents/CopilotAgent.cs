@@ -1,4 +1,5 @@
 using Microsoft.Agents.AI;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -37,6 +38,7 @@ public sealed class CopilotAgent(
     KnowledgeGraphQueryService kgService,
     OpenAiStatusService aiStatus,
     ILoggerFactory loggerFactory,
+    IHttpContextAccessor httpContextAccessor,
     [FromKeyedServices("mongodb-mcp")] McpClient? mcpClient = null
 )
 {
@@ -69,10 +71,14 @@ public sealed class CopilotAgent(
                 c.MaximumIterationsPerRequest = 8;
                 c.AllowConcurrentInvocation = true;
             })
+            // Per-request reasoning effort (ADR-012): Settings.CopilotReasoningEffort by default, raised by a
+            // "Think harder" [EFFORT: x] tag only for authenticated/BYOK requests, clamped to
+            // Settings.MaxRequestReasoningEffort. Inside FIC so every tool-loop iteration gets it.
+            .Use(inner => new ReasoningEffortChatClient(inner, settings.CopilotReasoningEffort, httpContextAccessor, settings.MaxRequestReasoningEffort))
             .UseOpenTelemetry(configure: t => t.EnableSensitiveData = true)
             .Build();
 
-        var classifierClient = AgentToolCatalog.CreateClassifier(openAiClient);
+        var classifierClient = AgentToolCatalog.CreateClassifier(openAiClient, settings);
 
         var guardrailLogger = loggerFactory.CreateLogger("StarWarsTopicGuardrail");
         var budgetLogger = loggerFactory.CreateLogger("CopilotToolCallBudget");

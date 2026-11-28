@@ -16,6 +16,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using StarWarsData.Frontend.Services;
 using StarWarsData.Models.Entities;
 using StarWarsData.Services;
+using StarWarsData.Services.AI;
 using StarWarsData.Services.AI.RequestContext;
 
 namespace StarWarsData.Tests.Unit;
@@ -321,6 +322,79 @@ public class AguiWireContractTests
         Assert.IsEmpty(model.Calls);
     }
 
+    // ---------------------------------------------------------------------
+    // 6. "Think harder" — [EFFORT: high] envelope → ChatOptions.Reasoning (ADR-012)
+    // ---------------------------------------------------------------------
+
+    [TestMethod]
+    [DataRow(true, DisplayName = "authenticated → high reasoning effort")]
+    [DataRow(false, DisplayName = "anonymous → tag ignored, default effort")]
+    public async Task EffortTag_ReachesModelAsReasoningEffort_OnlyWhenAuthenticated(bool authenticated)
+    {
+        var model = new ScriptedChatClient((_, _, _) => Text("ack"));
+        await using var host = await AguiTestHost.StartAsync(model);
+
+        var client = host.CreateAguiClient(authenticated ? new UserIdHandler("user-42") : null);
+        var messages = new List<ChatMessage> { new(ChatRole.User, "[CONTINUITY: Canon] [PREFER: auto] [EFFORT: high] Who trained Anakin?") };
+
+        var response = await CollectAsync(client, messages, null, Ct);
+
+        Assert.Contains("ack", response.Text);
+        // The parser pins the (untrusted) request regardless of auth; CONTINUITY still parses alongside it.
+        Assert.AreEqual("high", host.LastRequestContext?.ReasoningEffort);
+        Assert.AreEqual(Continuity.Canon, host.LastRequestContext?.Continuity);
+
+        var opts = model.Options.Single();
+        if (authenticated)
+            Assert.AreEqual(ReasoningEffort.High, opts?.Reasoning?.Effort);
+        else
+            Assert.IsNull(opts?.Reasoning, "anonymous request must not raise effort");
+
+        // The control tag never reaches the model; the rest of the envelope does.
+        var seen = model.Calls.Single().Last(m => m.Role == ChatRole.User).Text;
+        Assert.DoesNotContain("[EFFORT:", seen);
+        Assert.Contains("[CONTINUITY: Canon]", seen);
+    }
+
+    [TestMethod]
+    public async Task EffortTag_AppliesToEveryToolLoopIteration_AndSecondTurnWithoutTagIsDefault()
+    {
+        var serverTool = AIFunctionFactory.Create(() => "pageId 1", "keyword_search", "Search.");
+        var model = new ScriptedChatClient(
+            (call, _, _) =>
+                call switch
+                {
+                    0 => Call("call_1", "keyword_search"),
+                    _ => Text("done"),
+                }
+        );
+        await using var host = await AguiTestHost.StartAsync(model, serverTools: [serverTool]);
+        var client = host.CreateAguiClient(new UserIdHandler("user-42"));
+
+        var history = new List<ChatMessage> { new(ChatRole.User, "[CONTINUITY: Canon] [EFFORT: high] Who is Yoda?") };
+        var first = await CollectAsync(client, history, null, Ct);
+        Assert.HasCount(2, model.Options);
+        Assert.IsTrue(model.Options.All(o => o?.Reasoning?.Effort == ReasoningEffort.High), "both FIC iterations carry high effort");
+
+        // Turn 2 without the tag: history still holds the turn-1 tagged message, but only the
+        // LATEST user message decides — effort falls back to the default.
+        history.AddRange(first.Messages);
+        history.Add(new ChatMessage(ChatRole.User, "[CONTINUITY: Canon] And his species?"));
+        await CollectAsync(client, history, null, Ct);
+
+        Assert.IsNull(model.Options[^1]?.Reasoning);
+        Assert.IsFalse(model.Calls[^1].Any(m => m.Text.Contains("[EFFORT:")), "tag stripped from replayed history too");
+    }
+
+    sealed class UserIdHandler(string userId) : DelegatingHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            request.Headers.Add("X-User-Id", userId);
+            return base.SendAsync(request, cancellationToken);
+        }
+    }
+
     // =====================================================================
     // Helpers
     // =====================================================================
@@ -384,6 +458,7 @@ public class AguiWireContractTests
     {
         readonly Lock _gate = new();
         public List<IReadOnlyList<ChatMessage>> Calls { get; } = [];
+        public List<ChatOptions?> Options { get; } = [];
 
         public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
             GetStreamingResponseAsync(messages, options, cancellationToken).ToChatResponseAsync(cancellationToken);
@@ -400,6 +475,7 @@ public class AguiWireContractTests
             {
                 idx = Calls.Count;
                 Calls.Add(snapshot);
+                Options.Add(options);
             }
             foreach (var u in script(idx, snapshot, options))
             {
@@ -433,9 +509,16 @@ public class AguiWireContractTests
             builder.Logging.ClearProviders();
             builder.Services.AddAGUIServer();
             builder.Services.AddScoped<CurrentRequestContext>();
+            var httpContextAccessor = new HttpContextAccessor(); // AsyncLocal-backed: any instance sees the current request
+            builder.Services.AddSingleton<IHttpContextAccessor>(httpContextAccessor);
 
-            // Same shape as CopilotAgent/AskAIAgent: FIC (concurrent) → ChatClientAgent(as-is) → agent middleware.
-            var chatClient = new ChatClientBuilder(model).UseFunctionInvocation(configure: c => c.AllowConcurrentInvocation = true).Build();
+            // Same shape as CopilotAgent/AskAIAgent: FIC (concurrent) → ReasoningEffortChatClient
+            // (production defaults: surface "none", ceiling "high") → ChatClientAgent(as-is) → agent middleware.
+            var defaults = new StarWarsData.Models.SettingsOptions();
+            var chatClient = new ChatClientBuilder(model)
+                .UseFunctionInvocation(configure: c => c.AllowConcurrentInvocation = true)
+                .Use(inner => new ReasoningEffortChatClient(inner, defaults.AskReasoningEffort, httpContextAccessor, defaults.MaxRequestReasoningEffort))
+                .Build();
             AIAgent agent = chatClient.AsAIAgent(
                 new ChatClientAgentOptions
                 {
@@ -477,6 +560,7 @@ public class AguiWireContractTests
                             Realm = rc.Realm,
                             Page = rc.Page,
                             SubjectId = rc.SubjectId,
+                            ReasoningEffort = rc.ReasoningEffort,
                         };
                     }
                     if (rateLimit && AguiEnvelopeParserMiddleware.IsAguiPost(ctx))

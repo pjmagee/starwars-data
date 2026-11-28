@@ -8,6 +8,7 @@ using OpenAI;
 using StarWarsData.Models;
 using StarWarsData.ServiceDefaults;
 using StarWarsData.Services;
+using StarWarsData.Services.AI;
 using StarWarsData.Services.AI.Agents;
 using StarWarsData.Services.AI.Citations;
 using StarWarsData.Services.AI.RequestContext;
@@ -74,8 +75,11 @@ builder
         var httpAccessor = sp.GetRequiredService<IHttpContextAccessor>();
         return new GraphRAGToolkit(kgService, search, mongoClient, settings.DatabaseName, httpAccessor);
     })
+    // Default IChatClient (chat-title summarisation). Model from Settings.OpenAiModel (ADR-012).
     .AddSingleton<IChatClient>(sp =>
-        new ChatClientBuilder(sp.GetRequiredService<OpenAIClient>().GetResponsesClient().AsIChatClient("gpt-5.4-mini")).UseOpenTelemetry(configure: t => t.EnableSensitiveData = true).Build()
+        new ChatClientBuilder(sp.GetRequiredService<OpenAIClient>().GetResponsesClient().AsIChatClient(sp.GetRequiredService<IOptions<SettingsOptions>>().Value.OpenAiModel))
+            .UseOpenTelemetry(configure: t => t.EnableSensitiveData = true)
+            .Build()
     )
     .AddKeyedSingleton<McpClient?>("mongodb-mcp", (sp, _) =>
     {
@@ -125,10 +129,26 @@ app.UseHttpsRedirection();
 app.UseResponseCaching();
 
 app.MapControllers();
-app.MapGet("/api/ai/status", (OpenAiStatusService status) =>
+
+// AI health + "Think harder" availability for the Frontend (Ask.razor CheckAiStatusAsync,
+// CopilotSidebar). thinkHarderAvailable: the caller may raise reasoning effort via the
+// [EFFORT: x] envelope tag — authenticated users (incl. BYOK) only, and only while the
+// server ceiling (Settings.MaxRequestReasoningEffort) allows elevation. ADR-012.
+app.MapGet("/api/ai/status", (OpenAiStatusService status, HttpContext http, IOptions<SettingsOptions> options) =>
 {
     var report = status.GetHealthReport();
-    return Results.Ok(new { status = report.Status.ToString(), report.ErrorsLastHour });
+    var settings = options.Value;
+    var thinkHarderEffort = ReasoningEffortOptions.Resolve(null, settings.ThinkHarderReasoningEffort, elevationAllowed: true, settings.MaxRequestReasoningEffort);
+    return Results.Ok(
+        new
+        {
+            status = report.Status.ToString(),
+            report.ErrorsLastHour,
+            thinkHarderAvailable = ReasoningEffortChatClient.IsElevationAllowed(http) && thinkHarderEffort is not null,
+            thinkHarderEffort,
+            thinkHarderRateLimitWeight = Math.Max(1, settings.ThinkHarderRateLimitWeight),
+        }
+    );
 });
 
 // Parse the [CONTINUITY:][PAGE:][SUBJECT:] envelope from the most recent
@@ -148,6 +168,7 @@ app.Use(
         if (isAgentEndpoint)
         {
             var rateLimiter = context.RequestServices.GetRequiredService<AskRateLimiter>();
+            var settingsOptions = context.RequestServices.GetRequiredService<IOptions<SettingsOptions>>();
             var userSettings = context.RequestServices.GetRequiredService<UserSettingsService>();
             var userId = context.Request.Headers["X-User-Id"].FirstOrDefault();
             var isAuthenticated = !string.IsNullOrEmpty(userId);
@@ -166,7 +187,7 @@ app.Use(
             {
                 var clientIp = context.Request.Headers["X-Forwarded-For"].FirstOrDefault()?.Split(',')[0].Trim() ?? context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
                 var clientId = userId ?? $"anon:{clientIp}";
-                var result = rateLimiter.TryAcquire(clientId, isAuthenticated);
+                var result = rateLimiter.TryAcquire(clientId, isAuthenticated, ThinkHarderPolicy.RateLimitWeight(context, settingsOptions.Value));
 
                 if (!result.Allowed)
                 {
@@ -184,6 +205,10 @@ app.Use(
                     return;
                 }
             }
+
+            // OTel: requested vs effective-at-the-policy-level effort on the request activity
+            // (the per-model-call value is tagged by ReasoningEffortChatClient). ADR-012.
+            ThinkHarderPolicy.TagActivity(context, settingsOptions.Value);
         }
 
         await next();

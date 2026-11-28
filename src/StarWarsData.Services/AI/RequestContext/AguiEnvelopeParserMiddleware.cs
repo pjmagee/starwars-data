@@ -8,7 +8,7 @@ namespace StarWarsData.Services.AI.RequestContext;
 
 /// <summary>
 /// Reads the most recent user message from an AGUI POST body, parses the
-/// bracketed envelope (<c>[CONTINUITY:][PAGE:][SUBJECT:][FACETS:]</c>), and
+/// bracketed envelope (<c>[CONTINUITY:][PAGE:][SUBJECT:][FACETS:][EFFORT:]</c>), and
 /// pins the parsed values onto the scoped <see cref="CurrentRequestContext"/>
 /// so tools can read them without the agent having to pass parameters.
 ///
@@ -22,6 +22,10 @@ public static class AguiEnvelopeParserMiddleware
     static readonly Regex PageRx = new(@"\[PAGE:\s*([^\]]+?)\s*\]", RegexOptions.Compiled);
     static readonly Regex SubjectIdRx = new(@"\[SUBJECT:[^#]*#(\d+)", RegexOptions.Compiled);
     static readonly Regex RealmRx = new(@"\[REALM:\s*([^\]]+?)\s*\]", RegexOptions.Compiled);
+    static readonly Regex EffortRx = new(@"\[EFFORT:\s*([^\]]+?)\s*\]", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>Per-request effort levels a client may ASK for. Anything else (incl. xhigh) is ignored.</summary>
+    static readonly HashSet<string> RequestableEfforts = new(StringComparer.OrdinalIgnoreCase) { "low", "medium", "high" };
 
     /// <summary>
     /// Returns true when the request is a POST to an AGUI streaming endpoint
@@ -105,5 +109,19 @@ public static class AguiEnvelopeParserMiddleware
 
         if (SubjectIdRx.Match(content) is { Success: true } sm && int.TryParse(sm.Groups[1].Value, out var sid))
             ctx.SubjectId = sid;
+
+        ctx.ReasoningEffort = ParseEffort(content);
+    }
+
+    /// <summary>
+    /// Extracts the requested effort from an <c>[EFFORT: x]</c> tag: case-insensitive
+    /// <c>low|medium|high</c>, returned lower-case; null for a missing tag or any other value.
+    /// </summary>
+    public static string? ParseEffort(string? content)
+    {
+        if (string.IsNullOrEmpty(content) || EffortRx.Match(content) is not { Success: true } em)
+            return null;
+        var v = em.Groups[1].Value.Trim();
+        return RequestableEfforts.Contains(v) ? v.ToLowerInvariant() : null;
     }
 }

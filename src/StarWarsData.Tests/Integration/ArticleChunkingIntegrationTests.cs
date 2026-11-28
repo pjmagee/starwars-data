@@ -81,7 +81,7 @@ public class ArticleChunkingIntegrationTests
             Assert.AreEqual("Luke Skywalker", c.Title);
             Assert.AreEqual("Character", c.Type);
             Assert.IsNotNull(c.Embedding);
-            Assert.AreEqual(1536, c.Embedding.Length);
+            Assert.AreEqual(FakeEmbeddingGenerator.Dimensions, c.Embedding.Length);
             Assert.IsTrue(c.Embedding.Any(v => v != 0f), "Embedding should not be all zeros");
         }
     }

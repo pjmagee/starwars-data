@@ -1,4 +1,5 @@
 using Microsoft.Agents.AI;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Json;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -34,6 +35,7 @@ public sealed class AskAIAgent(
     KnowledgeGraphQueryService kgService,
     OpenAiStatusService aiStatus,
     ILoggerFactory loggerFactory,
+    IHttpContextAccessor httpContextAccessor,
     [FromKeyedServices("mongodb-mcp")] McpClient? mcpClient = null
 )
 {
@@ -87,11 +89,15 @@ public sealed class AskAIAgent(
                 // friendly message and we get the real exception in our middleware log.
                 c.IncludeDetailedErrors = true;
             })
+            // Per-request reasoning effort (ADR-012): Settings.AskReasoningEffort by default, raised by a
+            // "Think harder" [EFFORT: x] tag only for authenticated/BYOK requests, clamped to
+            // Settings.MaxRequestReasoningEffort. Inside FIC so every tool-loop iteration gets it.
+            .Use(inner => new ReasoningEffortChatClient(inner, settings.AskReasoningEffort, httpContextAccessor, settings.MaxRequestReasoningEffort))
             .UseOpenTelemetry(configure: t => t.EnableSensitiveData = true)
             .Build();
 
         // Lightweight classifier client for topic guardrail (always uses server key)
-        var classifierClient = AgentToolCatalog.CreateClassifier(openAiClient);
+        var classifierClient = AgentToolCatalog.CreateClassifier(openAiClient, settings);
 
         var guardrailLogger = loggerFactory.CreateLogger("StarWarsTopicGuardrail");
         var budgetLogger = loggerFactory.CreateLogger("ToolCallBudget");

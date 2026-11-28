@@ -10,6 +10,7 @@ using MongoDB.Bson.Serialization.IdGenerators;
 using MongoDB.Bson.Serialization.Serializers;
 using OpenAI;
 using StarWarsData.Models;
+using StarWarsData.Services.AI;
 using StarWarsData.Services.AI.Agents.CharacterTimelines;
 
 namespace StarWarsData.Services;
@@ -21,6 +22,9 @@ namespace StarWarsData.Services;
 /// </summary>
 public static class HostingExtensions
 {
+    /// <summary>DI key of the Holocron <see cref="IChatClient"/> (model = <c>Settings.HolocronModel</c>).</summary>
+    public const string HolocronChatClientKey = "holocron";
+
     public static TBuilder AddStarWarsDataCore<TBuilder>(this TBuilder builder)
         where TBuilder : IHostApplicationBuilder
     {
@@ -44,6 +48,7 @@ public static class HostingExtensions
                 var settings = sp.GetRequiredService<IOptions<SettingsOptions>>().Value;
                 var openAiClient = sp.GetRequiredService<OpenAIClient>();
                 var inner = new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient(settings.CharacterTimelineModel))
+                    .Use(c => new ReasoningEffortChatClient(c, settings.CharacterTimelineReasoningEffort))
                     .UseOpenTelemetry(configure: t => t.EnableSensitiveData = true)
                     .Build();
                 return new CharacterTimelineChatClient(inner);
@@ -52,7 +57,23 @@ public static class HostingExtensions
             .AddSingleton<CharacterTimelineTracker>()
             .AddSingleton<KnowledgeGraphQueryService>()
             .AddSingleton<SemanticSearchService>()
-            .AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(sp => sp.GetRequiredService<OpenAIClient>().GetEmbeddingClient("text-embedding-3-small").AsIEmbeddingGenerator());
+            // Holocron enhancement + verifier client (ADR-012): calls Settings.HolocronModel — the
+            // same value written to enrichment provenance — with Settings.HolocronReasoningEffort.
+            // Holocron only uses ResponseFormat (no tools), so no FunctionInvocation layer.
+            .AddKeyedSingleton<IChatClient>(HolocronChatClientKey, (sp, _) =>
+            {
+                var settings = sp.GetRequiredService<IOptions<SettingsOptions>>().Value;
+                var openAiClient = sp.GetRequiredService<OpenAIClient>();
+                return new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient(settings.HolocronModel))
+                    .Use(c => new ReasoningEffortChatClient(c, settings.HolocronReasoningEffort))
+                    .UseOpenTelemetry(configure: t => t.EnableSensitiveData = true)
+                    .Build();
+            })
+            // Embedding model from Settings.EmbeddingModel. Dimensions are deliberately NOT sent
+            // (native size); Settings.EmbeddingDimensions must match the model (ADR-012).
+            .AddSingleton<IEmbeddingGenerator<string, Embedding<float>>>(sp =>
+                sp.GetRequiredService<OpenAIClient>().GetEmbeddingClient(sp.GetRequiredService<IOptions<SettingsOptions>>().Value.EmbeddingModel).AsIEmbeddingGenerator()
+            );
 
         return builder;
     }

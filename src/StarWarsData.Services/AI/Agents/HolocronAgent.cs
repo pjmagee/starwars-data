@@ -2,6 +2,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using MongoDB.Bson;
@@ -73,7 +74,13 @@ public sealed class HolocronAgent
     /// </summary>
     readonly HashSet<string> _knownLabels;
 
-    public HolocronAgent(IMongoClient mongoClient, IOptions<SettingsOptions> settings, IChatClient chatClient, ILogger<HolocronAgent> logger, SemanticSearchService? semanticSearch = null)
+    public HolocronAgent(
+        IMongoClient mongoClient,
+        IOptions<SettingsOptions> settings,
+        [FromKeyedServices(HostingExtensions.HolocronChatClientKey)] IChatClient chatClient,
+        ILogger<HolocronAgent> logger,
+        SemanticSearchService? semanticSearch = null
+    )
     {
         _settings = settings.Value;
         var db = mongoClient.GetDatabase(_settings.DatabaseName);

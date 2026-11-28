@@ -189,10 +189,12 @@ public sealed class StarWarsTopicGuardrail
     }
 
     /// <summary>
-    /// Strips [CONTINUITY: ...] and [PREFER: ...] metadata prefixes added by the frontend.
+    /// Strips [CONTINUITY: ...], [PREFER: ...] and [EFFORT: ...] metadata prefixes added by the
+    /// frontend, plus any [EFFORT: ...] tag elsewhere in the message (ADR-012 "Think harder").
     /// </summary>
-    private static string StripMetadataPrefixes(string message)
+    internal static string StripMetadataPrefixes(string message)
     {
+        message = StarWarsData.Services.AI.ReasoningEffortChatClient.EffortTagRx().Replace(message, "");
         var span = message.AsSpan();
         while (span.Length > 0 && span[0] == '[')
         {
@@ -201,7 +203,11 @@ public sealed class StarWarsTopicGuardrail
                 break;
 
             var tag = span[1..close];
-            if (tag.StartsWith("CONTINUITY:", StringComparison.OrdinalIgnoreCase) || tag.StartsWith("PREFER:", StringComparison.OrdinalIgnoreCase))
+            if (
+                tag.StartsWith("CONTINUITY:", StringComparison.OrdinalIgnoreCase)
+                || tag.StartsWith("PREFER:", StringComparison.OrdinalIgnoreCase)
+                || tag.StartsWith("EFFORT:", StringComparison.OrdinalIgnoreCase)
+            )
             {
                 span = span[(close + 1)..].TrimStart();
             }

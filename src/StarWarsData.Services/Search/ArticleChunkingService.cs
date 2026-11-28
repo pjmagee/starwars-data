@@ -21,6 +21,7 @@ public partial class ArticleChunkingService
     readonly IMongoCollection<ArticleChunk> _chunks;
     readonly IEmbeddingGenerator<string, Embedding<float>> _embedder;
     readonly OpenAiStatusService _aiStatus;
+    readonly int _embeddingDimensions;
 
     /// <summary>Target max chars per chunk. Aims for ~1500 tokens of content — a good balance
     /// between semantic richness and staying within model limits. Token-dense content (tables,
@@ -47,6 +48,98 @@ public partial class ArticleChunkingService
         _chunks = db.GetCollection<ArticleChunk>(Collections.SearchChunks);
         _embedder = embedder;
         _aiStatus = aiStatus;
+        _embeddingDimensions = settings.Value.EmbeddingDimensions;
+    }
+
+    /// <summary>Max inputs per <c>/v1/embeddings</c> request (OpenAI hard limit is 2048).</summary>
+    internal const int MaxEmbeddingInputsPerRequest = 96;
+
+    /// <summary>
+    /// Char budget per <c>/v1/embeddings</c> request. OpenAI caps a request at 300k tokens across
+    /// all inputs; even at a worst case of ~1 token/char this stays under it.
+    /// </summary>
+    internal const int MaxEmbeddingCharsPerRequest = 200_000;
+
+    static bool IsTokenLimitError(Exception ex) => ex.Message.Contains("maximum context length") || ex.Message.Contains("maximum input length");
+
+    /// <summary>
+    /// Embeds <paramref name="texts"/> with as few requests as possible, preserving order:
+    /// result[i] is the embedding for texts[i], or null if it could not be embedded.
+    /// Inputs are grouped into requests bounded by <see cref="MaxEmbeddingInputsPerRequest"/> and
+    /// <see cref="MaxEmbeddingCharsPerRequest"/>. If a batch request fails with a token-limit error
+    /// (one oversized input fails the whole request), that batch falls back to the original
+    /// one-input-per-request path with progressive 40% truncation (3 attempts). Any other error
+    /// propagates, as before (quota/rate-limit handling lives in the caller).
+    /// </summary>
+    internal async Task<IReadOnlyList<Embedding<float>?>> EmbedBatchedAsync(IReadOnlyList<string> texts, int pageId, CancellationToken ct)
+    {
+        var results = new Embedding<float>?[texts.Count];
+        var start = 0;
+        while (start < texts.Count)
+        {
+            // Build the next batch [start, end) within the input + char budgets (always ≥1 input).
+            var end = start;
+            var chars = 0;
+            while (end < texts.Count && end - start < MaxEmbeddingInputsPerRequest && (end == start || chars + texts[end].Length <= MaxEmbeddingCharsPerRequest))
+            {
+                chars += texts[end].Length;
+                end++;
+            }
+
+            var batch = texts.Skip(start).Take(end - start).ToList();
+            var batchOk = false;
+            try
+            {
+                var generated = await _embedder.GenerateAsync(batch, cancellationToken: ct);
+                if (generated.Count == batch.Count)
+                {
+                    for (var i = 0; i < batch.Count; i++)
+                        results[start + i] = generated[i];
+                    batchOk = true;
+                    _aiStatus.RecordSuccess("Embeddings");
+                }
+                else
+                {
+                    _logger.LogWarning("Embedding batch for page {PageId} returned {Got} vectors for {Sent} inputs — retrying per input", pageId, generated.Count, batch.Count);
+                }
+            }
+            catch (Exception ex) when (IsTokenLimitError(ex))
+            {
+                _logger.LogWarning("Embedding batch [{Start}..{End}) for page {PageId} exceeded a token limit — retrying per input", start, end, pageId);
+            }
+
+            if (!batchOk)
+            {
+                for (var i = start; i < end; i++)
+                    results[i] = await EmbedSingleWithTruncationAsync(texts[i], i, pageId, ct);
+            }
+
+            start = end;
+        }
+
+        return results;
+    }
+
+    /// <summary>The original per-input path: up to 3 attempts, truncating by 40% on each token-limit error.</summary>
+    async Task<Embedding<float>?> EmbedSingleWithTruncationAsync(string text, int index, int pageId, CancellationToken ct)
+    {
+        for (var attempt = 0; attempt < 3; attempt++)
+        {
+            try
+            {
+                var result = await _embedder.GenerateAsync([text], cancellationToken: ct);
+                _aiStatus.RecordSuccess("Embeddings");
+                return result[0];
+            }
+            catch (Exception ex) when (IsTokenLimitError(ex))
+            {
+                text = text[..(int)(text.Length * 0.6)];
+                _logger.LogWarning("Chunk {Index} for page {PageId} exceeded token limit, truncating to {Len} chars (attempt {Attempt})", index, pageId, text.Length, attempt + 1);
+            }
+        }
+
+        _logger.LogWarning("Skipping chunk {Index} for page {PageId} — could not embed after truncation", index, pageId);
+        return null;
     }
 
     /// <summary>
@@ -165,40 +258,10 @@ public partial class ArticleChunkingService
                 // Prepare texts for embedding (prepend title + heading for context)
                 var embeddingTexts = chunks.Select(ch => string.IsNullOrWhiteSpace(ch.heading) ? $"{title}: {ch.text}" : $"{title} — {ch.heading}: {ch.text}").ToList();
 
-                // Embed one at a time — retry with progressive truncation on token limit errors
-                var allEmbeddings = new List<Embedding<float>>();
-                for (int i = 0; i < embeddingTexts.Count; i++)
-                {
-                    var text = embeddingTexts[i];
-                    Embedding<float>? embedding = null;
-
-                    for (int attempt = 0; attempt < 3 && embedding is null; attempt++)
-                    {
-                        try
-                        {
-                            var result = await _embedder.GenerateAsync([text], cancellationToken: ct);
-                            embedding = result[0];
-                            _aiStatus.RecordSuccess("Embeddings");
-                        }
-                        catch (Exception ex) when (ex.Message.Contains("maximum context length") || ex.Message.Contains("maximum input length"))
-                        {
-                            // Truncate by 40% each retry to get under the token limit
-                            text = text[..(int)(text.Length * 0.6)];
-                            _logger.LogWarning("Chunk {Index} for page {PageId} exceeded token limit, truncating to {Len} chars (attempt {Attempt})", i, pageId, text.Length, attempt + 1);
-                        }
-                    }
-
-                    if (embedding is null)
-                    {
-                        _logger.LogWarning("Skipping chunk {Index} for page {PageId} — could not embed after truncation", i, pageId);
-                        // Use zero vector as placeholder so chunk indexes stay aligned
-                        allEmbeddings.Add(new Embedding<float>(new float[1536]));
-                    }
-                    else
-                    {
-                        allEmbeddings.Add(embedding);
-                    }
-                }
+                // Embed in batches (many inputs per /v1/embeddings call); falls back to the
+                // per-input truncate-and-retry path when a batch hits a token-limit error.
+                var embedded = await EmbedBatchedAsync(embeddingTexts, pageId, ct);
+                var allEmbeddings = embedded.Select(e => e ?? new Embedding<float>(new float[_embeddingDimensions])).ToList();
 
                 // Build chunk documents, skipping any that failed to embed
                 var chunkDocs = new List<ArticleChunk>();
@@ -533,7 +596,7 @@ public partial class ArticleChunkingService
                     {
                         { "type", "vector" },
                         { "path", ArticleChunkBsonFields.Embedding },
-                        { "numDimensions", 1536 },
+                        { "numDimensions", _embeddingDimensions },
                         { "similarity", "cosine" },
                     },
                     new BsonDocument { { "type", "filter" }, { "path", ArticleChunkBsonFields.Type } },
