@@ -57,7 +57,7 @@ When updating, update both projects together. The `Microsoft.Agents.AI.Workflows
 ## AGUI streaming endpoint
 
 Defined in [src/StarWarsData.ApiService/Program.cs](src/StarWarsData.ApiService/Program.cs):
-- Route: `POST /kernel/stream` at line 228 via `app.MapAGUI(...)`.
+- Routes: `POST /kernel/stream` (AskAIAgent) and `POST /copilot/stream` (CopilotAgent) via `app.MapAGUIServer(...)` (renamed from `MapAGUI` in Agent Framework 1.28; services registered with `AddAGUIServer()`).
 - Rate-limit middleware: lines 179–200. Configured by `RateLimitAnonymous` / `RateLimitAuthenticated` / `RateLimitWindowMinutes` in [Settings.cs](src/StarWarsData.Models/Settings.cs) lines 105–112.
 - `IChatClient` registered: lines 110–112 (`gpt-5.4-mini` default model).
 - `ByokChatClient` (Bring-Your-Own-Key) wrapper: lines 61–66.

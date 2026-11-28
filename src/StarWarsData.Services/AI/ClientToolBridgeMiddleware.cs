@@ -258,7 +258,7 @@ public static class ClientToolBridgeExtensions
     /// Bridges AGUI frontend tools through M.E.AI's <see cref="FunctionInvokingChatClient"/>
     /// by swapping each <see cref="AIFunctionDeclaration"/> in <c>ChatOptions.Tools</c> with
     /// an invocable no-op stub. Required on any agent served via
-    /// <c>app.MapAGUI(...)</c> that mixes server-side tools with client-side tools — without
+    /// <c>app.MapAGUIServer(...)</c> that mixes server-side tools with client-side tools — without
     /// it, FIC terminates the loop on the first declaration-only tool and any server-tool
     /// FCC in the same iteration leaks to the browser unpaired, which breaks the next
     /// OpenAI round-trip with HTTP 400 "No tool output found for function call call_X".

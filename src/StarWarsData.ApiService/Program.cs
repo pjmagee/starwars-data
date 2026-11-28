@@ -17,7 +17,7 @@ var builder = WebApplication.CreateBuilder(args);
 builder.AddServiceDefaults();
 builder.Services.AddControllers();
 builder.Services.AddOpenApi();
-builder.Services.AddAGUI();
+builder.Services.AddAGUIServer();
 builder.Services.AddResponseCaching();
 builder.Services.AddMemoryCache();
 
@@ -196,6 +196,6 @@ app.Use(
     }
 );
 
-app.MapAGUI("/kernel/stream", app.Services.GetRequiredKeyedService<AIAgent>("ask-ai"));
-app.MapAGUI("/copilot/stream", app.Services.GetRequiredKeyedService<AIAgent>("copilot"));
+app.MapAGUIServer("/kernel/stream", app.Services.GetRequiredKeyedService<AIAgent>("ask-ai"));
+app.MapAGUIServer("/copilot/stream", app.Services.GetRequiredKeyedService<AIAgent>("copilot"));
 app.Run();

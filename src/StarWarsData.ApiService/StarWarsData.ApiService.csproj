@@ -3,25 +3,25 @@
     <UserSecretsId>c5648209-7bae-4fca-979c-2a85b43c869d</UserSecretsId>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Aspire.MongoDB.Driver.v3" Version="9.5.2" />
+    <PackageReference Include="Aspire.MongoDB.Driver" Version="13.6.5" />
     <!--
-      AGUI hosting bumped 2026-05-26 from 1.0.0-preview.260311.1 → 1.6.2-preview.260521.1 to
-      match the AGUI client (1.6.2-preview.260521.1) on the Frontend. The old hosting predated
-      the "reasoning" AGUI role (PR #1996 family-tree work in Mar 2026 didn't add it; PR #5193
-      and follow-ups did). When gpt-5.4-mini emits reasoning tokens and the client re-posts
-      message history on the next turn including TextReasoningContent, the new client serialises
-      it as AGUIReasoningMessage (role:"reasoning"). The old server's AGUIMessageJsonConverter
-      threw on the unknown role, breaking any second-turn after a frontend tool ran. See
-      feedback_agui_versions_align_*. Holds the same MapAGUI(string, AIAgent) overload we use.
+      AGUI hosting bumped 2026-11-28 from 1.13.0-preview.260703.1 → 1.28.0-preview.261106.1 alongside
+      Microsoft.Agents.AI 1.28.0. From this line the hosting package is built on the official AG-UI SDK
+      (AGUI.Abstractions + AGUI.Server) and the extension methods were renamed AddAGUI → AddAGUIServer,
+      MapAGUI → MapAGUIServer. The Frontend client moved from the deprecated Microsoft.Agents.AI.AGUI to
+      AGUI.Client. History: 2026-05-26 a hosting/client minor mismatch broke every second turn (server
+      converter threw on the new "reasoning" role) — keep the protocol packages in lock-step.
+      See feedback_agui_versions_align_*.
     -->
-    <PackageReference Include="Microsoft.Agents.AI.Hosting.AGUI.AspNetCore" Version="1.13.0-preview.260703.1" />
-    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.10" />
-    <PackageReference Include="Microsoft.Agents.AI.OpenAI" Version="1.13.0" />
-    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.8.3" />
-    <PackageReference Include="ModelContextProtocol" Version="1.4.1" />
-    <PackageReference Include="OpenAI" Version="2.12.0" />
-    <!-- Direct override: force patched Microsoft.OpenApi past GHSA-v5pm-xwqc-g5wc pinned transitively via Microsoft.AspNetCore.OpenApi. Pinned to the 2.x line (not 3.x) because Microsoft.AspNetCore.OpenApi 10.0.10's source generator emits code against the 2.x IOpenApiMediaType.Example setter, which 3.x made read-only. -->
-    <PackageReference Include="Microsoft.OpenApi" Version="2.11.0" />
+    <PackageReference Include="Microsoft.Agents.AI.Hosting.AGUI.AspNetCore" Version="1.28.0-preview.261106.1" />
+    <!-- Direct pins: hosting 1.28 only requires AGUI.* >= 1.0.0; match the Frontend's AGUI.Client 1.0.1 exactly. -->
+    <PackageReference Include="AGUI.Abstractions" Version="1.0.1" />
+    <PackageReference Include="AGUI.Server" Version="1.0.1" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Agents.AI.OpenAI" Version="1.28.0" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.1" />
+    <PackageReference Include="ModelContextProtocol" Version="1.4.2" />
+    <PackageReference Include="OpenAI" Version="2.15.0" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\StarWarsData.Models\StarWarsData.Models.csproj" />

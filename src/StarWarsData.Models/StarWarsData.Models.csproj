@@ -1,8 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.VectorData.Abstractions" Version="10.8.2" />
+    <PackageReference Include="Microsoft.Extensions.VectorData.Abstractions" Version="10.11.1" />
     <!-- Direct pin: VectorData.Abstractions 10.8.2 depends on AI.Abstractions >= 10.8.2, but 10.8.2 was never published (10.8.0/1/3 only). Without this, NU1603 near-version resolve to 10.8.3 fails under TreatWarningsAsErrors. -->
-    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="10.8.3" />
-    <PackageReference Include="MongoDB.Bson" Version="3.10.0" />
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="10.11.1" />
+    <PackageReference Include="MongoDB.Bson" Version="3.14.1" />
   </ItemGroup>
 </Project>

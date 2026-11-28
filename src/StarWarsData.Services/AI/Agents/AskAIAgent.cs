@@ -22,7 +22,7 @@ namespace StarWarsData.Services.AI.Agents;
 ///
 /// Resolved as a DI singleton in <see cref="StarWarsData.ApiService"/> Program.cs;
 /// <c>AddSingleton&lt;AIAgent&gt;(sp =&gt; sp.GetRequiredService&lt;AskAIAgent&gt;().Build())</c>
-/// hands the constructed agent to <c>MapAGUI</c>.
+/// hands the constructed agent to <c>MapAGUIServer</c>.
 /// </summary>
 public sealed class AskAIAgent(
     IOptions<SettingsOptions> settingsOptions,
