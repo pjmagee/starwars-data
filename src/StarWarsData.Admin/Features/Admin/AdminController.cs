@@ -57,20 +57,6 @@ public class AdminController(
         return false;
     }
 
-    [HttpDelete("jobs/{id:guid}")]
-    public IActionResult CancelJob(Guid id)
-    {
-        try
-        {
-            BackgroundJob.Delete(id.ToString());
-            return NoContent();
-        }
-        catch
-        {
-            return NotFound();
-        }
-    }
-
     [HttpPost("download/page")]
     public async Task<ActionResult<string>> DownloadSinglePage([FromQuery] string title, CancellationToken cancellationToken)
     {
@@ -362,24 +348,6 @@ public class AdminController(
         }
     }
 
-    [HttpPost("mongo/refresh-character-timeline")]
-    public ActionResult<string> EnqueueRefreshCharacterTimeline([FromQuery] int pageId)
-    {
-        if (pageId <= 0)
-            return BadRequest(new { error = "pageId query parameter is required" });
-        try
-        {
-            if (IsJobAlreadyActive(typeof(CharacterTimelineService), nameof(CharacterTimelineService.RefreshTimelineAsync)))
-                return Conflict(new { error = "Character timeline refresh already running" });
-            var jobId = BackgroundJob.Enqueue<CharacterTimelineService>(s => s.RefreshTimelineAsync(pageId, CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
-
     [HttpPost("mongo/ensure-all-indexes")]
     public ActionResult<string> EnqueueEnsureAllIndexes()
     {
@@ -516,38 +484,6 @@ public class AdminController(
             logger.LogWarning(ex, "Failed to inspect existing jobs; proceeding with enqueue");
         }
         return false;
-    }
-
-    // === Holocron (Phase 2 KG enrichment agent) ===
-
-    [HttpPost("holocron/run-daily-pass")]
-    public ActionResult<string> EnqueueHolocronDailyPass()
-    {
-        try
-        {
-            if (IsJobAlreadyActive(typeof(StarWarsData.Services.AI.Agents.HolocronAgent), nameof(StarWarsData.Services.AI.Agents.HolocronAgent.RunDailyPassAsync)))
-                return Conflict(new { error = "Holocron daily pass already running" });
-            var jobId = BackgroundJob.Enqueue<StarWarsData.Services.AI.Agents.HolocronAgent>(a => a.RunDailyPassAsync(CancellationToken.None));
-            return Ok(new { jobId });
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Conflict(new { error = ex.Message });
-        }
-    }
-
-    [HttpPost("holocron/enhance/{pageId:int}")]
-    public async Task<ActionResult<NodeEnhancementSummary>> EnhanceNode(int pageId, [FromServices] StarWarsData.Services.AI.Agents.HolocronAgent holocron, CancellationToken ct)
-    {
-        var summary = await holocron.EnhanceNodeAsync(pageId, "manual", ct);
-        return Ok(summary);
-    }
-
-    [HttpPost("holocron/staleness-sweep")]
-    public async Task<ActionResult<StalenessSweepSummary>> RunStalenessSweep([FromServices] StarWarsData.Services.AI.Agents.HolocronAgent holocron, CancellationToken ct)
-    {
-        var summary = await holocron.RunStalenessSweepAsync(ct);
-        return Ok(summary);
     }
 
     // === Job Toggles ===
