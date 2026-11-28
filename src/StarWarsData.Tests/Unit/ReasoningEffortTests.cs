@@ -438,11 +438,28 @@ public class ReasoningEffortTests
     [DataRow("user-1", null, DisplayName = "authenticated, no tag")]
     public async Task Wire_InteractiveNotElevated_RequestIdenticalToUnwrapped(string? userId, string? requested)
     {
+        // Empty surface default = "model default" (ADR-012 amendment): nothing is sent, so a
+        // non-elevated request must be byte-identical to an unwrapped client (no summary either).
         var http = CreateHttpContext(userId, false, requestedEffort: requested);
         var baseline = await CaptureResponsesRequestAsync(c => c);
-        var wrapped = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(c, "none", new HttpContextAccessor { HttpContext = http }, "high"));
+        var wrapped = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(c, "", new HttpContextAccessor { HttpContext = http }, "high"));
 
         Assert.AreEqual(baseline, wrapped);
+    }
+
+    [TestMethod]
+    [DataRow(null, "high", DisplayName = "anonymous + tag")]
+    [DataRow("user-1", null, DisplayName = "authenticated, no tag")]
+    public async Task Wire_InteractiveNotElevated_ExplicitNone_SendsNoneWithoutSummary(string? userId, string? requested)
+    {
+        // Explicit "none" surface default is now sent (gpt-6.x defaults to medium), but a
+        // non-elevated request must never ask for a reasoning summary.
+        var http = CreateHttpContext(userId, false, requestedEffort: requested);
+        var body = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(c, "none", new HttpContextAccessor { HttpContext = http }, "high"));
+        using var doc = JsonDocument.Parse(body);
+        var reasoning = doc.RootElement.GetProperty("reasoning");
+        Assert.AreEqual("none", reasoning.GetProperty("effort").GetString(), body);
+        Assert.IsFalse(reasoning.TryGetProperty("summary", out _), body);
     }
 
     async Task<string> CaptureResponsesRequestAsync(Func<IChatClient, IChatClient> wrap)
