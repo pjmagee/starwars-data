@@ -1,0 +1,59 @@
+name: PR
+
+# Validation for pull requests into main: restore (NuGetAudit on — TreatWarningsAsErrors turns
+# advisories into failures), format check, Release build, Unit + Integration test tiers.
+# Integration tests use Testcontainers (Docker is available on ubuntu-latest). Nothing is published.
+on:
+  pull_request:
+    branches: [main]
+    paths-ignore:
+      - "**.md"
+      - "eng/**"
+      - ".claude/**"
+      - ".agents/**"
+      - "LICENSE"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pr-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          global-json-file: global.json
+
+      - name: Restore (with NuGet audit)
+        run: dotnet restore src/StarWarsData.slnx
+
+      - name: Format check (CSharpier)
+        run: |
+          dotnet tool restore
+          dotnet csharpier check src
+
+      - name: Build
+        run: dotnet build src/StarWarsData.slnx -c Release --no-restore
+
+      - name: Unit + Integration tests
+        run: >
+          dotnet test --project src/StarWarsData.Tests -c Release --no-build
+          --filter "TestCategory=Unit|TestCategory=Integration"
+          --report-trx --results-directory TestResults
+
+      - name: Upload test results
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-results
+          path: TestResults
+          if-no-files-found: ignore
