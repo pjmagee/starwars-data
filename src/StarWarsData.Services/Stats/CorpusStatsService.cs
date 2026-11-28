@@ -56,21 +56,7 @@ public sealed class CorpusStatsService(IMongoClient mongoClient, IOptions<Settin
 
         var lastSync = await db.GetCollection<JobState>(Collections.JobState).Find(j => j.JobName == IncrementalSyncJobName).Project(j => (DateTime?)j.UpdatedAt).FirstOrDefaultAsync(ct);
 
-        var recentPages = await db.GetCollection<Page>(Collections.Pages)
-            .Find(FilterDefinition<Page>.Empty)
-            .SortByDescending(p => p.DownloadedAt)
-            .Limit(SnapshotRecentCount)
-            .Project(p => new RecentArticleDto
-            {
-                PageId = p.PageId,
-                Title = p.Title,
-                WikiUrl = p.WikiUrl,
-                LastModified = p.LastModified,
-                DownloadedAt = p.DownloadedAt,
-                Continuity = p.Continuity,
-            })
-            .ToListAsync(ct);
-
+        var recentPages = await RecentPagesAsync(0, SnapshotRecentCount, ct);
         var recentChunks = await RecentChunksAsync(0, SnapshotRecentCount, ct);
 
         var corpus = new CorpusStatsDto
@@ -101,10 +87,22 @@ public sealed class CorpusStatsService(IMongoClient mongoClient, IOptions<Settin
     {
         skip = Math.Max(0, skip);
         take = Math.Clamp(take, 1, MaxBrowseTake);
-        var coll = Db.GetCollection<Page>(Collections.Pages);
+        var total = await Db.GetCollection<Page>(Collections.Pages).EstimatedDocumentCountAsync(cancellationToken: ct); // approx is fine for a browse footer
+        var items = await RecentPagesAsync(skip, take, ct);
 
-        var total = await coll.EstimatedDocumentCountAsync(cancellationToken: ct); // approx is fine for a browse footer
-        var items = await coll.Find(FilterDefinition<Page>.Empty)
+        return new StatsPage<RecentArticleDto>
+        {
+            Items = items,
+            Total = total,
+            Skip = skip,
+            Take = take,
+        };
+    }
+
+    /// <summary>Most recently downloaded pages, newest first. Shared by the snapshot and the browse endpoint.</summary>
+    Task<List<RecentArticleDto>> RecentPagesAsync(int skip, int take, CancellationToken ct) =>
+        Db.GetCollection<Page>(Collections.Pages)
+            .Find(FilterDefinition<Page>.Empty)
             .SortByDescending(p => p.DownloadedAt)
             .Skip(skip)
             .Limit(take)
@@ -118,15 +116,6 @@ public sealed class CorpusStatsService(IMongoClient mongoClient, IOptions<Settin
                 Continuity = p.Continuity,
             })
             .ToListAsync(ct);
-
-        return new StatsPage<RecentArticleDto>
-        {
-            Items = items,
-            Total = total,
-            Skip = skip,
-            Take = take,
-        };
-    }
 
     public Task<StatsPage<RecentChunkDto>> BrowseChunksAsync(int skip, int take, CancellationToken ct) => RecentChunksAsync(skip, take, ct);
 

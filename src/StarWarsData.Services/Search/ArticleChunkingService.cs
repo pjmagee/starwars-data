@@ -63,14 +63,7 @@ public partial class ArticleChunkingService
 
         // Get all eligible pages that haven't been chunked
         var candidates = await _pages
-            .Find(
-                new BsonDocument
-                {
-                    { "content", new BsonDocument("$nin", new BsonArray { BsonNull.Value, "" }) },
-                    { PageBsonFields.Infobox, new BsonDocument("$ne", BsonNull.Value) },
-                    { "infobox.Template", new BsonDocument("$ne", BsonNull.Value) },
-                }
-            )
+            .Find(BuildEligibleFilter())
             .Project(
                 new BsonDocument
                 {

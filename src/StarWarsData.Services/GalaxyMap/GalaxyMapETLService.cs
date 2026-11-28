@@ -110,7 +110,7 @@ public class GalaxyMapETLService(IMongoClient mongoClient, IOptions<SettingsOpti
                     regionStr = firstVal;
             }
 
-            if (gridStr is not null && TryParseGridSquare(gridStr, out var col, out var row))
+            if (gridStr is not null && GridSquare.TryParse(gridStr, out var col, out var row))
             {
                 planetToGrid.TryAdd(pageId, (col, row));
                 var normRegion = regionStr is not null ? GalacticRegions.Normalise(regionStr) ?? MapService.NormalizeRegionName(regionStr) : null;
@@ -745,24 +745,5 @@ public class GalaxyMapETLService(IMongoClient mongoClient, IOptions<SettingsOpti
         }
 
         return (place, region, col, row);
-    }
-
-    static bool TryParseGridSquare(string gridSquare, out int col, out int row)
-    {
-        col = 0;
-        row = 0;
-        if (string.IsNullOrWhiteSpace(gridSquare))
-            return false;
-        var parts = gridSquare.Split('-', 2);
-        if (parts.Length != 2)
-            return false;
-        var letter = parts[0].Trim().ToUpperInvariant();
-        if (letter.Length != 1 || letter[0] < 'A' || letter[0] > 'Z')
-            return false;
-        if (!int.TryParse(parts[1].Trim(), out var num) || num < 1 || num > 20)
-            return false;
-        col = letter[0] - 'A';
-        row = num - 1;
-        return true;
     }
 }

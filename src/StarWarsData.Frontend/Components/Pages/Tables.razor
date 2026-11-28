@@ -173,7 +173,7 @@ else
                 qs["realm"] = realm;
 
             var url = $"Categories/{encoded}?{qs}";
-            var result = await Http.GetFromJsonAsync<PagedResult>(url, ct);
+            var result = await Http.GetFromJsonAsync<PagedResult<Infobox>>(url, ct);
 
             _dynamicHeaders = result!.Items
                 .SelectMany(r => r.Data.Select(p => p.Label))

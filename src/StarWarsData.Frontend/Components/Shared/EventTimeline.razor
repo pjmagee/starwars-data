@@ -291,7 +291,7 @@
 
 @code {
     private HttpClient Http => HttpClientFactory.CreateClient("StarWarsData");
-    private GroupedTimelineResult? _pagedResult;
+    private PagedResult<GroupedTimelines>? _pagedResult;
     private string[]? _categories;
     private Era[]? _eras;
     private bool _loading;
@@ -745,7 +745,7 @@
         }
     }
 
-    private async Task<GroupedTimelineResult?> FetchPage(int page)
+    private async Task<PagedResult<GroupedTimelines>?> FetchPage(int page)
     {
         if (!string.IsNullOrEmpty(Category))
         {
@@ -753,7 +753,7 @@
             query.Add("Page", page.ToString());
             query.Add("PageSize", _pageSize.ToString());
             AddGlobalFilters(query);
-            return await Http.GetFromJsonAsync<GroupedTimelineResult>($"Timeline/categories/{Category}/events?{query}");
+            return await Http.GetFromJsonAsync<PagedResult<GroupedTimelines>>($"Timeline/categories/{Category}/events?{query}");
         }
 
         if (!_selectedCategories.Any())
@@ -777,7 +777,7 @@
             q.Add("YearToDemarcation", toDem.Value.ToString());
         }
 
-        return await Http.GetFromJsonAsync<GroupedTimelineResult>($"Timeline/events?{q}");
+        return await Http.GetFromJsonAsync<PagedResult<GroupedTimelines>>($"Timeline/events?{q}");
     }
 
     /// <summary>

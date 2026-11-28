@@ -210,7 +210,7 @@
     public TimelineDescriptor Descriptor { get; set; } = null!;
 
     private HttpClient Http => HttpClientFactory.CreateClient("StarWarsData");
-    private GroupedTimelineResult? _pagedResult;
+    private PagedResult<GroupedTimelines>? _pagedResult;
     private bool _loading = true;
     private string? _error;
     private int _pages;
@@ -424,7 +424,7 @@
         }
     }
 
-    private async Task<GroupedTimelineResult?> FetchPage(int page)
+    private async Task<PagedResult<GroupedTimelines>?> FetchPage(int page)
     {
         var query = HttpUtility.ParseQueryString(string.Empty);
         query.Add("Page", page.ToString());
@@ -454,7 +454,7 @@
         if (!string.IsNullOrEmpty(Descriptor.Calendar))
             query.Add("Calendar", Descriptor.Calendar);
 
-        return await Http.GetFromJsonAsync<GroupedTimelineResult>($"Timeline/events?{query}");
+        return await Http.GetFromJsonAsync<PagedResult<GroupedTimelines>>($"Timeline/events?{query}");
     }
 
     private void MergeItems(IEnumerable<GroupedTimelines> newItems)
