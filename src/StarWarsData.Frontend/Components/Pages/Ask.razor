@@ -1,6 +1,6 @@
 @page "/ask"
 @page "/ask/{SessionId:guid}"
-@using Microsoft.Agents.AI.AGUI
+@using AGUI.Client
 @using Microsoft.Extensions.AI
 @inject IHttpClientFactory HttpClientFactory
 @inject GlobalFilterService GlobalFilterService
@@ -364,7 +364,7 @@
 
     // ── State ──
     //
-    // Wire path: AGUIChatClient (Microsoft.Agents.AI.AGUI) wraps the AGUI SSE
+    // Wire path: AGUIChatClient (AGUI.Client) wraps the AGUI SSE
     // protocol behind IChatClient — see Design-041. `_chatMessages` is the
     // canonical conversation history M.E.AI feeds back to the agent each turn;
     // `_conversation` is the UI render list, which carries extras the wire
@@ -616,12 +616,7 @@
         // FunctionResultContent on the streaming response and drive the tool
         // group + inline visualization.
         var http = HttpClientFactory.CreateClient("StarWarsData");
-        _chatClient = new AGUIChatClient(
-            http,
-            "kernel/stream",
-            LoggerFactory,
-            jsonSerializerOptions: null,
-            serviceProvider: null);
+        _chatClient = new AGUIChatClient(new AGUIChatClientOptions(http, "kernel/stream"));
 
         ChatHistory.OnChange += OnChatHistoryChanged;
         GlobalFilterService.OnChange += OnGlobalFilterChanged;
@@ -861,12 +856,12 @@
         }
         catch (JsonException jsonEx)
         {
-            // AGUIChatClient internally deserializes every TOOL_CALL_RESULT content
-            // field as JsonElement. When a server tool returns a non-JSON value
-            // (raw error string, plain text), the exception escapes the streaming
-            // iterator and kills the turn. Render a friendly message instead of
-            // raw "'E' is an invalid start of a value" parser noise. The faulty
-            // tool itself is the bug to chase upstream — see Design-041 follow-up.
+            // Defensive. The deprecated Microsoft.Agents.AI.AGUI client parsed every
+            // TOOL_CALL_RESULT content as JsonElement and threw here on non-JSON tool
+            // results ("'E' is an invalid start of a value"). AGUI.Client 1.0.x passes
+            // results through as strings (AguiWireContractTests scenario 2), so this
+            // should no longer fire for that cause — kept so any future malformed
+            // payload renders a friendly message instead of killing the turn.
             Logger.LogError(jsonEx, "Ask streaming hit malformed JSON in a tool result");
             _conversation.Add(new ConversationMessage
             {
@@ -1031,9 +1026,12 @@
         }
     }
 
-    // The AGUI wire-format result arrives as a JsonElement; saved-session replay
-    // hands us a string. Normalise both to the raw JSON text we feed to the
-    // descriptor deserializers and the session-persistence layer.
+    // AGUI.Client 1.0.x hands server tool results over as a string holding the raw
+    // JSON text (a plain-string tool result arrives JSON-quoted); the deprecated
+    // Microsoft.Agents.AI.AGUI client surfaced a JsonElement, and saved-session replay
+    // also hands us a string. Normalise all to the raw JSON text we feed to the
+    // descriptor deserializers and the session-persistence layer. Pinned by
+    // AguiWireContractTests.
     private static string? SerializeFunctionResult(object? result) => result switch
     {
         null => null,

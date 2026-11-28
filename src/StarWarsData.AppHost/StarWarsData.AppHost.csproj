@@ -1,13 +1,12 @@
-<Project Sdk="Aspire.AppHost.Sdk/13.4.6">
+<Project Sdk="Aspire.AppHost.Sdk/13.6.5">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <NoWarn>$(NoWarn);ASPIRECOMPUTE001;ASPIRECOMPUTE003</NoWarn>
+    <!-- ASPIRE010 (new in Aspire 13.6): nudge to set AspireUseCliBundle=true, which sources the dashboard/DCP from the Aspire CLI bundle instead of NuGet packages. Kept false so `dotnet run`/`dotnet watch` keep working without the aspire CLI installed. Revisit when moving to Aspire 17. -->
+    <NoWarn>$(NoWarn);ASPIRECOMPUTE001;ASPIRECOMPUTE003;ASPIRE010</NoWarn>
     <UserSecretsId>59ee3b5d-5913-4ff8-8856-9fd5265fdca1</UserSecretsId>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="Aspire.Hosting.Docker" Version="13.4.6" />
-    <!-- Direct override: Aspire.Hosting -> StreamJsonRpc 2.25.29 pins MessagePack 2.5.198, which sits inside several advisory ranges (all fixed at 2.5.301, e.g. GHSA-hv8m-jj95-wg3x/GHSA-2f33-pr97-265q). Pinned to the 2.5.x line, not 3.x, since StreamJsonRpc hasn't moved to MessagePack 3 yet. -->
-    <PackageReference Include="MessagePack" Version="2.5.302" />
+    <PackageReference Include="Aspire.Hosting.Docker" Version="13.6.5" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="../StarWarsData.Admin/StarWarsData.Admin.csproj" />

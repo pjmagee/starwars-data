@@ -2,7 +2,7 @@
 @using System.ComponentModel.DataAnnotations
 @using Microsoft.AspNetCore.Components.Forms
 @using Microsoft.AspNetCore.Components.Web
-@using Microsoft.Agents.AI.AGUI
+@using AGUI.Client
 @using Microsoft.Extensions.AI
 @using StarWarsData.Frontend.Services
 @inject IHttpClientFactory HttpClientFactory
@@ -25,7 +25,7 @@
       - Reads PageContextService at submit time and injects a [PAGE:][SUBJECT:][FACETS:]
         envelope alongside [CONTINUITY:].
 
-    Wire path: AGUIChatClient (Microsoft.Agents.AI.AGUI) implements IChatClient over
+    Wire path: AGUIChatClient (AGUI.Client) implements IChatClient over
     the AGUI SSE protocol. Server-executed tool calls surface as FunctionCallContent /
     FunctionResultContent in the streaming updates and drive the breadcrumb UI;
     text deltas accumulate into the assistant bubble. Phase 2 (page-control tools)
@@ -379,12 +379,7 @@
         // anything in Tools) still surface as breadcrumbs but are not executed
         // locally — the server already ran them.
         var http = HttpClientFactory.CreateClient("StarWarsData");
-        var agui = new AGUIChatClient(
-            http,
-            "copilot/stream",
-            LoggerFactory,
-            jsonSerializerOptions: null,
-            serviceProvider: null);
+        var agui = new AGUIChatClient(new AGUIChatClientOptions(http, "copilot/stream"));
         _chatClient = agui
             .AsBuilder()
             .UseFunctionInvocation(LoggerFactory)
