@@ -26,6 +26,7 @@ internal sealed class BatchExtractionExecutor : Executor<string, string>
     private readonly CharacterTimelineTracker? _tracker;
     private readonly int _characterPageId;
     private readonly IMongoCollection<BatchExtractionProgressDoc> _progressCollection;
+    private readonly bool _persistProgress;
 
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -33,9 +34,22 @@ internal sealed class BatchExtractionExecutor : Executor<string, string>
     private HashSet<int> _processedBatchIndices = [];
     private List<ExtractedEvent> _accumulatedEvents = [];
 
-    public BatchExtractionExecutor(IChatClient chatClient, ILogger logger, CharacterTimelineTracker? tracker, int characterPageId, IMongoClient mongoClient, string databaseName)
+    /// <param name="persistProgress">
+    /// When false (eval dry runs) the per-batch progress document in
+    /// <c>genai.character_progress</c> is neither read nor written.
+    /// </param>
+    public BatchExtractionExecutor(
+        IChatClient chatClient,
+        ILogger logger,
+        CharacterTimelineTracker? tracker,
+        int characterPageId,
+        IMongoClient mongoClient,
+        string databaseName,
+        bool persistProgress = true
+    )
         : base("BatchExtraction")
     {
+        _persistProgress = persistProgress;
         _chatClient = chatClient;
         _logger = logger;
         _tracker = tracker;
@@ -186,6 +200,8 @@ internal sealed class BatchExtractionExecutor : Executor<string, string>
 
     private async Task RestoreFromMongoProgressAsync(CancellationToken ct)
     {
+        if (!_persistProgress)
+            return;
         var doc = await _progressCollection.Find(Builders<BatchExtractionProgressDoc>.Filter.Eq(d => d.Id, _characterPageId)).FirstOrDefaultAsync(ct);
 
         if (doc is not null && doc.ProcessedBatchIndices.Count > 0)
@@ -201,6 +217,8 @@ internal sealed class BatchExtractionExecutor : Executor<string, string>
 
     private async Task SaveMongoProgressAsync(CancellationToken ct)
     {
+        if (!_persistProgress)
+            return;
         var doc = new BatchExtractionProgressDoc
         {
             Id = _characterPageId,
@@ -214,6 +232,8 @@ internal sealed class BatchExtractionExecutor : Executor<string, string>
 
     private async Task ClearMongoProgressAsync(CancellationToken ct)
     {
+        if (!_persistProgress)
+            return;
         await _progressCollection.DeleteOneAsync(Builders<BatchExtractionProgressDoc>.Filter.Eq(d => d.Id, _characterPageId), ct);
     }
 

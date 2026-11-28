@@ -348,7 +348,8 @@ public class AguiWireContractTests
         if (authenticated)
             Assert.AreEqual(ReasoningEffort.High, opts?.Reasoning?.Effort);
         else
-            Assert.IsNull(opts?.Reasoning, "anonymous request must not raise effort");
+            // Surface default (Settings.AskReasoningEffort = "none") is sent explicitly — ADR-012 amendment.
+            Assert.AreEqual(ReasoningEffort.None, opts?.Reasoning?.Effort, "anonymous request must not raise effort");
 
         // The control tag never reaches the model; the rest of the envelope does.
         var seen = model.Calls.Single().Last(m => m.Role == ChatRole.User).Text;
@@ -382,7 +383,7 @@ public class AguiWireContractTests
         history.Add(new ChatMessage(ChatRole.User, "[CONTINUITY: Canon] And his species?"));
         await CollectAsync(client, history, null, Ct);
 
-        Assert.IsNull(model.Options[^1]?.Reasoning);
+        Assert.AreEqual(ReasoningEffort.None, model.Options[^1]?.Reasoning?.Effort, "falls back to the surface default (none, sent)");
         Assert.IsFalse(model.Calls[^1].Any(m => m.Text.Contains("[EFFORT:")), "tag stripped from replayed history too");
     }
 

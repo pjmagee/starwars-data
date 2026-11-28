@@ -58,7 +58,9 @@ public static class ReasoningEffortOptions
     /// <paramref name="effort"/>. When the effort is empty/unknown the SAME instance is
     /// returned untouched (possibly null) so the model default applies. Otherwise the
     /// options are cloned (never mutates a shared agent-level <see cref="ChatOptions"/>) and any
-    /// existing <see cref="ReasoningOptions.Output"/> is preserved.
+    /// existing <see cref="ReasoningOptions.Output"/> is preserved. Above <c>none</c>,
+    /// <see cref="ChatOptions.Temperature"/> / <see cref="ChatOptions.TopP"/> are cleared because
+    /// reasoning models reject them.
     /// </summary>
     public static ChatOptions? Apply(ChatOptions? options, string? effort)
     {
@@ -67,6 +69,15 @@ public static class ReasoningEffortOptions
 
         var clone = options?.Clone() ?? new ChatOptions();
         clone.Reasoning = new ReasoningOptions { Effort = level, Output = clone.Reasoning?.Output };
+        if (level != ReasoningEffort.None)
+        {
+            // Reasoning models reject sampling parameters once reasoning is on (gpt-6-luna:
+            // "Unsupported parameter: 'temperature' is not supported with this model"). The topic
+            // guardrail sets Temperature = 0 and fails OPEN on errors, so without this a raised
+            // classifier effort would silently disable the guardrail (eval, 2026-11-28).
+            clone.Temperature = null;
+            clone.TopP = null;
+        }
         return clone;
     }
 

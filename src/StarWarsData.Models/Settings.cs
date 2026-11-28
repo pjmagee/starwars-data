@@ -41,9 +41,11 @@ public class SettingsOptions
     /// (chat-title summarisation) and the Admin default <c>IChatClient</c> (SuggestionAgent).
     /// See ADR-012.
     /// </summary>
-    public string OpenAiModel { get; set; } = "gpt-5.4-mini";
+    public string OpenAiModel { get; set; } = "gpt-6-luna";
 
     // ── Per-surface model + reasoning-effort policy (ADR-012, issue #42) ──
+    // Defaults chosen by the 2026-11-28 eval (ADR-012 amendment): gpt-6-luna everywhere;
+    // interactive surfaces at effort "none" + Standard tier, offline surfaces at "medium" + Flex.
     // Reasoning-effort values: "none" | "low" | "medium" | "high" | "xhigh" (case-insensitive).
     // An explicit value — "none" included — is ALWAYS sent as reasoning.effort. Empty/null means
     // "model default": nothing is sent (`none` for the gpt-5.4 family, `medium` for gpt-6-luna,
@@ -53,7 +55,7 @@ public class SettingsOptions
     // Empty/null = not sent, i.e. `auto` = the OpenAI project's configured default tier.
 
     /// <summary>Model for the topic-guardrail classifier (always the server key, never BYOK).</summary>
-    public string ClassifierModel { get; set; } = "gpt-5.4-mini";
+    public string ClassifierModel { get; set; } = "gpt-6-luna";
 
     /// <summary>
     /// OpenAI <c>service_tier</c> for the interactive surfaces: AskAI, Copilot (incl. BYOK), the
@@ -94,22 +96,22 @@ public class SettingsOptions
     public int EmbeddingDimensions { get; set; } = 1536;
 
     /// <summary>Default reasoning effort for the AskAI agent (<c>/kernel/stream</c>). Empty = model default (not sent); "none" is sent.</summary>
-    public string? AskReasoningEffort { get; set; } = "";
+    public string? AskReasoningEffort { get; set; } = "none";
 
     /// <summary>Default reasoning effort for the Copilot agent (<c>/copilot/stream</c>). Empty = model default (not sent); "none" is sent.</summary>
-    public string? CopilotReasoningEffort { get; set; } = "";
+    public string? CopilotReasoningEffort { get; set; } = "none";
 
     /// <summary>
     /// Reasoning effort for the topic-guardrail classifier. Never raised by a "Think harder"
     /// request. Empty = model default (not sent); "none" is sent.
     /// </summary>
-    public string? ClassifierReasoningEffort { get; set; } = "";
+    public string? ClassifierReasoningEffort { get; set; } = "none";
 
     /// <summary>Reasoning effort for Holocron enhancement + verifier calls. Empty = model default (not sent); "none" is sent.</summary>
-    public string? HolocronReasoningEffort { get; set; } = "";
+    public string? HolocronReasoningEffort { get; set; } = "medium";
 
     /// <summary>Reasoning effort for character-timeline generation (Phase 6). Empty = model default (not sent); "none" is sent.</summary>
-    public string? CharacterTimelineReasoningEffort { get; set; } = "";
+    public string? CharacterTimelineReasoningEffort { get; set; } = "medium";
 
     /// <summary>
     /// The effort the UI's "Think harder" toggle requests via the <c>[EFFORT: x]</c> envelope tag
@@ -131,9 +133,10 @@ public class SettingsOptions
     public int ThinkHarderRateLimitWeight { get; set; } = 2;
 
     /// <summary>
-    /// The model to use for character timeline generation (needs large context window)
+    /// The model to use for character timeline generation (Phase 6). Was gpt-5.4 until the
+    /// 2026-11-28 eval (ADR-012 amendment). The Admin <c>appsettings.json</c> also sets it.
     /// </summary>
-    public string CharacterTimelineModel { get; set; } = "gpt-5.4";
+    public string CharacterTimelineModel { get; set; } = "gpt-6-luna";
 
     // ── Holocron agent (Phase 2 — Design-018) ──
 
@@ -150,9 +153,9 @@ public class SettingsOptions
     /// <c>IChatClient</c>) AND the value written to enrichment provenance (<c>ModelId</c>).
     /// Before ADR-012 this defaulted to <c>"gpt-5.4"</c> but was provenance-only — the calls
     /// actually went to gpt-5.4-mini, so historical <c>ModelId = "gpt-5.4"</c> records were
-    /// really produced by gpt-5.4-mini.
+    /// really produced by gpt-5.4-mini. Records created after 2026-11-28 carry <c>gpt-6-luna</c>.
     /// </summary>
-    public string HolocronModel { get; set; } = "gpt-5.4-mini";
+    public string HolocronModel { get; set; } = "gpt-6-luna";
 
     /// <summary>Number of nodes to enhance per daily pass. Kept low while we observe behaviour on dev.</summary>
     public int HolocronNodesPerPass { get; set; } = 10;

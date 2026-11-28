@@ -64,6 +64,21 @@ public class ReasoningEffortTests
     }
 
     [TestMethod]
+    public void Apply_AboveNone_DropsSamplingParameters_NoneKeepsThem()
+    {
+        var shared = new ChatOptions { Temperature = 0f, TopP = 0.5f };
+
+        var low = ReasoningEffortOptions.Apply(shared, "low")!;
+        Assert.IsNull(low.Temperature, "reasoning models reject temperature once reasoning is on");
+        Assert.IsNull(low.TopP);
+        Assert.AreEqual(0f, shared.Temperature, "shared options untouched");
+
+        var none = ReasoningEffortOptions.Apply(shared, "none")!;
+        Assert.AreEqual(0f, none.Temperature);
+        Assert.AreEqual(0.5f, none.TopP);
+    }
+
+    [TestMethod]
     public void Apply_PreservesReasoningOutput()
     {
         var applied = ReasoningEffortOptions.Apply(new ChatOptions { Reasoning = new ReasoningOptions { Output = ReasoningOutput.Summary } }, "high");
