@@ -12,11 +12,11 @@
     <!-- Direct pin: Agents.AI* 1.13.0 depends on AI.Abstractions >= 10.8.2; 10.8.2 unpublished — see Models.csproj. -->
     <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="11.0.1" />
     <PackageReference Include="Microsoft.Agents.AI.OpenAI" Version="1.28.0" />
-    <PackageReference Include="ModelContextProtocol" Version="1.4.2" />
+    <PackageReference Include="ModelContextProtocol" Version="2.4.0" />
     <PackageReference Include="MongoDB.Driver" Version="3.14.1" />
     <PackageReference Include="OpenAI" Version="2.15.0" />
     <PackageReference Include="OpenTelemetry.Api" Version="1.21.0" />
-    <PackageReference Include="ReverseMarkdown" Version="5.5.0" />
+    <PackageReference Include="ReverseMarkdown" Version="6.3.1" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\StarWarsData.Models\StarWarsData.Models.csproj" />

@@ -41,10 +41,10 @@ public class PageDownloader
         _markdownConverter = new ReverseMarkdown.Converter(
             new ReverseMarkdown.Config
             {
-                UnknownTags = Config.UnknownTagsOption.Bypass,
                 GithubFlavored = true,
-                RemoveComments = true,
-                SmartHrefHandling = true,
+                Tags = { Unknown = Config.UnknownTagsOption.Bypass },
+                Formatting = { RemoveComments = true },
+                Links = { SmartHref = true },
             }
         );
     }
