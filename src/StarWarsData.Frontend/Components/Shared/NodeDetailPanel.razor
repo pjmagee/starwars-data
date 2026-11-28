@@ -566,7 +566,6 @@
         var nodeId = Node.Id;
         var nodeName = Node.Name;
         _holocronRunning = true;
-        StateHasChanged();
         try
         {
             var parameters = new DialogParameters<HolocronProgressDialog>
@@ -603,7 +602,6 @@
         finally
         {
             _holocronRunning = false;
-            StateHasChanged();
         }
     }
 

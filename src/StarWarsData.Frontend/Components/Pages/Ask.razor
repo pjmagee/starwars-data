@@ -756,10 +756,13 @@
         }
     }
 
-    private void UseExample(string prompt)
+    // Awaited (not fire-and-forget) so SubmitAsync runs inside the click's EventCallback:
+    // ComponentBase then renders at its first await and on completion, which is what
+    // makes SubmitAsync's own StateHasChanged calls redundant (BL0012).
+    private async Task UseExample(string prompt)
     {
         _model.Prompt = prompt;
-        _ = InvokeAsync(SubmitAsync);
+        await SubmitAsync();
     }
 
     private async Task OnInputKeyDown(KeyboardEventArgs e)
@@ -777,7 +780,6 @@
         var userPrompt = _model.Prompt.Trim();
         _model.Prompt = "";
         _loading = true;
-        StateHasChanged();
 
         // UI bubble shows raw prompt; the wire-format message carries the envelope.
         _conversation.Add(new ConversationMessage { Role = ConversationRole.User, Text = userPrompt });

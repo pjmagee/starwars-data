@@ -42,21 +42,23 @@
     {
         if (firstRender)
         {
-            var consent = await JS.InvokeAsync<string?>("swGetCookieConsent");
-            _visible = consent is null;
+            var consent = await JS.TryInvokeAsync<string?>("swGetCookieConsent");
+            if (!consent.Succeeded)
+                return; // circuit gone — no banner to show
+            _visible = consent.Value is null;
             StateHasChanged();
         }
     }
 
     private async Task Accept()
     {
-        await JS.InvokeVoidAsync("swSetCookieConsent", "accepted");
+        await JS.TryInvokeVoidAsync("swSetCookieConsent", "accepted");
         _visible = false;
     }
 
     private async Task RejectOptional()
     {
-        await JS.InvokeVoidAsync("swSetCookieConsent", "rejected");
+        await JS.TryInvokeVoidAsync("swSetCookieConsent", "rejected");
         _visible = false;
     }
 }

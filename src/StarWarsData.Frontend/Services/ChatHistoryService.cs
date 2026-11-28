@@ -107,7 +107,8 @@ public class ChatHistoryService(IHttpClientFactory httpClientFactory, IJSRuntime
             UpdatedAt = DateTime.UtcNow,
             Messages = messages,
         };
-        await js.InvokeVoidAsync("swChatSave", session);
+        if (!await js.TryInvokeVoidAsync("swChatSave", session))
+            return; // circuit gone — nothing was persisted, nothing left to update
 
         // Update in-memory list
         var existing = _sessions.FindIndex(s => s.Id == sessionId);
@@ -132,7 +133,9 @@ public class ChatHistoryService(IHttpClientFactory httpClientFactory, IJSRuntime
     /// </summary>
     public async Task<LocalChatSession?> LoadLocalSessionAsync(Guid sessionId)
     {
-        return await js.InvokeAsync<LocalChatSession?>("swChatLoadOne", sessionId.ToString());
+        // A torn-down circuit is indistinguishable from "not found" for callers.
+        var result = await js.TryInvokeAsync<LocalChatSession?>("swChatLoadOne", sessionId.ToString());
+        return result.Succeeded ? result.Value : null;
     }
 
     /// <summary>
