@@ -93,6 +93,35 @@ public class EvalReportTests
     }
 
     [TestMethod]
+    public void Resummarise_RebuildsRollUps_AndSkippedTurnsDoNotHideTheSpend()
+    {
+        var notRun = new TurnScore
+        {
+            Turn = 2,
+            Pass = false,
+            Error = EvalRunReport.NotRun,
+            Failures = ["not run: an earlier turn errored"],
+        };
+        var original = Report("base", Case("a", "c", Run(1, null, Turn(pass: false, failure: "error: timeout after 300s"), notRun)), Case("b", "c", Run(1, 5, Turn())));
+        var stale = original with
+        {
+            Summary = new EvalSummary(),
+            BySurface = [],
+            ByCategory = [],
+            Spend = new EvalSpend { JudgeUsd = 0.5 },
+        };
+
+        var rebuilt = stale.Resummarise();
+
+        Assert.AreEqual(original.Summary, rebuilt.Summary);
+        Assert.AreEqual(3, rebuilt.Summary.Turns);
+        Assert.AreEqual(0.002, rebuilt.Summary.CostUsd!.Value, 1e-9, "the skipped turn has no cost of its own but must not null the total");
+        Assert.AreEqual(0.502, rebuilt.Spend.TotalUsd!.Value, 1e-9);
+        Assert.AreEqual(2, rebuilt.ByCategory["c"].Cases);
+        Assert.AreEqual(2, rebuilt.BySurface["ask"].Cases);
+    }
+
+    [TestMethod]
     public void Summary_OfNothing_IsEmptyNotAnException() => Assert.AreEqual(0, EvalSummary.From([]).Turns);
 
     [TestMethod]
@@ -135,7 +164,7 @@ public class EvalReportTests
         Assert.AreEqual(EvalComparison.Same, Verdict("passRate"));
 
         var md = EvalComparison.Markdown(baseline, candidate);
-        Assert.Contains("1 case(s) fixed, 1 regressed", md);
+        Assert.Contains("Cases: 1 clearly fixed, 1 clearly regressed", md);
         Assert.Contains("`regressed`: 100 % → 0 %", md.Replace(" ", " "));
         Assert.Contains("single replicate", md);
     }
@@ -151,6 +180,25 @@ public class EvalReportTests
         string P90(EvalRunReport candidate) => EvalComparison.Compare(baseline, candidate).Metrics.Single(m => m.Metric.Key == "p90ToolCalls").Verdict;
         Assert.AreEqual(EvalComparison.Noise, P90(slightlyWorse)); // 8 → 9, spread is 4
         Assert.AreEqual(EvalComparison.Worse, P90(muchWorse)); // 8 → 14
+    }
+
+    [TestMethod]
+    public void Compare_MeasuredAANoiseFloor_WidensTheBand_AndOneFlippedReplicateIsNotAClearRegression()
+    {
+        // Two runs of the same code: judge mean 4.33 vs 3.67, though each run's replicates agree.
+        var runA = Report("a", Case("x", "c", Run(1, 5, Turn()), Run(2, 4, Turn()), Run(3, 4, Turn())));
+        var runB = Report("b", Case("x", "c", Run(1, 4, Turn()), Run(2, 4, Turn()), Run(3, 3, Turn())));
+        var baseline = runA.WithNoiseFrom(runB);
+        Assert.AreEqual(0.666667, baseline.NoiseFloor["judgeMean"], 1e-6);
+
+        var candidate = Report("candidate", Case("x", "c", Run(1, 4, Turn()), Run(2, 4, Turn()), Run(3, 4, Turn(pass: false))));
+        var result = EvalComparison.Compare(baseline, candidate);
+
+        Assert.AreEqual(EvalComparison.Noise, result.Metrics.Single(m => m.Metric.Key == "judgeMean").Verdict, "4.33 → 4.00 is inside the measured A/A wobble");
+        Assert.AreEqual(EvalComparison.Worse, EvalComparison.Compare(runA, candidate).Metrics.Single(m => m.Metric.Key == "passRate").Verdict, "without a floor a 100 % → 67 % drop counts");
+        var regression = result.Regressions.Single();
+        Assert.IsLessThan(EvalComparison.StrongCaseChange, regression.BaselinePass!.Value - regression.CandidatePass!.Value, "one of three replicates failing is not a clear regression");
+        Assert.Contains("0 clearly regressed", EvalComparison.Markdown(baseline, candidate));
     }
 
     [TestMethod]

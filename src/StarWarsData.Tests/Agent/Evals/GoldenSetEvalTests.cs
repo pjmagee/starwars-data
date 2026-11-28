@@ -48,7 +48,7 @@ public class GoldenSetEvalTests
     public async Task RunGoldenSet()
     {
         var ct = TestContext.CancellationToken;
-        var suite = EvalSuite.Load(Env("EVAL_SUITE"));
+        var suite = EvalSuite.Load(PathEnv("EVAL_SUITE"));
         var cases = Filter(suite.Cases, Env("EVAL_CASES"));
         Assert.IsNotEmpty(cases, $"EVAL_CASES='{Env("EVAL_CASES")}' matched no cases");
         var repeat = Math.Max(1, int.TryParse(Env("EVAL_REPEAT"), out var rep) ? rep : 1);
@@ -57,7 +57,7 @@ public class GoldenSetEvalTests
         var started = DateTime.UtcNow;
         var runId = $"{started:yyyyMMdd-HHmmss}-{Slug(label)}";
         var repoRoot = RepoRoot();
-        var outDir = Path.Combine(Env("EVAL_OUTPUT_DIR") ?? Path.Combine(repoRoot, "eval-results"), runId);
+        var outDir = Path.Combine(PathEnv("EVAL_OUTPUT_DIR") ?? Path.Combine(repoRoot, "eval-results"), runId);
         Directory.CreateDirectory(outDir);
         // Captured before the run: this is the code the binaries under test were built from.
         var (sha, branch, dirty) = GitInfo(repoRoot);
@@ -97,7 +97,8 @@ public class GoldenSetEvalTests
                         Prompt = item.Case.Turns[i].Prompt,
                         Pass = false,
                         Failures = ["not run: an earlier turn errored"],
-                        Error = "not run",
+                        Error = EvalRunReport.NotRun,
+                        CostUsd = 0,
                     }
                 );
 
@@ -151,8 +152,6 @@ public class GoldenSetEvalTests
             })
             .ToList();
 
-        var flat = caseReports.SelectMany(c => c.Runs.Select(r => (Case: c, Run: r))).ToList();
-        var summary = EvalSummary.From(flat);
         var judgeCost = EvalPricing.Estimate(EvalMetrics.EvaluatorModel, judgeUsage.Input, judgeUsage.CachedInput, judgeUsage.Output);
 
         var report = new EvalRunReport
@@ -174,21 +173,16 @@ public class GoldenSetEvalTests
             JudgeModel = judge is null ? "off" : EvalMetrics.EvaluatorModel,
             McpEnabled = host.McpEnabled,
             ParityNotes = [.. host.ParityNotes],
-            Summary = summary,
-            BySurface = flat.GroupBy(x => x.Case.Surface.ToString().ToLowerInvariant()).ToDictionary(g => g.Key, g => EvalSummary.From(g)),
-            ByCategory = flat.GroupBy(x => x.Case.Category).ToDictionary(g => g.Key, g => EvalSummary.From(g)),
-            Replicates = repeat > 1 ? [.. Enumerable.Range(1, repeat).Select(r => EvalSummary.From(flat.Where(x => x.Run.Replicate == r)))] : [],
             Spend = new EvalSpend
             {
-                AgentUsd = summary.CostUsd,
                 JudgeUsd = judge is null ? 0 : judgeCost,
-                TotalUsd = summary.CostUsd is { } a && (judge is null ? 0 : judgeCost) is { } j ? a + j : null,
                 JudgeInputTokens = judgeUsage.Input,
                 JudgeOutputTokens = judgeUsage.Output,
                 Note = "Standard-tier list prices × measured tokens (cached input at the cached rate), incl. the topic classifier; semantic_search embedding calls are not metered (negligible).",
             },
             Cases = caseReports,
-        };
+        }.Resummarise(); // one roll-up code path for fresh runs and re-read ones
+        var summary = report.Summary;
 
         report.Save(Path.Combine(outDir, "results.json"));
         File.WriteAllText(Path.Combine(outDir, "summary.md"), EvalReportWriter.Markdown(report));
@@ -209,7 +203,7 @@ public class GoldenSetEvalTests
         }
 
         // ── Compare with the baseline ────────────────────────────────────────────────────
-        var baselinePath = Env("EVAL_BASELINE") ?? Path.Combine(repoRoot, DefaultBaseline);
+        var baselinePath = Env("EVAL_BASELINE")?.ToLowerInvariant() == "off" ? "off" : PathEnv("EVAL_BASELINE") ?? Path.Combine(repoRoot, DefaultBaseline);
         EvalComparison.Result? comparison = null;
         if (!baselinePath.Equals("off", StringComparison.OrdinalIgnoreCase) && File.Exists(baselinePath))
         {
@@ -228,7 +222,9 @@ public class GoldenSetEvalTests
         {
             Assert.IsNotNull(comparison, $"EVAL_GATE needs a baseline ({baselinePath} not found)");
             var worse = comparison.Metrics.Where(m => m.Verdict == EvalComparison.Worse && m.Metric.Target is not null).Select(m => m.Metric.Label).ToList();
-            Assert.IsEmpty(comparison.Regressions, $"cases regressed vs baseline: {string.Join(", ", comparison.Regressions.Select(r => r.Id))}");
+            // One replicate flipping is noise; gate on clear case regressions only.
+            var regressed = comparison.Regressions.Where(r => r.BaselinePass - r.CandidatePass >= EvalComparison.StrongCaseChange).Select(r => r.Id).ToList();
+            Assert.IsEmpty(regressed, $"cases clearly regressed vs baseline: {string.Join(", ", regressed)}");
             Assert.IsEmpty(worse, $"success-criteria metrics worse than baseline: {string.Join(", ", worse)}");
         }
     }
@@ -241,8 +237,8 @@ public class GoldenSetEvalTests
     [TestMethod]
     public void CompareRuns()
     {
-        var baselinePath = Env("EVAL_COMPARE_BASELINE");
-        var candidatePath = Env("EVAL_COMPARE_CANDIDATE");
+        var baselinePath = PathEnv("EVAL_COMPARE_BASELINE");
+        var candidatePath = PathEnv("EVAL_COMPARE_CANDIDATE");
         if (baselinePath is null || candidatePath is null)
         {
             Assert.Inconclusive("Set EVAL_COMPARE_BASELINE and EVAL_COMPARE_CANDIDATE to two results.json files.");
@@ -253,6 +249,31 @@ public class GoldenSetEvalTests
         File.WriteAllText(target, md);
         Console.WriteLine(md);
         Console.WriteLine($"[EVALS] comparison: {target}");
+    }
+
+    /// <summary>
+    /// Rebuilds the roll-ups in <c>results.json</c> and <c>summary.md</c> from a finished run's
+    /// per-turn scores, without calling any model:
+    /// <c>EVAL_RESUMMARISE=eval-results/&lt;run&gt;/results.json</c>. With
+    /// <c>EVAL_NOISE_REFERENCE=&lt;results.json of another run of the same code&gt;</c> it also
+    /// records the measured A/A noise floor used by comparisons (do this when re-baselining).
+    /// </summary>
+    [TestMethod]
+    public void ResummariseRun()
+    {
+        if (PathEnv("EVAL_RESUMMARISE") is not { } path)
+        {
+            Assert.Inconclusive("Set EVAL_RESUMMARISE to a results.json file.");
+            return;
+        }
+        var report = EvalRunReport.Load(path).Resummarise();
+        // Optional: a second run of the SAME code, to record the measured A/A noise floor.
+        if (PathEnv("EVAL_NOISE_REFERENCE") is { } reference)
+            report = report.WithNoiseFrom(EvalRunReport.Load(reference).Resummarise());
+        report.Save(path);
+        var md = EvalReportWriter.Markdown(report);
+        File.WriteAllText(Path.Combine(Path.GetDirectoryName(Path.GetFullPath(path))!, "summary.md"), md);
+        Console.WriteLine(md);
     }
 
     // ── helpers ──────────────────────────────────────────────────────────────────────────
@@ -379,6 +400,9 @@ public class GoldenSetEvalTests
     static string Slug(string s) => Regex.Replace(s.ToLowerInvariant(), "[^a-z0-9]+", "-").Trim('-');
 
     static string Cut(string s, int max) => s.Length <= max ? s : s[..(max - 1)] + "…";
+
+    /// <summary>A path-valued knob. Relative paths are taken from the repo root (the test process runs from bin/).</summary>
+    static string? PathEnv(string name) => Env(name) is { } p ? (Path.IsPathRooted(p) ? p : Path.GetFullPath(Path.Combine(RepoRoot(), p))) : null;
 
     static string? Env(string name) => Environment.GetEnvironmentVariable(name) is { Length: > 0 } v ? v.Trim() : null;
 }

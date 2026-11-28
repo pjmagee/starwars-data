@@ -18,7 +18,7 @@ EVAL_LABEL=my-change dotnet test --project src/StarWarsData.Tests --no-build \
 ```
 
 - Agent tier only (`[TestCategory(TestTiers.Agent)]`): it never runs in the pre-commit hook or PR CI.
-- One pass is 53 conversations / 69 turns: about 4–5 minutes at the default parallelism of 4 and roughly $0.15–0.30 at gpt-6-luna Standard prices, judge included (see the baseline for measured spend).
+- One pass is 53 conversations / 69 turns: about 4–5 minutes at the default parallelism of 4 and about $0.19 at gpt-6-luna Standard prices, of which $0.07 is the judge (measured on the baseline: $0.55 for three replicates).
 - Needs `npx` on `PATH` to start the MongoDB MCP sidecar. Without it the run continues and the report says the MCP tools are missing.
 - Evals never write to the database. `EVAL_DATABASE` refuses any name containing `prod` (Principle II).
 
@@ -61,15 +61,16 @@ Each run writes to `eval-results/<utc-timestamp>-<label>/` (gitignored):
 Every run is diffed against the baseline automatically. To diff any two finished runs without calling a model:
 
 ```bash
+# relative paths are taken from the repo root
 EVAL_COMPARE_BASELINE=eval-results/<a>/results.json EVAL_COMPARE_CANDIDATE=eval-results/<b>/results.json \
   dotnet test --project src/StarWarsData.Tests --no-build --filter "FullyQualifiedName~GoldenSetEvalTests.CompareRuns" --output Detailed
 ```
 
 The comparison lists each headline metric with its spec target, the delta and a verdict, then cases whose pass rate dropped or rose and cases whose tool-call count moved by one or more.
 
-**Noise.** The baseline was run three times. A delta no larger than the spread between those three replicates is reported as "within noise", not as better or worse. A single-replicate candidate is still noisy on its own: rerun with `EVAL_REPEAT=3` before claiming a small win.
+**Noise.** The same prompt does not give the same run twice, so the baseline carries its own noise measurement: three replicates per case, plus a `noiseFloor` recorded from a second full run of the same code. A delta no larger than either is reported as "within noise", not as better or worse. Case-level changes are split the same way: a pass rate that moved by half or more is "clearly" fixed or regressed, a smaller move can be one unlucky replicate. A single-replicate candidate is noisy on its own, so rerun with `EVAL_REPEAT=3` before claiming a small win. `EVAL_GATE=1` fails only on metrics worse beyond noise and on clear case regressions.
 
-**Re-baselining.** After a change is accepted on `feat/agent-quality`, run `EVAL_LABEL=baseline EVAL_REPEAT=3 EVAL_BASELINE=off`, then copy `results.json` to `eval-baseline.json` and `summary.md` to `eval-baseline.md`. Bump the golden-set `version` whenever cases are added, removed or their expectations change; a version mismatch is flagged in the comparison because the summaries are no longer like for like.
+**Re-baselining.** After a change is accepted on `feat/agent-quality`, run `EVAL_LABEL=baseline EVAL_REPEAT=3 EVAL_BASELINE=off` twice. Record the noise floor on the second run with `EVAL_RESUMMARISE=<run2>/results.json EVAL_NOISE_REFERENCE=<run1>/results.json` and the `GoldenSetEvalTests.ResummariseRun` filter, then copy that `results.json` to `eval-baseline.json` and put its `summary.md` under a short findings section in `eval-baseline.md`. `ResummariseRun` on its own rebuilds the roll-ups of any finished run from its per-turn scores, for when a summary definition changes. Bump the golden-set `version` whenever cases are added, removed or their expectations change; a version mismatch is flagged in the comparison because the summaries are no longer like for like.
 
 ## Production parity
 
@@ -128,14 +129,14 @@ Scoring is pure and unit-tested ([`EvalScoring`](../../src/StarWarsData.Tests/In
 
 | Metric | Definition |
 | --- | --- |
-| Tool calls / turn | Server-side calls, data and render. Comparable with the `chat.sessions` statistics in research.md. Client-side page tools are counted separately. |
+| Tool calls / turn | Server-side calls, data and render. Comparable with the `chat.sessions` statistics in research.md. Client-side page tools are counted separately. The maximum is reported next to the agents' hard budgets (Ask 15, Copilot 10). |
 | Empty-result turns | Turns with at least one data tool result that found nothing (`ToolResultHeuristics.IsEmpty`, shared with production traces). |
 | Correct entity on first lookup | Of the lookups for an expected entity (any data tool call whose arguments mention one of its terms, so the metric survives tool renames), the share whose first call returned an acceptable pageId. "Ranked first" additionally requires it to be the first pageId in that result. |
 | Render when expected | Render-required turns that called an acceptable `render_*` tool. No presentation fallback is applied. |
 | Leaked protocol text | Tool-call JSON, `multi_tool_use`, `functions.x(`, special tokens, or the request envelope appearing in the visible output. |
 | Unverified links | pageIds cited in render arguments or in-app links, and Wookieepedia URLs, that no tool returned in this conversation. |
 | Mislabeled links (heuristic) | In-app links whose label does not match the entity that pageId belongs to in the tool results. |
-| Continuity violations | With a Canon or Legends filter: cited pageIds whose `kg.nodes` continuity is the opposite. Also reported: opposite-continuity items returned by tools, and calls that explicitly overrode the filter. |
+| Continuity | With a Canon or Legends filter, counted in turns. **Cited**: the visible output cites a pageId whose `kg.nodes` continuity is the opposite (target 0). **Returned by tools**: a data tool returned such a pageId, whether or not the model used it, which is the direct measure of FR-3. Also recorded per turn: the id counts, and calls that explicitly overrode the filter. |
 | Follow-up turns passing | Pass rate of turns after the first. |
 | Judge | The existing `EvaluatorAgent` (model per ADR-012, `EVAL_EVALUATOR_MODEL`), once per conversation, with the case rubric. |
 | Tokens, latency, cost | From telemetry. "Prompt + tool-schema tokens / call" is the median input size of a conversation's first agent call. Cost uses Standard list prices, cached input at the cached rate, classifier included. |

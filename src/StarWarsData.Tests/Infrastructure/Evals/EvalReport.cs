@@ -33,8 +33,48 @@ public sealed record EvalRunReport
 
     /// <summary>One summary per replicate (present when <see cref="Repeat"/> &gt; 1) — the noise band used by comparisons.</summary>
     public List<EvalSummary> Replicates { get; init; } = [];
+
+    /// <summary>
+    /// Measured run-to-run noise per headline metric (<see cref="EvalMetric.Key"/> → absolute
+    /// difference between this run and another run of the <em>same code</em>). Recorded on a
+    /// baseline (<c>EVAL_NOISE_REFERENCE</c>) so comparisons do not report an A/A-sized wobble
+    /// as an improvement or a regression.
+    /// </summary>
+    public Dictionary<string, double> NoiseFloor { get; init; } = [];
     public EvalSpend Spend { get; init; } = new();
     public List<CaseReport> Cases { get; init; } = [];
+
+    /// <summary><see cref="TurnScore.Error"/> of a turn that was skipped because an earlier turn of the conversation errored.</summary>
+    public const string NotRun = "not run";
+
+    /// <summary>
+    /// Recomputes every roll-up (summary, per surface, per category, per replicate, spend) from
+    /// the recorded per-turn scores. Used when a summary definition changes, so an existing run
+    /// can be re-read without paying for it again.
+    /// </summary>
+    public EvalRunReport Resummarise()
+    {
+        var flat = Cases.SelectMany(c => c.Runs.Select(r => (Case: c, Run: r))).ToList();
+        var summary = EvalSummary.From(flat);
+        return this with
+        {
+            Summary = summary,
+            BySurface = flat.GroupBy(x => x.Case.Surface.ToString().ToLowerInvariant()).ToDictionary(g => g.Key, g => EvalSummary.From(g)),
+            ByCategory = flat.GroupBy(x => x.Case.Category).ToDictionary(g => g.Key, g => EvalSummary.From(g)),
+            Replicates = Repeat > 1 ? [.. Enumerable.Range(1, Repeat).Select(r => EvalSummary.From(flat.Where(x => x.Run.Replicate == r)))] : [],
+            Spend = Spend with { AgentUsd = summary.CostUsd, TotalUsd = summary.CostUsd is { } a && Spend.JudgeUsd is { } j ? a + j : null },
+        };
+    }
+
+    /// <summary>Records <see cref="NoiseFloor"/> from a second run of the same code.</summary>
+    public EvalRunReport WithNoiseFrom(EvalRunReport sameCodeRun)
+    {
+        var floor = new Dictionary<string, double>();
+        foreach (var m in EvalMetric.All)
+            if (m.Value(Summary) is { } a && m.Value(sameCodeRun.Summary) is { } b)
+                floor[m.Key] = Math.Round(Math.Abs(a - b), 6);
+        return this with { NoiseFloor = floor };
+    }
 
     public static EvalRunReport Load(string path) =>
         JsonSerializer.Deserialize<EvalRunReport>(File.ReadAllText(path), EvalSuite.Json) ?? throw new InvalidOperationException($"Empty eval report: {path}");
@@ -142,7 +182,8 @@ public sealed record EvalSummary
         var withTools = turns.Where(t => t.Turn.ToolSequence.Count > 0).ToList();
         var firstCalls = turns.Where(t => t.Turn.Turn == 1 && t.Turn.FirstCallInputTokens > 0).Select(t => (double)t.Turn.FirstCallInputTokens).Order().ToList();
         var ms = turns.Select(t => (double)t.Turn.Ms).Order().ToList();
-        var costs = turns.Select(t => t.Turn.CostUsd).ToList();
+        // A turn that never ran (an earlier turn errored) spent nothing; only a turn that ran on an unpriced model makes the total unknown.
+        var costs = turns.Where(t => t.Turn.Error != EvalRunReport.NotRun).Select(t => t.Turn.CostUsd).ToList();
 
         return new EvalSummary
         {
@@ -217,6 +258,7 @@ public sealed record EvalMetric(string Key, string Label, Func<EvalSummary, doub
         new("passRate", "Cases passing all assertions", s => s.PassRate, true, "P0"),
         new("medianToolCalls", "Tool calls / turn — median", s => s.MedianToolCalls, false, "0.#", "≤ 3", v => v <= 3),
         new("p90ToolCalls", "Tool calls / turn — p90", s => s.P90ToolCalls, false, "0.#", "≤ 6", v => v <= 6),
+        new("maxToolCalls", "Tool calls / turn — max (hard budget: Ask 15, Copilot 10)", s => s.MaxToolCalls, false, "0"),
         new("emptyResultTurnRate", "Turns with ≥ 1 empty tool result", s => s.EmptyResultTurnRate, false, "P0", "≤ 10%", v => v <= 0.10),
         new("firstLookupCorrectRate", "Correct entity on first lookup", s => s.FirstLookupCorrectRate, true, "P0", "≥ 95%", v => v >= 0.95),
         new("firstLookupTop1Rate", "…and ranked first in that result", s => s.FirstLookupTop1Rate, true, "P0"),
@@ -237,7 +279,8 @@ public sealed record EvalMetric(string Key, string Label, Func<EvalSummary, doub
         new("errorResults", "Tool calls that errored", s => s.ErrorResults, false, "0"),
         new("medianMs", "Latency / turn — median (ms)", s => s.MedianMs, false, "N0"),
         new("p90Ms", "Latency / turn — p90 (ms)", s => s.P90Ms, false, "N0"),
-        new("costUsd", "Estimated agent spend (USD)", s => s.CostUsd, false, "0.0000"),
+        // Per conversation, so runs with different replicate counts or case filters compare like for like.
+        new("costPerConversationUsd", "Estimated agent spend / conversation (USD)", s => s.CostUsd is { } c && s.CaseRuns > 0 ? c / s.CaseRuns : null, false, "0.0000"),
     ];
 
     public string Fmt(double? v) => v is null ? "n/a" : v.Value.ToString(Format, CultureInfo.InvariantCulture);
@@ -380,7 +423,7 @@ public static class EvalComparison
         {
             var b = m.Value(baseline.Summary);
             var c = m.Value(candidate.Summary);
-            metrics.Add(new MetricDelta(m, b, c, Verdict(m, b, c, baseline.Replicates)));
+            metrics.Add(new MetricDelta(m, b, c, Verdict(m, b, c, baseline)));
         }
 
         var baseCases = baseline.Cases.ToDictionary(c => c.Id);
@@ -412,19 +455,28 @@ public static class EvalComparison
         static double? MeanCalls(CaseReport c) => c.Runs.Count == 0 ? null : c.Runs.Average(r => (double)r.Turns.Sum(t => t.ToolCalls));
     }
 
+    /// <summary>A case-level pass-rate change this large is unlikely to be one unlucky replicate.</summary>
+    public const double StrongCaseChange = 0.5;
+
     /// <summary>
-    /// better / worse / same, or "within noise" when the change is no larger than the spread the
-    /// baseline showed between its own replicates (same code, same prompts).
+    /// The band inside which a change in <paramref name="m"/> says nothing: the larger of the
+    /// spread between the baseline's own replicates and its measured A/A noise floor.
     /// </summary>
-    static string Verdict(EvalMetric m, double? b, double? c, List<EvalSummary> baselineReplicates)
+    public static double NoiseBand(EvalMetric m, EvalRunReport baseline)
+    {
+        var vals = baseline.Replicates.Select(m.Value).OfType<double>().ToList();
+        var spread = vals.Count > 1 ? vals.Max() - vals.Min() : 0;
+        return Math.Max(spread, baseline.NoiseFloor.GetValueOrDefault(m.Key));
+    }
+
+    static string Verdict(EvalMetric m, double? b, double? c, EvalRunReport baseline)
     {
         if (b is null || c is null)
             return "n/a";
         var delta = c.Value - b.Value;
         if (Math.Abs(delta) < 1e-9)
             return Same;
-        var vals = baselineReplicates.Select(m.Value).OfType<double>().ToList();
-        if (vals.Count > 1 && Math.Abs(delta) <= vals.Max() - vals.Min())
+        if (Math.Abs(delta) <= NoiseBand(m, baseline) + 1e-9)
             return Noise;
         return delta > 0 == m.HigherIsBetter ? Better : Worse;
     }
@@ -449,7 +501,12 @@ public static class EvalComparison
 
         var worse = r.Metrics.Count(m => m.Verdict == Worse);
         var better = r.Metrics.Count(m => m.Verdict == Better);
-        sb.AppendLine($"**{better} metric(s) better, {worse} worse; {r.Fixes.Count} case(s) fixed, {r.Regressions.Count} regressed.**");
+        var strongRegressions = r.Regressions.Count(d => d.BaselinePass - d.CandidatePass >= StrongCaseChange);
+        var strongFixes = r.Fixes.Count(d => d.CandidatePass - d.BaselinePass >= StrongCaseChange);
+        sb.AppendLine(
+            $"**{better} metric(s) better, {worse} worse beyond noise. Cases: {strongFixes} clearly fixed, {strongRegressions} clearly regressed (pass rate moved ≥ {StrongCaseChange:P0}); "
+                + $"{r.Fixes.Count - strongFixes} up and {r.Regressions.Count - strongRegressions} down by less, which a single replicate can cause.**"
+        );
         sb.AppendLine();
         sb.AppendLine("| Metric | Target | Baseline | Candidate | Δ | Verdict |");
         sb.AppendLine("| --- | --- | --- | --- | --- | --- |");
@@ -468,9 +525,10 @@ public static class EvalComparison
         }
         sb.AppendLine();
         sb.AppendLine(
-            baseline.Replicates.Count > 1
-                ? $"\"Within noise\" = the change is no larger than the spread between the baseline's own {baseline.Replicates.Count} replicates."
-                : "The baseline has a single replicate, so run-to-run noise is unknown — treat small deltas with care (re-run with `EVAL_REPEAT=3`)."
+            baseline.NoiseFloor.Count > 0
+                ? "\"Within noise\" = the change is no larger than what the baseline itself showed without any code change: the spread between its replicates, or the difference between two full runs of the same code, whichever is larger."
+            : baseline.Replicates.Count > 1 ? $"\"Within noise\" = the change is no larger than the spread between the baseline's own {baseline.Replicates.Count} replicates."
+            : "The baseline has a single replicate, so run-to-run noise is unknown — treat small deltas with care (re-run with `EVAL_REPEAT=3`)."
         );
         sb.AppendLine();
 
