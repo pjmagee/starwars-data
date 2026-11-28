@@ -1,7 +1,7 @@
 # Aspire isolated mode — usage guide for Claude Code
 
-**Source:** [Aspire 13.2: Isolated mode for parallel development](https://devblogs.microsoft.com/aspire/aspire-isolated-mode-parallel-development/) · [`aspire run` reference](https://aspire.dev/reference/cli/aspire-run-command)
-**Requires:** Aspire CLI **13.2+**
+**Source:** [Aspire 13.2: Isolated mode for parallel development](https://devblogs.microsoft.com/aspire/aspire-isolated-mode-parallel-development/) · [`aspire run` reference](https://aspire.dev/reference/cli/commands/aspire-run/) · [`aspire stop` reference](https://aspire.dev/reference/cli/commands/aspire-stop/) · [`aspire ps` reference](https://aspire.dev/reference/cli/commands/aspire-ps/)
+**Requires:** Aspire CLI **17.0+** (the AppHost is on Aspire 17; C# AppHosts require the CLI bundle — `dotnet run` falls back to `dnx aspire.cli` when no `aspire` is on PATH, see [ASPIRE013](https://aspire.dev/diagnostics/aspire013/))
 **Repo today:** [aspire.config.json](../../aspire.config.json) already pins `appHost.path` to [src/StarWarsData.AppHost/StarWarsData.AppHost.csproj](../../src/StarWarsData.AppHost/StarWarsData.AppHost.csproj), so every `aspire` command in this repo automatically targets the right AppHost without `--apphost`.
 
 ## TL;DR
@@ -12,7 +12,9 @@ When an agent (worktree, `/loop`, background) needs to start the AppHost while t
 aspire run --isolated --detach
 ```
 
-Stop it again with `aspire ps` to find the instance ID, then `aspire stop <id>`.
+Stop it again with `aspire stop --apphost src/StarWarsData.AppHost/StarWarsData.AppHost.csproj` run from the same checkout (the path is what scopes the stop — your worktree's AppHost, not the developer's). `aspire ps` lists every running AppHost if you need to check.
+
+**Only run it from your own worktree.** Since Aspire 17, `aspire run` (with or without `--isolated`, detached or not) **stops any instance already running from the same AppHost path** before starting a new one. Run from the developer's main checkout, it would kill their AppHost. Isolation lets copies in *different directories* run side by side; it does not allow two instances from one path.
 
 That's the whole rule. The rest of this doc explains the *why* and the edge cases.
 
@@ -21,7 +23,7 @@ That's the whole rule. The rest of this doc explains the *why* and the edge case
 `aspire run --isolated` (and `aspire start --isolated`) gives the AppHost instance:
 
 1. **Randomised ports** for every resource endpoint and the dashboard, so two instances of the same AppHost don't fight over a fixed port.
-2. **A separate user-secrets store**, keyed by the instance ID. Connection strings, API keys, and `Parameters:*` values written to the project's normal user-secrets store are **not** read by the isolated instance.
+2. **A separate user-secrets store**, private to the isolated instance. Connection strings, API keys, and `Parameters:*` values written to the project's normal user-secrets store are **not** read by the isolated instance.
 
 Both effects are the point of the feature: instances are sealed off from each other so the same `csproj` can run multiple times in parallel — exactly what happens when an agent in a worktree boots Aspire while the developer's main checkout is also running it.
 
@@ -56,14 +58,14 @@ The CLAUDE.md run commands map to isolated equivalents like this:
 
 | Foreground (developer)                                      | Agent / parallel (Claude Code)                                  |
 | ----------------------------------------------------------- | --------------------------------------------------------------- |
-| `dotnet run --project src/StarWarsData.AppHost`             | `aspire run --isolated --detach`                                |
+| `dotnet run --project src/StarWarsData.AppHost` (Aspire 17: hands off to `aspire run`) | `aspire run --isolated --detach`                 |
 | `dotnet watch --project src/StarWarsData.AppHost`           | *(don't — agents shouldn't watch; one-shot `run` + `stop`)*     |
 | Inspect logs in the dashboard at the printed URL            | `aspire ps` → grab dashboard URL → use Aspire MCP against that  |
 
 Useful flags to combine with `--isolated`:
 
 - `--detach` — return the prompt and run the AppHost in the background. Pair with `aspire ps` / `aspire stop` so the agent can clean up.
-- `--format Json` — only valid with `--detach`; emits the instance ID, dashboard URL, and ports as JSON for scripting.
+- `--format Json` — only valid with `--detach`; machine-readable start result. For the dashboard URL and PIDs prefer `aspire ps --format Json`, whose schema is documented (`appHostPath`, `appHostPid`, `cliPid`, `logFilePath`, `dashboardUrl`).
 - `--no-build` — skip restore/build when the agent has already built the solution in this turn.
 - `--non-interactive` — disable spinners and prompts. Recommended for any agent invocation.
 
@@ -73,16 +75,19 @@ A typical agent flow:
 # Build once with normal tools
 dotnet build src/StarWarsData.slnx
 
-# Boot an isolated AppHost in the background, capture its metadata
-aspire run --isolated --detach --no-build --non-interactive --format Json > .aspire-instance.json
+# Boot an isolated AppHost in the background (from your worktree root)
+aspire run --isolated --detach --no-build --non-interactive
+
+# Find this worktree's instance + dashboard URL
+aspire ps --format Json | jq --arg p "$PWD/src/StarWarsData.AppHost/StarWarsData.AppHost.csproj" '.[] | select(.appHostPath == $p)'
 
 # ... do work, hit endpoints, scrape logs via Aspire MCP ...
 
-# Tear down
-aspire stop "$(jq -r '.instanceId' .aspire-instance.json)"
+# Tear down — scoped to this checkout's AppHost path
+aspire stop --apphost src/StarWarsData.AppHost/StarWarsData.AppHost.csproj
 ```
 
-`aspire ps` is the recovery path if the instance ID is lost — it lists every running AppHost the CLI knows about, isolated or not.
+`aspire ps` lists every running AppHost the CLI knows about, isolated or not; `aspire stop --pid <appHostPid>` is the fallback when you need to target one exact process. `aspire stop` no longer takes a positional instance id (Aspire 17).
 
 ## Interaction with the Aspire MCP
 
@@ -115,7 +120,7 @@ The AppHost hardcodes `Settings__HangfireEnabled=true` for the Admin project at 
 
 - **MongoDB** (external, self-hosted) — `starwars-dev` is shared between dev's run and the agent's run. Default to `starwars-dev` per [feedback_dev_db_first](../../../C:/Users/patri/.claude/projects/d--Projects-pjmagee-starwars-data/memory/feedback_dev_db_first.md). Never write to `starwars`.
 - **MongoDbMigrations container** — runs at every AppHost start and writes to the `migrations` collection. Idempotent for already-applied migrations, but two simultaneous startups could race on a brand-new migration.
-- **MongoDB MCP sidecar container** (`mongodb/mongodb-mcp-server`) — Aspire 13.2 isolation handles **ports** for this container; whether it auto-suffixes the **container name** is not documented in the blog post. Verify with `docker ps` after a first isolated run; if it collides with the foreground sidecar, isolation alone won't save you.
+- **MongoDB MCP sidecar container** (`mongodb/mongodb-mcp-server`) — Aspire isolation handles **ports** for this container; whether it auto-suffixes the **container name** is not documented in the blog post. Verify with `docker ps` after a first isolated run; if it collides with the foreground sidecar, isolation alone won't save you.
 - **OpenAI API** — same `STARWARS_OPENAI_KEY`, same billing account. Any agent activity that triggers an LLM call costs the user real money.
 - **Holocron checkpoints** in `genai.holocron_checkpoints` — agent Holocron runs pollute the same store; workflow-shape changes still invalidate per [feedback_workflow_shape_change_breaks_checkpoints](../../../C:/Users/patri/.claude/projects/d--Projects-pjmagee-starwars-data/memory/feedback_workflow_shape_change_breaks_checkpoints.md).
 - **Wookieepedia MediaWiki API** — externally rate-limited; an agent's `daily-incremental-sync` firing alongside the dev's would burn the same shared quota.
@@ -152,6 +157,6 @@ Then `Parameters__hangfire-enabled=false aspire run --isolated --detach` would g
 
 A short "Running Aspire from an agent" subsection under **Build & Run** would make this discoverable to future Claude Code sessions without having to read this doc. Suggested wording:
 
-> When an agent (worktree, `/loop`, background) needs to boot the AppHost, use `aspire run --isolated --detach` instead of `dotnet run --project src/StarWarsData.AppHost`. The developer almost certainly has the AppHost running already; isolated mode (Aspire 13.2+) gives the agent its own randomized ports and a private user-secrets store, so the two instances don't collide. Tear down with `aspire stop <id>` (find the id with `aspire ps`).
+> When an agent (worktree, `/loop`, background) needs to boot the AppHost, use `aspire run --isolated --detach` instead of `dotnet run --project src/StarWarsData.AppHost`. The developer almost certainly has the AppHost running already; isolated mode gives the agent its own randomized ports and a private user-secrets store, so the two instances don't collide — as long as it runs from a different directory (worktree): Aspire 17's `aspire run` stops any instance already running from the same AppHost path. Tear down with `aspire stop --apphost src/StarWarsData.AppHost/StarWarsData.AppHost.csproj` from the same checkout.
 >
 > **But isolation only covers ports + secrets, not infrastructure.** The agent's Admin will start a second Hangfire server against the shared `hangfire.*` collections, rewrite the recurring-job cron expressions, and execute any job whose cron fires during the run. Prefer running a smaller subset (`dotnet run --project src/StarWarsData.ApiService` with `Settings__HangfireEnabled=false`) when the full AppHost isn't needed. Never use `--isolated` with `aspire publish`, `aspire do prepare-starwars`, or `aspire deploy` — those resolve `Parameters:*` from the project's user-secrets and an isolated store would silently produce empty `.env` files. Full guide: [eng/docs/aspire-isolated-mode-for-claude-code.md](eng/docs/aspire-isolated-mode-for-claude-code.md).

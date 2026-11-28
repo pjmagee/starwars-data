@@ -11,9 +11,9 @@ automated by the Aspire AppHost.
 
 ## 1. Prerequisites
 
-- **.NET 10 SDK** (see `global.json`)
+- **.NET 11 SDK** (see `global.json`)
 - **Docker** (Desktop on Windows/Mac) — running
-- **Aspire CLI** — install via the official script ([aspire.dev](https://aspire.dev/get-started/install-cli/)):
+- **Aspire CLI 17+** — install via the official script ([aspire.dev](https://aspire.dev/get-started/install-cli/)). Strongly recommended; strictly, `dotnet run` falls back to `dnx aspire.cli` from the .NET SDK when no `aspire` is on PATH, because Aspire 17 C# AppHosts always run through the CLI bundle:
   - Windows (PowerShell): `irm https://aspire.dev/install.ps1 | iex`
   - macOS/Linux (bash): `curl -sSL https://aspire.dev/install.sh | bash`
 - An **OpenAI API key** (yours — used only at runtime for chat/agent features)
@@ -78,8 +78,8 @@ raw bytes, so it just works.)
 ## 4. Run it
 
 ```bash
-aspire run --project src/StarWarsData.AppHost
-#   or: dotnet run --project src/StarWarsData.AppHost
+aspire run          # aspire.config.json already points at src/StarWarsData.AppHost
+#   or: dotnet run --project src/StarWarsData.AppHost   (hands off to `aspire run`)
 ```
 
 If `use-local-mongo` is `true`, the first run shows a **`mongodb-local`**
