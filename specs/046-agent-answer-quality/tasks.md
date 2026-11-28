@@ -55,28 +55,32 @@ Branch `feat/046-integration` (from `feat/agent-quality`; merged in the order C,
 - [x] I7 Guardrail interventions are collected per turn from the `starwars.guardrail.events` counter and reported in `summary.md` / `results.json`.
 - [x] I8 Eval host: MongoDB MCP read tools follow `Settings.AgentMongoReadToolsEnabled` (off, as in production); `EVAL_MONGO_READ_TOOLS=1` opts in.
 - [x] I9 Bug found by the golden set and fixed: a turn that hit the hard tool-call budget ended with no answer at all. The budget now refuses further data calls, lets the model answer in one more iteration, and never blocks the answer render (ADR-014 Consequences).
+- [x] I10 Bug found by the golden set and fixed: `ToolResultHeuristics.IsEmpty` counted a result that carried data plus a recovery note ("No relationships labelled x; returned all of them") as empty. Row lists and totals now decide before the note.
 
-Measured on the golden set (3 replicates, gpt-6-luna, run `20261128-222825-integration-abc`, code `78b406d7ef`, before I9) against the baseline of record:
+Measured on the golden set (3 replicates, gpt-6-luna, run `20261128-224842-integration-abc`, code `d7a35c786e`) against the baseline of record. A first run on `78b406d7ef`, before I9 and I10, agrees within noise.
 
 | Metric | Target | Baseline | Integration |
 | --- | --- | --- | --- |
-| Cases passing all assertions | | 79 % | 87 % |
-| Tool calls / turn, median / p90 | ≤ 3 / ≤ 6 | 3 / 7 | 3 / 6 |
-| Turns with an empty tool result | ≤ 10 % | 33 % | 35 % |
-| Correct entity on first lookup (ranked first) | ≥ 95 % | 58 % (46 %) | 93 % (90 %) |
-| Render when expected | ≥ 95 % | 88 % | 88 % |
+| Cases passing all assertions | | 79 % | 88 % |
+| Tool calls / turn, median / p90 / max | ≤ 3 / ≤ 6 | 3 / 7 / 20 | 3 / 7 / 14 |
+| Turns with an empty tool result | ≤ 10 % | 33 % | 31 % (7 % when `semantic_search` is left out; see below) |
+| Correct entity on first lookup (ranked first) | ≥ 95 % | 58 % (46 %) | 92 % (89 %) |
+| Render when expected | ≥ 95 % | 88 % | 89 % (every miss is a wrong render type; no turn ended without a render) |
 | Turns leaking protocol text | 0 | 0 | 0 |
-| Turns with unverified links (strict) | 0 | 28 | 13, all built from a title the tools returned; 0 otherwise |
-| Filtered turns citing / returned the other continuity | 0 | 5 / 5 | 0 / 0 |
-| LLM judge mean | no regression | 3.73 | 4.08 |
+| Turns with unverified links (strict) | 0 | 28 | 9, all built from a page title the tools returned; 0 otherwise |
+| Filtered turns citing / returned the other continuity | 0 | 5 / 5 | 1 / 2 |
+| Follow-up turns passing | | 92 % | 94 % |
+| LLM judge mean | no regression | 3.73 | 3.99 |
 | Prompt + tool-schema tokens per call (Ask / Copilot) | −40 % | 24,201 / 15,224 | 10,155 / 6,830 (−58 % / −55 %) |
+| Input tokens per turn, mean | | 117,183 | 51,053 |
 | Agent spend per conversation | | $0.0022 | $0.0014 |
 
 Open after integration, for Track D unless noted:
 
-- Empty-result turns did not move (35 %): the model still probes with `semantic_search` / `keyword_search` and over-narrow `get_relationships` / `count_entities` arguments.
-- Render when expected did not move (88 %): the misses are now the wrong render type, not a missing render. A name that resolves to a Family or to a non-Character page makes the model answer "the renderer needs a Character root" in `render_markdown` (`ask-family-skywalkers`, and `ask-family-prefer-graph-override`, which regressed from 3/3 to 0/3 because the model now believes `render_graph` needs a Character root too).
-- The model keeps working after a successful render in about 4 % of turns (second render blocked by the duplicate-render guard, or a redundant `render_markdown` after a graph or family tree).
-- Follow-up turns re-resolve an entity whose pageId is already in the conversation.
-- Copilot on `/timeline`: `timeline_select_event` is now chosen (2 of 3; was 0 of 3), but on the real page the event is often outside the loaded slice and the Copilot does not follow the tool's hint to load it.
-- Not prompt work: `knowledge_graph_set_node_filters` declares every parameter as required, so a call that omits one fails the whole Copilot turn (Frontend); the Legends Jedi Order node has one `member_of` edge, so `ask-chart-jedi-species-legends` cannot pass on the current graph (KG data); `get_relationships` path mode cannot be restricted by node type (tool).
+- **Continuity override.** In 1 of 30 filtered turns the model passed `continuity: "Both"` under a Canon filter, and the chart, titled "(Canon)", counted Legends battles. The prompt already says not to pass continuity; the model passes it on 80 % of data calls anyway. Explicit `Both` overriding the site filter is ADR-013's rule, so closing this in code (honour `Both` under an active filter only when the user asked for a cross-continuity answer) is a Track A / C decision.
+- **Render type.** 11 of 102 render-expected turns rendered the wrong type. A name that resolves to a Family or to a non-Character page makes the model answer "the renderer needs a Character root" in `render_markdown` (`ask-family-skywalkers` 0/3; `ask-family-prefer-graph-override` regressed from 3/3 to 1/3 because the model now believes `render_graph` needs a Character root too).
+- **Working after the answer.** In 5 % of turns a second call to the same render tool is blocked by the duplicate-render guard, and 13 turns show two renders (a redundant `render_markdown` after a graph or family tree whose descriptor, by design, carries no nodes).
+- **Follow-ups re-resolve.** 33 of 36 Ask follow-up turns start with `search_entities` for an entity whose pageId is already in the conversation.
+- **Empty results.** 63 of 86 empty results are `semantic_search` on a dev database with no vector index ([evals.md](evals.md), environment limit). Of the rest, 18 are `count_entities` with a grouping that does not exist for the type (for example Battle by Era).
+- **Copilot.** On `/timeline`, `timeline_select_event` is chosen in 2 of 3 runs (was 0 of 3), but on the real page the event is often outside the loaded slice and the Copilot does not follow the tool's hint to load it. Two Copilot answers again linked "Alliance to Restore the Republic" to the Battle of Yavin's pageId.
+- Not prompt work: `knowledge_graph_set_node_filters` declares every parameter as required, so a call that omits one fails the whole Copilot turn (Frontend; 1 of 6 runs); the Legends Jedi Order node has one `member_of` edge, so `ask-chart-jedi-species-legends` cannot pass on the current graph (KG data); `get_relationships` path mode cannot be restricted by node type (tool); `search_entities` finds nothing for "Darth Sidious (Emperor Palpatine)" because the parenthetical is not split off (resolver).

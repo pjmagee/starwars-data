@@ -25,10 +25,11 @@ public static partial class ToolResultHeuristics
     static readonly HashSet<string> s_rowListNames = new(StringComparer.OrdinalIgnoreCase) { "results", "matches", "pages", "rows", "entities" };
 
     /// <summary>
-    /// True when a data tool came back with nothing usable: an empty array, an object whose row
-    /// list is empty (or holds only lookups that matched nothing), whose only arrays are empty /
-    /// whose total is 0, or a "No … found" note. A repeated-call wrapper
-    /// (<c>{ "note": …, "result": … }</c>, ADR-014) is judged by the result it carries.
+    /// True when a data tool came back with nothing usable. Decided in this order: an empty array;
+    /// an object whose row list is empty (or holds only lookups that matched nothing); an object
+    /// whose only arrays are empty; a total of 0 (a positive total means data); and only then a
+    /// "No … found" note. A repeated-call wrapper (<c>{ "note": …, "result": … }</c>, ADR-014) is
+    /// judged by the result it carries.
     /// </summary>
     public static bool IsEmpty(string? result)
     {
