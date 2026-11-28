@@ -17,6 +17,7 @@ using StarWarsData.Frontend.Services;
 using StarWarsData.Models.Entities;
 using StarWarsData.Services;
 using StarWarsData.Services.AI;
+using StarWarsData.Services.AI.Guardrails;
 using StarWarsData.Services.AI.RequestContext;
 
 namespace StarWarsData.Tests.Unit;
@@ -33,6 +34,10 @@ namespace StarWarsData.Tests.Unit;
 /// pieces that depend on the wire shape (<see cref="AguiEnvelopeParserMiddleware"/>,
 /// Frontend <see cref="RateLimitMessageHandler"/>), plus the upstream mixed server/client
 /// tool invocation that replaced our former ClientToolBridgeMiddleware (scenario 3b).
+///
+/// The test host runs the agent pre/post hooks and output guardrails (ADR-013) on EVERY
+/// scenario, as production does, so the older scenarios double as "guardrails do not disturb
+/// the wire" regressions; section 7 covers what the guardrails themselves put on the wire.
 /// </summary>
 [TestClass]
 [TestCategory(TestTiers.Unit)]
@@ -419,6 +424,193 @@ public class AguiWireContractTests
         Assert.DoesNotContain("Combining", updates.ToChatResponse().Text, "summary must not leak into the answer text");
     }
 
+    // ---------------------------------------------------------------------
+    // 7. Agent hooks + output guardrails over the real AG-UI stream (ADR-013)
+    // ---------------------------------------------------------------------
+
+    const string LeakedToolCall = """{"tool_uses":[{"recipient_name":"functions.keyword_search","parameters":{"query":"Leia Organa"}}]}""";
+
+    [TestMethod]
+    public async Task Guardrail_LeakedToolCallText_NeverReachesTheClient_InAnyDelta_AndRetryRecovers()
+    {
+        var serverTool = AIFunctionFactory.Create((string query) => new[] { new { pageId = 99, name = "Leia Organa" } }, "keyword_search", "Search.");
+        var model = new ScriptedChatClient(
+            (call, _, _) =>
+                call switch
+                {
+                    0 => TextDeltas("Oh my! One moment, sir.\n" + LeakedToolCall, pieces: 14),
+                    1 => Call("call_1", "keyword_search", new Dictionary<string, object?> { ["query"] = "Leia Organa" }),
+                    _ => TextDeltas("[Leia Organa](/graph-explorer/99) was a princess of Alderaan.", pieces: 7),
+                }
+        );
+        await using var host = await AguiTestHost.StartAsync(model, serverTools: [serverTool]);
+
+        // Inspect every text delta as the browser receives it — AG-UI text cannot be unsent.
+        var seenSoFar = new System.Text.StringBuilder();
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var update in host.CreateAguiClient().GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "[CONTINUITY: Canon] Who is Leia?")], null, Ct))
+        {
+            updates.Add(update);
+            foreach (var text in update.Contents.OfType<TextContent>())
+            {
+                seenSoFar.Append(text.Text);
+                Assert.DoesNotContain("tool_uses", seenSoFar.ToString(), "protocol text was streamed to the client");
+                Assert.DoesNotContain("recipient_name", seenSoFar.ToString());
+            }
+        }
+
+        var response = updates.ToChatResponse();
+        Assert.Contains("Oh my! One moment, sir.", response.Text);
+        Assert.Contains("[Leia Organa](/graph-explorer/99) was a princess of Alderaan.", response.Text);
+        Assert.AreEqual(3, model.Calls.Count, "leak → one corrective retry (tool call) → answer");
+        Assert.IsTrue(response.Messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Any(f => f.CallId == "call_1"), "the retried tool call ran and reached the client");
+
+        // The client's history (what it will re-post next turn) holds no protocol text either.
+        Assert.IsFalse(response.Messages.Any(m => m.Text.Contains("tool_uses")));
+    }
+
+    [TestMethod]
+    public async Task Guardrail_UnverifiedLink_IsStrippedBeforeAnyDeltaCarriesIt()
+    {
+        var serverTool = AIFunctionFactory.Create((string query) => new[] { new { pageId = 452390, name = "Anakin Skywalker" } }, "keyword_search", "Search.");
+        var model = new ScriptedChatClient(
+            (call, _, _) =>
+                call == 0
+                    ? Call("call_1", "keyword_search", new Dictionary<string, object?> { ["query"] = "Anakin" })
+                    : TextDeltas("[Anakin Skywalker](/graph-explorer/452390) fought [Count Dooku](/graph-explorer/31337) — see [more](https://evil.example/x).", pieces: 23)
+        );
+        await using var host = await AguiTestHost.StartAsync(model, serverTools: [serverTool]);
+
+        var seenSoFar = new System.Text.StringBuilder();
+        await foreach (var update in host.CreateAguiClient().GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "[CONTINUITY: Canon] Anakin?")], null, Ct))
+        {
+            foreach (var text in update.Contents.OfType<TextContent>())
+            {
+                seenSoFar.Append(text.Text);
+                Assert.DoesNotContain("31337", seenSoFar.ToString(), "an unverified pageId was streamed");
+                Assert.DoesNotContain("evil.example", seenSoFar.ToString(), "an unverified external link was streamed");
+            }
+        }
+
+        Assert.AreEqual("[Anakin Skywalker](/graph-explorer/452390) fought Count Dooku — see more.", seenSoFar.ToString());
+    }
+
+    [TestMethod]
+    public async Task Guardrail_RenderExpected_FollowUpRender_CrossesTheWireAsOneCleanTurn_AndHistoryReplays()
+    {
+        var search = AIFunctionFactory.Create((string query) => new[] { new { pageId = 100, name = "Yoda" } }, "search_entities", "Search.");
+        var pages = AIFunctionFactory.Create((string name) => new[] { new { id = 100, name = "Yoda" } }, ToolNames.DataExplorer.SearchPagesByName, "Raw pages.");
+        var render = new ComponentToolkit().AsAIFunctions(JsonSerializerOptions.Web).Single(t => t.Name == ToolNames.Component.RenderMarkdown);
+        var model = new ScriptedChatClient(
+            (call, _, opts) =>
+                call switch
+                {
+                    0 =>
+                    [
+                        new(ChatRole.Assistant, [new FunctionCallContent("call_s", "search_entities", new Dictionary<string, object?> { ["query"] = "Yoda" })]) { MessageId = "msg_tools" },
+                        new(ChatRole.Assistant, [new FunctionCallContent("call_p", ToolNames.DataExplorer.SearchPagesByName, new Dictionary<string, object?> { ["name"] = "Yoda" })])
+                        {
+                            MessageId = "msg_tools",
+                            FinishReason = ChatFinishReason.ToolCalls,
+                        },
+                    ],
+                    1 => TextDeltas("Yoda was a Jedi Master.", pieces: 4), // plain text; the Ask page expects a render
+                    2 => Call(
+                        "call_r",
+                        ToolNames.Component.RenderMarkdown,
+                        new Dictionary<string, object?>
+                        {
+                            ["title"] = "Yoda",
+                            ["sections"] = JsonSerializer.SerializeToElement(
+                                new[] { new { heading = "Yoda", content = "[Yoda](/knowledge-graph/nodes/100) was a Jedi Master, unlike [Nobody](/knowledge-graph/nodes/555)." } }
+                            ),
+                            ["references"] = JsonSerializer.SerializeToElement(new[] { 100, 555 }),
+                        }
+                    ),
+                    _ => Text("Turn two."),
+                }
+        );
+        await using var host = await AguiTestHost.StartAsync(model, serverTools: [search, pages, render], guardrails: AgentGuardrailOptions.Ask);
+        var client = host.CreateAguiClient();
+        var history = new List<ChatMessage> { new(ChatRole.User, "[CONTINUITY: Both] [PREFER: markdown] Who is Yoda?") };
+
+        var turn1 = await CollectAsync(client, history, null, Ct);
+
+        Assert.AreEqual(3, model.Calls.Count, "tools, plain answer, one follow-up; the render terminates the loop");
+        Assert.AreEqual("", turn1.Text, "the withheld plain-text answer never reaches the client");
+
+        // The render result is a descriptor the Ask page can deserialize, already verified server-side.
+        var frc = turn1.Messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Single(f => f.CallId == "call_r");
+        Assert.IsInstanceOfType<string>(frc.Result, "wire contract: tool results arrive as JSON text");
+        var descriptor = JsonSerializer.Deserialize<StarWarsData.Models.Queries.TextDescriptor>((string)frc.Result!, JsonSerializerOptions.Web)!;
+        Assert.AreEqual("[Yoda](/knowledge-graph/nodes/100) was a Jedi Master, unlike Nobody.", descriptor.Sections.Single().Content);
+        CollectionAssert.AreEqual(new int?[] { 100 }, descriptor.References!.Select(r => r.PageId).ToArray());
+        Assert.AreEqual(AgentGuardrailOptions.RawPagesDisclaimer, descriptor.Disclaimer, "raw pages contributed → disclosure travels in the descriptor");
+
+        // Second turn: the history the client re-posts (incl. the follow-up's call/result) is fully paired.
+        history.AddRange(turn1.Messages);
+        history.Add(new ChatMessage(ChatRole.User, "[CONTINUITY: Both] [PREFER: auto] thanks"));
+        var turn2 = await CollectAsync(client, history, null, Ct);
+
+        Assert.Contains("Turn two.", turn2.Text);
+        var replayed = model.Calls[^1].SelectMany(m => m.Contents).ToList();
+        var fcc = replayed.OfType<FunctionCallContent>().Select(f => f.CallId).ToHashSet();
+        var frcIds = replayed.OfType<FunctionResultContent>().Select(f => f.CallId).ToHashSet();
+        Assert.IsTrue(fcc.SetEquals(frcIds), $"unpaired tool calls in turn-2 history: FCC=[{string.Join(",", fcc)}] FRC=[{string.Join(",", frcIds)}]");
+        Assert.Contains("call_r", fcc);
+        Assert.IsFalse(model.Calls[^1].Any(m => m.Text.Contains("GUARDRAIL NOTE")), "corrective notes are never part of the conversation");
+    }
+
+    [TestMethod]
+    public async Task Guardrail_RawPagesDisclaimer_IsAppendedToTheSameAssistantMessage()
+    {
+        var pages = AIFunctionFactory.Create((string name) => new[] { new { id = 5, name = "Dexter Jettster" } }, ToolNames.DataExplorer.SearchPagesByName, "Raw pages.");
+        var model = new ScriptedChatClient(
+            (call, _, _) =>
+                call == 0 ? Call("call_p", ToolNames.DataExplorer.SearchPagesByName, new Dictionary<string, object?> { ["name"] = "Dexter" }) : Text("Dexter Jettster ran a diner on Coruscant.")
+        );
+        await using var host = await AguiTestHost.StartAsync(model, serverTools: [pages]);
+
+        var response = await CollectAsync(host.CreateAguiClient(), [new ChatMessage(ChatRole.User, "[CONTINUITY: Canon] Who is Dex?")], null, Ct);
+
+        var answer = response.Messages.Single(m => m.Role == ChatRole.Assistant && m.Text.Length > 0);
+        Assert.AreEqual($"Dexter Jettster ran a diner on Coruscant.\n\n*{AgentGuardrailOptions.RawPagesDisclaimer}*", answer.Text, "one assistant bubble: answer + disclosure");
+    }
+
+    [TestMethod]
+    public async Task Guardrail_ShortCircuitResults_AreParseableJsonOnTheWire()
+    {
+        // Design-041: a tool result that is not valid JSON on the wire kills the whole turn in
+        // AGUIChatClient. Every hook-produced result (repeat note, budget block) must parse.
+        var invoked = 0;
+        var serverTool = AIFunctionFactory.Create(
+            (string query) =>
+            {
+                Interlocked.Increment(ref invoked);
+                return "plain string result (not JSON)";
+            },
+            "keyword_search",
+            "Search."
+        );
+        var model = new ScriptedChatClient(
+            (call, _, _) => call < 12 ? Call($"call_{call}", "keyword_search", new Dictionary<string, object?> { ["query"] = call < 2 ? "same" : $"q{call}" }) : Text("done")
+        );
+        await using var host = await AguiTestHost.StartAsync(model, serverTools: [serverTool]);
+
+        var response = await CollectAsync(host.CreateAguiClient(), [new ChatMessage(ChatRole.User, "go")], null, Ct);
+
+        var results = response.Messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>().ToDictionary(f => f.CallId, f => (string)f.Result!);
+        using var repeat = JsonDocument.Parse(results["call_1"]);
+        Assert.Contains("already made", repeat.RootElement.GetProperty("note").GetString()!);
+        Assert.AreEqual("plain string result (not JSON)", repeat.RootElement.GetProperty("result").GetString());
+
+        // Host budget is hardLimit 10: calls #11.. are answered by the budget and end the loop.
+        using var blocked = JsonDocument.Parse(results["call_10"]);
+        Assert.IsTrue(blocked.RootElement.GetProperty("blocked").GetBoolean());
+        Assert.AreEqual(9, invoked, "10 counted calls, one of them served from the repeat cache");
+        Assert.AreEqual(11, model.Calls.Count, "the budget terminates the streaming tool loop");
+    }
+
     sealed class UserIdHandler(string userId) : DelegatingHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
@@ -475,6 +667,18 @@ public class AguiWireContractTests
         // Stream in two deltas, like a real model.
         var mid = text.Length / 2;
         return [new(ChatRole.Assistant, text[..mid]) { MessageId = id }, new(ChatRole.Assistant, text[mid..]) { MessageId = id, FinishReason = ChatFinishReason.Stop }];
+    }
+
+    /// <summary>Stream <paramref name="text"/> in <paramref name="pieces"/> deltas of one message.</summary>
+    static List<ChatResponseUpdate> TextDeltas(string text, int pieces)
+    {
+        var id = "msg_" + Guid.NewGuid().ToString("N")[..8];
+        var size = Math.Max(1, (int)Math.Ceiling(text.Length / (double)pieces));
+        var updates = new List<ChatResponseUpdate>();
+        for (var i = 0; i < text.Length; i += size)
+            updates.Add(new ChatResponseUpdate(ChatRole.Assistant, text.Substring(i, Math.Min(size, text.Length - i))) { MessageId = id });
+        updates[^1].FinishReason = ChatFinishReason.Stop;
+        return updates;
     }
 
     static List<ChatResponseUpdate> Call(string callId, string name, IDictionary<string, object?>? args = null) =>
@@ -535,8 +739,10 @@ public class AguiWireContractTests
         public CurrentRequestContext? LastRequestContext { get; private set; }
         public int RequestCount => _requestCount;
 
-        public static async Task<AguiTestHost> StartAsync(IChatClient model, IList<AITool>? serverTools = null, bool rateLimit = false)
+        public static async Task<AguiTestHost> StartAsync(IChatClient model, IList<AITool>? serverTools = null, bool rateLimit = false, AgentGuardrailOptions? guardrails = null)
         {
+            // Production runs the hooks on both agents; default to the Copilot policy (streamed text).
+            guardrails ??= AgentGuardrailOptions.Copilot;
             var builder = WebApplication.CreateSlimBuilder();
             builder.WebHost.UseTestServer();
             builder.Logging.ClearProviders();
@@ -545,11 +751,13 @@ public class AguiWireContractTests
             var httpContextAccessor = new HttpContextAccessor(); // AsyncLocal-backed: any instance sees the current request
             builder.Services.AddSingleton<IHttpContextAccessor>(httpContextAccessor);
 
-            // Same shape as CopilotAgent/AskAIAgent: FIC (concurrent) → ReasoningEffortChatClient
-            // (production defaults: surface "none", ceiling "high") → ChatClientAgent(as-is) → agent middleware.
+            // Same shape as CopilotAgent/AskAIAgent: FIC (concurrent) → OutputGuardrailChatClient →
+            // ReasoningEffortChatClient (production defaults: surface "none", ceiling "high") →
+            // ChatClientAgent(as-is) → agent middleware (guardrail hooks, then tool-call budget).
             var defaults = new StarWarsData.Models.SettingsOptions();
             var chatClient = new ChatClientBuilder(model)
                 .UseFunctionInvocation(configure: c => c.AllowConcurrentInvocation = true)
+                .UseOutputGuardrails(guardrails, NullLogger.Instance)
                 .Use(inner => new ReasoningEffortChatClient(inner, defaults.AskReasoningEffort, httpContextAccessor, defaults.MaxRequestReasoningEffort))
                 .Build();
             AIAgent agent = chatClient.AsAIAgent(
@@ -560,7 +768,7 @@ public class AguiWireContractTests
                 }
             );
             // Mirror CopilotAgent's function-level middleware (guardrail omitted: needs OpenAI).
-            agent = agent.AsBuilder().UseToolCallBudget(softWarnAt: 6, hardLimit: 10, logger: NullLogger.Instance).Build();
+            agent = agent.AsBuilder().UseAgentGuardrails(guardrails, NullLogger.Instance).UseToolCallBudget(softWarnAt: 6, hardLimit: 10, logger: NullLogger.Instance).Build();
 
             var app = builder.Build();
             var host = new AguiTestHost(app);

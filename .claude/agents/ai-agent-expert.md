@@ -23,7 +23,7 @@ Bumping: follow CLAUDE.md § Updating NuGet Packages. Agent Framework packages m
 
 ## Agents — [src/StarWarsData.Services/AI/Agents/](src/StarWarsData.Services/AI/Agents/)
 
-- [`AskAIAgent.cs`](src/StarWarsData.Services/AI/Agents/AskAIAgent.cs) — main user-facing streaming agent. `Build()` (lines 37–106) constructs the `AIAgent`: assembles tool list from toolkits (lines 51–72), filters MongoDB MCP allowlist (lines 68–72: `find`, `aggregate`, `count` only), registers `StarWarsWikiSearchProvider` as `MessageAIContextProvider` (line 58). Topic guardrail classifier built at line 90.
+- [`AskAIAgent.cs`](src/StarWarsData.Services/AI/Agents/AskAIAgent.cs) — main user-facing streaming agent. `Build()` (lines 37–106) constructs the `AIAgent`: assembles tool list from toolkits (lines 51–72), adds the MongoDB MCP read tools only when `Settings.AgentMongoReadToolsEnabled` (off by default) and only via `GuardedMongoReadFunction` (ADR-013), wires the pre/post hooks and output guardrails (`UseOutputGuardrails` below FIC, `UseAgentGuardrails` before `UseToolCallBudget` — ADR-013, `Services/AI/Guardrails/`), registers `StarWarsWikiSearchProvider` as `MessageAIContextProvider` (line 58). Topic guardrail classifier built at line 90.
 - [`SuggestionAgent.cs`](src/StarWarsData.Services/AI/Agents/SuggestionAgent.cs) — generates suggested follow-up questions.
 - [`HolocronAgent.cs`](src/StarWarsData.Services/AI/Agents/HolocronAgent.cs) and [`HolocronJobService.cs`](src/StarWarsData.Services/AI/Agents/HolocronJobService.cs) — **owned by `kg-expert`**. If a task touches these, hand back to the parent and recommend re-routing.
 

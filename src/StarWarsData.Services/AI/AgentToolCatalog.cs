@@ -1,9 +1,11 @@
 using System.Text.Json;
 using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Client;
 using OpenAI;
 using StarWarsData.Models;
 using StarWarsData.Services;
+using StarWarsData.Services.AI.Guardrails;
 
 namespace StarWarsData.Services.AI;
 
@@ -47,17 +49,26 @@ public static class AgentToolCatalog
         }
     }
 
+    /// <summary>The MongoDB MCP tools an agent may ever be given (names after '-' → '_').</summary>
+    static readonly HashSet<string> s_mcpReadToolNames = new(StringComparer.OrdinalIgnoreCase) { MongoReadToolGuard.Find, MongoReadToolGuard.Aggregate, MongoReadToolGuard.Count };
+
     /// <summary>
-    /// Adds the filtered read-only MCP tools (find/aggregate/count) if an McpClient is present.
+    /// Adds the read-only MongoDB MCP tools (find / aggregate / count) — but only when
+    /// <see cref="SettingsOptions.AgentMongoReadToolsEnabled"/> is on, and only wrapped in
+    /// <see cref="GuardedMongoReadFunction"/>: the database is injected server-side and the
+    /// collection must be on the public-corpus allowlist (spec 046 FR-2, ADR-013).
+    ///
+    /// Off by default: across 149 real turns the unscoped tools were used once and failed both
+    /// times, while letting a prompt injection read any collection (other users' chat.sessions).
     /// </summary>
-    public static void AddMcpReadTools(List<AITool> tools, McpClient? mcpClient)
+    public static void AddMcpReadTools(List<AITool> tools, McpClient? mcpClient, SettingsOptions settings, ILogger? logger = null)
     {
-        if (mcpClient is not null)
-        {
-            var allowedMcpTools = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "find", "aggregate", "count" };
-            var mcpTools = mcpClient.ListToolsAsync().GetAwaiter().GetResult();
-            tools.AddRange(mcpTools.Select(t => t.WithName(t.Name.Replace('-', '_'))).Where(t => allowedMcpTools.Contains(t.Name)).Cast<AITool>());
-        }
+        if (mcpClient is null || !settings.AgentMongoReadToolsEnabled)
+            return;
+
+        var guard = MongoReadToolGuard.ForPublicCorpus(settings.DatabaseName);
+        var mcpTools = mcpClient.ListToolsAsync().GetAwaiter().GetResult();
+        tools.AddRange(mcpTools.Select(t => t.WithName(t.Name.Replace('-', '_'))).Where(t => s_mcpReadToolNames.Contains(t.Name)).Select(t => (AITool)new GuardedMongoReadFunction(t, guard, logger)));
     }
 
     /// <summary>

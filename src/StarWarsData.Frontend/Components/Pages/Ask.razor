@@ -198,6 +198,12 @@
                                     <FamilyTreeView Descriptor="msg.FamilyTreeDescriptor" />
                                     break;
                             }
+                            @* Server-attached disclosure (ADR-013): raw infobox text contributed to this answer.
+                               Neutral text colour on purpose — Color.Secondary means "Legends" (Principle VII). *@
+                            @if (msg.Descriptor?.Disclaimer is { Length: > 0 } disclaimer)
+                            {
+                                <MudText Typo="Typo.caption" Class="ask-viz-disclaimer mud-text-secondary d-block mt-1 ml-1"><em>@disclaimer</em></MudText>
+                            }
                         </div>
                     }
                     else if (msg.Role == ConversationRole.Assistant)
@@ -389,6 +395,12 @@
         public TextDescriptor? TextDescriptor { get; set; }
         public AurebeshDescriptor? AurebeshDescriptor { get; set; }
         public FamilyTreeDescriptor? FamilyTreeDescriptor { get; set; }
+
+        /// <summary>Whichever descriptor this visualization carries, as the shared base (server-added fields).</summary>
+        public RenderDescriptor? Descriptor =>
+            (RenderDescriptor?)ChartDescriptor ?? (RenderDescriptor?)GraphDescriptor ?? (RenderDescriptor?)TableDescriptor ?? (RenderDescriptor?)DataTableDescriptor
+            ?? (RenderDescriptor?)TimelineDescriptor ?? (RenderDescriptor?)InfoboxDescriptor ?? (RenderDescriptor?)TextDescriptor ?? (RenderDescriptor?)AurebeshDescriptor
+            ?? FamilyTreeDescriptor;
     }
 
     // ── State ──
@@ -1076,6 +1088,11 @@
         };
         if (vizType is null) return;
 
+        // A render call the server short-circuited (duplicate render, failed arguments, an
+        // unverified entity id — ADR-013) returns { "blocked": true, "message": … } instead of a
+        // descriptor. It stays visible in the tool breadcrumb; it is not a visualization.
+        if (IsBlockedToolResult(resultJson)) return;
+
         var vizMsg = new ConversationMessage { Role = ConversationRole.Visualization, VisualizationType = vizType };
         try
         {
@@ -1118,6 +1135,20 @@
         catch (JsonException ex)
         {
             Logger.LogWarning(ex, "Failed to deserialize {ToolName} result", toolName);
+        }
+    }
+
+    private static bool IsBlockedToolResult(string resultJson)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(resultJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.EnumerateObject().Any(p => p.Name.Equals("blocked", StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.True);
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 
