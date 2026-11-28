@@ -97,19 +97,33 @@ builder
             return null;
         }
 
-        try
+        var endpoint = new Uri(new Uri(mcpUrl.TrimEnd('/')), "/mcp");
+
+        // The compose file only orders startup (`depends_on: condition: service_started`), so on a
+        // fresh `docker compose up` the sidecar is often still binding its port when we get here and
+        // the first connect is refused. A single attempt then disabled MCP tools for the lifetime of
+        // the process (seen on the 0.123.0-1 Unraid deploy). Retry connection-level failures briefly.
+        const int maxAttempts = 15;
+        for (var attempt = 1; ; attempt++)
         {
-            var endpoint = new Uri(new Uri(mcpUrl.TrimEnd('/')), "/mcp");
-            var transport = new HttpClientTransport(new HttpClientTransportOptions { Endpoint = endpoint });
-            logger.LogInformation("Initializing MongoDB MCP client at {Endpoint}...", endpoint);
-            var client = McpClient.CreateAsync(transport, new McpClientOptions { InitializationTimeout = TimeSpan.FromMinutes(2) }).GetAwaiter().GetResult();
-            logger.LogInformation("MongoDB MCP client initialized.");
-            return client;
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Failed to initialize MongoDB MCP client — MCP tools disabled.");
-            return null;
+            try
+            {
+                var transport = new HttpClientTransport(new HttpClientTransportOptions { Endpoint = endpoint });
+                logger.LogInformation("Initializing MongoDB MCP client at {Endpoint} (attempt {Attempt}/{Max})...", endpoint, attempt, maxAttempts);
+                var client = McpClient.CreateAsync(transport, new McpClientOptions { InitializationTimeout = TimeSpan.FromMinutes(2) }).GetAwaiter().GetResult();
+                logger.LogInformation("MongoDB MCP client initialized.");
+                return client;
+            }
+            catch (HttpRequestException ex) when (attempt < maxAttempts)
+            {
+                logger.LogInformation("MongoDB MCP sidecar not reachable yet ({Message}); retrying in 2s.", ex.Message);
+                Thread.Sleep(TimeSpan.FromSeconds(2));
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Failed to initialize MongoDB MCP client — MCP tools disabled.");
+                return null;
+            }
         }
     })
     .AddSingleton<AskAIAgent>()
