@@ -1,10 +1,12 @@
 ---
 description: Optimize MongoDB client connection configuration (pools, timeouts, patterns) for any supported driver language. Use this skill when working/updating/reviewing on functions that instantiate or configure a MongoDB client (eg, when calling `connect()`), configuring connection pools, troubleshooting connection errors (ECONNREFUSED, timeouts, pool exhaustion), optimizing performance issues related to connections. This includes scenarios like building serverless functions with MongoDB, creating API endpoints that use MongoDB, optimizing high-traffic MongoDB applications, creating long-running tasks and concurrency, or debugging connection-related failures.
+license: Apache-2.0
 metadata:
     github-path: skills/mongodb-connection
-    github-ref: refs/tags/v1.1.0
+    github-ref: refs/tags/v1.2.1
     github-repo: https://github.com/mongodb/agent-skills
-    github-tree-sha: cc135e17e3ce7c8f0713940160dc14c80fdae255
+    github-tree-sha: fdfc9f55edfbf4b1a732c4a875d181128091c902
+    version: 1.0.0
 name: mongodb-connection
 ---
 # MongoDB Connection Optimizer

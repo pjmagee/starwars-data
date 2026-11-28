@@ -15,16 +15,9 @@ When in doubt about M.E.AI / Agents.AI APIs, invoke the **`/microsoft-agent-fram
 
 # Package versions (from `.csproj`)
 
-| Package | Version | Where |
-|---|---|---|
-| Microsoft.Agents.AI | 1.1.0 | Services |
-| Microsoft.Agents.AI.OpenAI | 1.1.0 | ApiService + Services |
-| Microsoft.Agents.AI.Workflows | 1.1.0 | Services |
-| Microsoft.Agents.AI.Hosting.AGUI.AspNetCore | 1.0.0-preview.260311.1 | ApiService |
-| Microsoft.Extensions.AI.OpenAI | 10.4.1 | ApiService |
-| ModelContextProtocol | 1.2.0 | ApiService + Services |
+Versions are deliberately **not** duplicated here (they went stale) — read them from the `.csproj` files under `src/`. Packages that matter to you: `Microsoft.Agents.AI`, `.Workflows`, `.OpenAI` (Services, ApiService, Tests); `Microsoft.Agents.AI.Hosting.AGUI.AspNetCore` + `AGUI.Abstractions`/`AGUI.Server` pins (ApiService); `AGUI.Client` (Frontend); `Microsoft.Extensions.AI*`; `ModelContextProtocol`; `OpenAI`.
 
-When updating, update both projects together. The `Microsoft.Agents.AI.Workflows` package is in flux — read its CHANGELOG via `mcp__openaiDeveloperDocs__*` or check NuGet before bumping.
+Bumping: follow CLAUDE.md § Updating NuGet Packages. Agent Framework packages move together; the AG-UI protocol packages (`AGUI.Client` on the Frontend, `AGUI.Abstractions`/`AGUI.Server` on the ApiService) must be on the same version. `src/StarWarsData.Tests/Unit/AguiWireContractTests.cs` is the regression gate for the client↔server wire contract (envelope parsing, string tool results, frontend tool round-trips incl. mixed server+client calls in one iteration, reasoning second turns, 429 mapping) — run it on every bump.
 
 # Layout
 
@@ -107,9 +100,11 @@ The LLM only sees `[Description]` attributes. Vague descriptions = vague tool ca
 
 Order in [Program.cs](src/StarWarsData.ApiService/Program.cs): rate limit (179–200) → topic guardrail → agent. Don't reorder. An off-topic flood without rate-limiting would let an attacker burn the OpenAI budget on classifier calls alone.
 
-### 5. AGUI is preview
+### 5. AGUI hosting is still a preview package
 
-`Microsoft.Agents.AI.Hosting.AGUI.AspNetCore` is `1.0.0-preview.260311.1`. Breaking changes between previews are expected. Pin the version, and when bumping, smoke-test `/kernel/stream` end-to-end (browser → SSE → tool call → response).
+`Microsoft.Agents.AI.Hosting.AGUI.AspNetCore` ships as `-preview` (the protocol packages `AGUI.*` are stable 1.x). Breaking changes between previews happen (1.28 renamed `AddAGUI`/`MapAGUI` → `AddAGUIServer`/`MapAGUIServer`). Pin exact versions, run `AguiWireContractTests`, and smoke-test `/kernel/stream` + `/copilot/stream` end-to-end (browser → SSE → server tool + page-control tool → response → second turn).
+
+Mixed server + client (page-control) tool calls in one model iteration are handled **upstream** by `AGUI.Server` (`ConfigureForMixedInvocation` wraps client tools in `ApprovalRequiredAIFunction`). Don't reintroduce a local bridge middleware — `FunctionInvokingChatClient` on its own still stops at a declaration-only tool, so if that test ever fails after a bump, the regression is in hosting.
 
 # Settings
 
@@ -152,7 +147,7 @@ For new toolkit logic that doesn't require a live LLM, prefer Integration tier w
 | New toolkit | `GraphRAGToolkit.cs` + `KGAnalyticsToolkit.cs` as exemplars; `ToolNames.cs` for naming convention |
 | Agent construction / tool registration | `AskAIAgent.cs` lines 37–106; the `/microsoft-agent-framework` skill |
 | Workflow executor (non-Holocron) | [Design-018](specs/018-kg-enrichments-architecture/spec.md), [ADR-006](eng/adr/006-long-running-ai-workflow-pipelines.md) (the canonical long-running workflow ADR), one of the CharacterTimelines executors as a shape reference |
-| AGUI / streaming | `Program.cs` lines 179–228; pin AGUI preview version awareness |
+| AGUI / streaming | `ApiService/Program.cs` (`AddAGUIServer`, `MapAGUIServer`, rate-limit middleware); `AguiWireContractTests` |
 | Rate limiting | `Program.cs` lines 179–200; `Settings.cs` 105–112 |
 | Model selection / temperature / cost | `Settings.cs` 26–50 |
 

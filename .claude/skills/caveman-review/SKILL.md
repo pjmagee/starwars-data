@@ -1,10 +1,10 @@
 ---
-description: 'Ultra-compressed code review comments. Cuts noise from PR feedback while preserving the actionable signal. Each comment is one line: location, problem, fix. Use when user says "review this PR", "code review", "review the diff", "/review", or invokes /caveman-review. Auto-triggers when reviewing pull requests.'
+description: Compressed code review - one line per finding with location, problem and fix. Use for /caveman-review, "review this PR", or "review the diff".
 metadata:
     github-path: skills/caveman-review
-    github-ref: refs/tags/v1.6.0
+    github-ref: refs/tags/v4.2.0
     github-repo: https://github.com/JuliusBrussee/caveman
-    github-tree-sha: 2147719da5f81255dbf960d6ce46d5a7ee9d0860
+    github-tree-sha: 515d07fbd383fb9a15ad94647d133f681dc56197
 name: caveman-review
 ---
 Write code review comments terse and actionable. One line per finding. Location, problem, fix. No throat-clearing.

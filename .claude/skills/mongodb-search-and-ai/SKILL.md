@@ -1,10 +1,13 @@
 ---
-description: Guides MongoDB users through implementing and optimizing Atlas Search (full-text), Vector Search (semantic), and Hybrid Search solutions. Use this skill when users need to build search functionality for text-based queries (autocomplete, fuzzy matching, faceted search), semantic similarity (embeddings, RAG applications), or combined approaches. Also use when users need text containment, substring matching ('contains', 'includes', 'appears in'), case-insensitive or multi-field text search, or filtering across many fields with variable combinations. Provides workflows for selecting the right search type, creating indexes, constructing queries, and optimizing performance using the MongoDB MCP server.
+description: |
+    Guides MongoDB users through implementing and optimizing Atlas Search (full-text), Vector Search (semantic), and Hybrid Search solutions. Use this skill when users need to build search functionality for text-based queries (autocomplete, fuzzy matching, faceted search), semantic similarity (embeddings, RAG applications), or combined approaches. Also use when users need text containment, substring matching ('contains', 'includes', 'appears in'), case-insensitive or multi-field text search, or filtering across many fields with variable combinations. Provides workflows for selecting the right search type, creating indexes, constructing queries, and optimizing performance using the MongoDB MCP server.
+license: Apache-2.0
 metadata:
     github-path: skills/mongodb-search-and-ai
-    github-ref: refs/tags/v1.1.0
+    github-ref: refs/tags/v1.2.1
     github-repo: https://github.com/mongodb/agent-skills
-    github-tree-sha: db596a39eaec6865ae73534604cd5e5911997439
+    github-tree-sha: c4d164bf2abcf9f53562d7d7ba8aeb49b5ee1fb2
+    version: 1.0.0
 name: mongodb-search-and-ai
 ---
 # MongoDB Search and AI Recommendations Skill

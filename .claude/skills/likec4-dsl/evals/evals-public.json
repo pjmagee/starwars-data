@@ -162,6 +162,46 @@
       "id": 31,
       "prompt": "Assume existing relationships: `api -[async]-> service 'GetData'`, `api -[sync]-> service 'GetData'`, and `api -[async]-> service 'PostData'`. Classify each matcher as `correct`, `ambiguous`, or `wrong` (one line each): (1) `extend api -[async]-> service 'GetData' { metadata { timeout '5s' } }`; (2) `extend api -[async]-> service { metadata { timeout '5s' } }`; (3) `extend api -> service 'GetData' { metadata { timeout '5s' } }`. After classification lines, provide the single exact unambiguous extension snippet.",
       "files": []
+    },
+    {
+      "id": 32,
+      "prompt": "Assume these relationships already exist: `client -> api 'call' { metadata { protocol 'https' } }` and `api -> db 'write' { metadata { protocol 'http' } }`. Show a minimal view that includes all relationships but excludes only relationships whose own metadata has `protocol` equal to `http`. Use `metadata.protocol`, not `source.metadata` or `target.metadata`.",
+      "files": []
+    },
+    {
+      "id": 33,
+      "prompt": "Assume `api` has `metadata { zone 'public' }`, `db` has `metadata { zone 'restricted' }`, and relationships already connect them. Show a minimal view that includes all relationships but excludes relationships whose target element metadata has `zone` equal to `restricted`. Use an endpoint metadata filter.",
+      "files": []
+    },
+    {
+      "id": 34,
+      "prompt": "In a deployment view, logical `api` has `metadata { zone 'model-public' }`; one deployed `api` instance has no metadata, and another deployed `api` instance has `metadata { zone 'instance-private' }`. For relationship filters using `where source.metadata.zone is ...`, state which metadata value each instance uses and give one sentence with the deployment metadata rule. Be explicit about fallback versus replacement.",
+      "files": []
+    },
+    {
+      "id": 35,
+      "prompt": "Show one minimal element view that keeps only services with array metadata `regions` containing `eu` and then removes any included element without an `owner` metadata key. Use `metadata.regions is \"eu\"` and `not metadata.owner` exactly.",
+      "files": []
+    },
+    {
+      "id": 36,
+      "prompt": "Write a minimal paste-ready `dynamic view auth-flow` snippet that models a conditional interaction. After `app -> api 'authorize'`, use LikeC4's flow-control `alt` block with two branches: `when 'authorized'` containing `api -> db 'load data'`, and `else 'denied'` containing `api -> app 'show login'`. Keep it snippet-only.",
+      "files": []
+    },
+    {
+      "id": 37,
+      "prompt": "Show a minimal paste-ready `dynamic view query-flow` snippet that wraps `service -> db 'query'` in a `try` block, adds a `catch 'on error'` branch with `service -> logger 'log failure'`, and a `finally` branch with `service -> service 'release connection'`. Keep the try/catch/finally order correct and output the snippet only.",
+      "files": []
+    },
+    {
+      "id": 38,
+      "prompt": "Start your answer with exactly `Invalid.` or `Valid.` on the first line. Is this dynamic view valid?\n```likec4\ndynamic view flow {\n  alt {\n    loop {\n      a -> b\n    }\n  }\n}\n```\nExplain in one sentence why, then give the corrected minimal snippet that keeps the `loop` but satisfies the `alt`-branch rule.",
+      "files": []
+    },
+    {
+      "id": 39,
+      "prompt": "The model has `cloud.ui` (title \"Web UI\") and `cloud.api`, and a view `index`. Give me a minimal paste-ready `description` property for `cloud.api` that (1) links to `cloud.ui` in a sentence so the element title is shown, (2) links to the view `index`, and (3) has a Markdown table with one row whose first cell links to `cloud.ui` with the label `Frontend`. Snippet first, then one sentence on what happens if a linked FQN does not exist.",
+      "files": []
     }
   ]
 }

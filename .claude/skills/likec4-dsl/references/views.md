@@ -54,7 +54,7 @@ style ELEMENT_EXPRESSION, ... {
   // Apply style properties to elements matching the expressions
 }
 global style STYLE_GROUP_IDENTIFIER
-autoLayout TopBottom|BottomTop|LeftRight|RightLeft [rankSep] [nodeSep]
+autoLayout TopBottom|BottomTop|LeftRight|RightLeft [rankSep] [nodeSep] [spline|ortho]
 ```
 
 See [Predicates](./predicates.md) for more information on predicates and expressions.
@@ -65,6 +65,32 @@ See [Predicates](./predicates.md) for more information on predicates and express
 - `exclude` only removes elements that were included by previous rules.
 - `style` rules override previously applied styles.
   - Style cascade (each override the previous): Spec defaults → element properties → local styles → view-level styles → customized predicates
+
+## Edge routing
+
+To draw relationships with right-angle bends, set `routing ortho` in a view:
+
+```likec4
+view {
+  routing ortho
+  include *
+}
+```
+
+Use `spline` for curved relationships or `ortho` for horizontal and vertical segments. The default is `spline`. Routing applies to element, dynamic, and deployment views. Sequence diagrams ignore this setting.
+
+LikeC4 uses the first value defined in this precedence order:
+
+1. The view's `routing` property.
+2. The last `autoLayout` rule's routing parameter.
+3. The project default, `styles.defaults.view.routing`.
+4. The built-in default, `spline`.
+
+If both the view property and `autoLayout` set routing, the property takes precedence and the language server reports a warning. Changing routing alone preserves saved node positions and control points without invalidating the layout.
+
+Graphviz can route relationships through unrelated group boxes or place parallel routes close together. To reduce crowding, show fewer relationships or edit individual connections. Increasing `autoLayout` spacing gives nodes more room, but doesn't guarantee separation between routes.
+
+Edited edges that share a straight segment move onto separate tracks where space at their endpoints permits. Unedited Graphviz routes keep their positions. Automatic label placement avoids nodes, other labels, and routes where space permits; dense views can still contain overlaps.
 
 ## Dynamic View Rules
 
@@ -190,10 +216,10 @@ customer
   -> frontend "opens"     // Read as "customer opens frontend"
   -> backend "requests"   // Read as "frontend requests backend"
   -> database "queries"   // Read as "backend queries database"
-  <- backend "responds"   // Read as "database responds to backend"
+backend <- database "responds"   // Read as "database responds to backend"
 ```
 
-Each arrow in the chain creates a separate step. The target of the previous step becomes the source of the next.
+Each arrow in the chain creates a separate step. The target of the previous step becomes the source of the next. A chain can continue with `->` or a relationship-kind arrow such as `-[kind]->`. A chain cannot continue with `<-`, so write a response as its own step.
 
 ## Parallel Steps
 
@@ -213,7 +239,7 @@ dynamic view flow {
 }
 ```
 
-Parallel blocks can be nested and mixed with sequential steps.
+Parallel blocks can be mixed with sequential steps, but cannot be nested inside another `parallel`/`par` block (`Nested parallel blocks are not allowed`).
 
 ## Variants
 
@@ -227,6 +253,7 @@ Parallel blocks can be nested and mixed with sequential steps.
 The `variant sequence` keyword renders the dynamic view as a UML sequence diagram. This is especially useful for API call sequences and protocol flows.
 
 **Key syntax points:**
+
 - Use `variant sequence` at the start of the dynamic view block
 - Use `->` for forward/call direction
 - Use `<-` for backward/return direction (not `->` with different semantics)
@@ -248,6 +275,7 @@ dynamic view api-sequence {
 ```
 
 **Common mistake:** Using `->` for returns instead of `<-`. The arrow direction indicates message flow:
+
 - `a -> b` means "a sends to b" (request/call)
 - `a <- b` means "b sends to a" (response/return)
 
@@ -269,7 +297,7 @@ dynamic view correct {
 
 ## Include in Dynamic Views
 
-Dynamic views support the same predicates as element views, used to add context elements that don't participate in steps:
+Dynamic views support element-view predicates for context elements that do not participate in steps. Predicates do not generate or filter the step sequence itself.
 
 ```likec4
 dynamic view flow {

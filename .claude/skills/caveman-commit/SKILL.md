@@ -1,10 +1,10 @@
 ---
-description: Ultra-compressed commit message generator. Cuts noise from commit messages while preserving intent and reasoning. Conventional Commits format. Subject ≤50 chars, body only when "why" isn't obvious. Use when user says "write a commit", "commit message", "generate commit", "/commit", or invokes /caveman-commit. Auto-triggers when staging changes.
+description: Write a Conventional Commits message compressed to intent only. Use for "write a commit", "commit message", /commit or /caveman-commit.
 metadata:
     github-path: skills/caveman-commit
-    github-ref: refs/tags/v1.6.0
+    github-ref: refs/tags/v4.2.0
     github-repo: https://github.com/JuliusBrussee/caveman
-    github-tree-sha: f8d14c8de94e55b43de62b4b3081230248e2f481
+    github-tree-sha: 7b600195c1d3cdd277dc608c56384c86afb7ec11
 name: caveman-commit
 ---
 Write commit messages terse and exact. Conventional Commits format. No fluff. Why over what.
@@ -29,7 +29,7 @@ Write commit messages terse and exact. Conventional Commits format. No fluff. Wh
 **What NEVER goes in:**
 - "This commit does X", "I", "we", "now", "currently" — the diff says what
 - "As requested by..." — use Co-authored-by trailer
-- "Generated with Claude Code" or any AI attribution
+- "Generated with Claude Code" or any AI attribution — unless the user's own rule requires an `Assisted-by`/AI-attribution trailer, then add it as a trailer
 - Emoji (unless project convention requires)
 - Restating the file name when scope already says it
 
