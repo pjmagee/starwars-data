@@ -58,7 +58,13 @@ public static class Extensions
             .Services.AddOpenTelemetry()
             .WithMetrics(metrics =>
             {
-                metrics.AddAspNetCoreInstrumentation().AddHttpClientInstrumentation().AddRuntimeInstrumentation();
+                metrics
+                    .AddAspNetCoreInstrumentation()
+                    .AddHttpClientInstrumentation()
+                    .AddRuntimeInstrumentation()
+                    // Agent pre/post hooks + output guardrails: starwars.guardrail.events (ADR-014).
+                    // Must match GuardrailTelemetry.MeterName in StarWarsData.Services.
+                    .AddMeter("StarWarsData.Agents");
             })
             .WithTracing(tracing =>
             {

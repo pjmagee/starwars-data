@@ -11,6 +11,7 @@ using MongoDB.Driver;
 using OpenAI;
 using StarWarsData.Models;
 using StarWarsData.Services.AI;
+using StarWarsData.Services.AI.Guardrails;
 using StarWarsData.Services.AI.RequestContext;
 
 namespace StarWarsData.Services.AI.Agents;
@@ -23,7 +24,8 @@ namespace StarWarsData.Services.AI.Agents;
 /// Toolkit is a strict subset of AskAI's:
 ///   - Wiki keyword + semantic search (<see cref="StarWarsWikiSearchProvider"/>, GraphRAG.semantic_search)
 ///   - Knowledge graph reads (GraphRAG, KGAnalytics — minus the "must end with render_*" guidance)
-///   - Read-only Mongo MCP (find / aggregate / count)
+///   - Read-only Mongo MCP (find / aggregate / count) — only when
+///     <c>Settings.AgentMongoReadToolsEnabled</c>, and then collection-allowlisted (ADR-014)
 ///
 /// Excluded by design: <c>ComponentToolkit</c> (all <c>render_*</c> tools).
 /// The sidebar surface has no rendering capability for them — keeping them off the
@@ -60,19 +62,29 @@ public sealed class CopilotAgent(
         // Spec 046 FR-5: the consolidated 11-tool server surface (was 30), assembled in
         // AgentToolCatalog.BuildCopilotTools so the unit tests measure exactly what ships.
         var tools = AgentToolCatalog.BuildCopilotTools(graphRAG, kgAnalytics, wikiSearchProvider, serializerOptions, filterContext);
-        AgentToolCatalog.AddMcpReadTools(tools, mcpClient);
+        // Spec 046 FR-2: off unless Settings.AgentMongoReadToolsEnabled, and then only through the
+        // collection-allowlist guard (database injected server-side). See ADR-014.
+        AgentToolCatalog.AddMcpReadTools(tools, mcpClient, settings, loggerFactory.CreateLogger("AgentMongoReadTools"));
 
         var instructions = Instructions;
 
         // Lower iteration cap than AskAI — the copilot's job is concise prose answers,
         // not a multi-step render workflow. If it can't answer in 8 iterations, the
         // user is better served by the full /ask page.
+        // Spec 046 FR-1 / ADR-014: one policy object shared by the chat-client guardrail and the agent hooks.
+        var guardrails = AgentGuardrailOptions.Copilot;
+        var guardrailsLogger = loggerFactory.CreateLogger("AgentGuardrails");
+
         var chatClient = new ChatClientBuilder(byokClient)
             .UseFunctionInvocation(configure: c =>
             {
                 c.MaximumIterationsPerRequest = 8;
                 c.AllowConcurrentInvocation = true;
             })
+            // Spec 046 FR-1 / ADR-014: output guardrail directly below the tool loop, so it sees each model
+            // iteration — scrubs leaked tool-call syntax (one bounded retry), verifies links
+            // against this turn's tool results.
+            .UseOutputGuardrails(guardrails, guardrailsLogger)
             // Per-request reasoning effort (ADR-012): Settings.CopilotReasoningEffort by default, raised by a
             // "Think harder" [EFFORT: x] tag only for authenticated/BYOK requests, clamped to
             // Settings.MaxRequestReasoningEffort. Inside FIC so every tool-loop iteration gets it.
@@ -103,6 +115,9 @@ public sealed class CopilotAgent(
         return chatClient
             .AsAIAgent(agentOptions)
             .AsBuilder()
+            // Spec 046 FR-1 / ADR-014: pre/post hooks. Registered BEFORE the budget so its run middleware
+            // is outermost (opens the turn) and its tool hook runs inside the budget's count.
+            .UseAgentGuardrails(guardrails, guardrailsLogger)
             .UseToolCallBudget(softWarnAt: 6, hardLimit: 10, logger: budgetLogger)
             .UseStarWarsTopicGuardrail(classifierClient, aiStatus, guardrailLogger)
             .Build();
@@ -284,10 +299,7 @@ public sealed class CopilotAgent(
            Hard cap: 2 semantic_search calls per question.
 
         3. KEYWORD SEARCH only for exact phrases or terms when KG/semantic turned
-           up nothing useful. If keyword_search is the only source of a fact,
-           append exactly:
-             *Note: this is from raw article text and may be less canonical.*
-           Do not paraphrase. Do not scatter the disclosure — once at the end.
+           up nothing useful.
 
         RICH ANSWER SHAPE:
         A good copilot answer typically combines (a) a 1–2 sentence definition

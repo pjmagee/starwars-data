@@ -12,6 +12,7 @@ using MongoDB.Driver;
 using OpenAI;
 using StarWarsData.Models;
 using StarWarsData.Services.AI;
+using StarWarsData.Services.AI.Guardrails;
 using StarWarsData.Services.AI.RequestContext;
 
 namespace StarWarsData.Services.AI.Agents;
@@ -19,8 +20,9 @@ namespace StarWarsData.Services.AI.Agents;
 /// <summary>
 /// The streaming chat agent served at <c>/kernel/stream</c> via the AGUI protocol.
 /// Owns the construction of the <see cref="AIAgent"/> instance: chat client wiring,
-/// toolkit registration (Component, DataExplorer, GraphRAG, KGAnalytics, wiki search,
-/// MCP read-only Mongo tools), tool-call budget, topic guardrail, and instruction prompt.
+/// toolkit registration (Component, DataExplorer, GraphRAG, KGAnalytics, wiki search;
+/// the Mongo MCP read tools only when enabled and guarded — ADR-014), pre/post hooks and
+/// output guardrails (ADR-014), tool-call budget, topic guardrail, and instruction prompt.
 ///
 /// Resolved as a DI singleton in <see cref="StarWarsData.ApiService"/> Program.cs;
 /// <c>AddSingleton&lt;AIAgent&gt;(sp =&gt; sp.GetRequiredService&lt;AskAIAgent&gt;().Build())</c>
@@ -69,7 +71,9 @@ public sealed class AskAIAgent(
         // Spec 046 FR-5: the consolidated 23-tool surface (was 51) is assembled in one place,
         // AgentToolCatalog.BuildAskTools, so the unit tests measure exactly what ships.
         var tools = AgentToolCatalog.BuildAskTools(graphRAG, kgAnalytics, dataExplorer, componentToolkit, wikiSearchProvider, serializerOptions, filterContext);
-        AgentToolCatalog.AddMcpReadTools(tools, mcpClient);
+        // Spec 046 FR-2: off unless Settings.AgentMongoReadToolsEnabled, and then only through the
+        // collection-allowlist guard (database injected server-side). See ADR-014.
+        AgentToolCatalog.AddMcpReadTools(tools, mcpClient, settings, loggerFactory.CreateLogger("AgentMongoReadTools"));
 
         var instructions = Instructions;
 
@@ -77,6 +81,10 @@ public sealed class AskAIAgent(
         // is far too generous for this app — see specs/012-ai-agent-tool-call-efficiency/spec.md.
         // We also opt out of the agent's auto-wrapping (UseProvidedChatClientAsIs = true) so the
         // settings configured here are the ones that actually run.
+        // Spec 046 FR-1 / ADR-014: one policy object shared by the chat-client guardrail and the agent hooks.
+        var guardrails = AgentGuardrailOptions.Ask;
+        var guardrailsLogger = loggerFactory.CreateLogger("AgentGuardrails");
+
         var chatClient = new ChatClientBuilder(byokClient)
             .UseFunctionInvocation(configure: c =>
             {
@@ -90,6 +98,10 @@ public sealed class AskAIAgent(
                 // friendly message and we get the real exception in our middleware log.
                 c.IncludeDetailedErrors = true;
             })
+            // Spec 046 FR-1 / ADR-014: output guardrail directly below the tool loop, so it sees each model
+            // iteration — scrubs leaked tool-call syntax (one bounded retry), verifies links
+            // against this turn's tool results, and makes one corrective follow-up when a render was expected.
+            .UseOutputGuardrails(guardrails, guardrailsLogger)
             // Per-request reasoning effort (ADR-012): Settings.AskReasoningEffort by default, raised by a
             // "Think harder" [EFFORT: x] tag only for authenticated/BYOK requests, clamped to
             // Settings.MaxRequestReasoningEffort. Inside FIC so every tool-loop iteration gets it.
@@ -114,6 +126,9 @@ public sealed class AskAIAgent(
         return chatClient
             .AsAIAgent(agentOptions)
             .AsBuilder()
+            // Spec 046 FR-1 / ADR-014: pre/post hooks. Registered BEFORE the budget so its run middleware
+            // is outermost (opens the turn) and its tool hook runs inside the budget's count.
+            .UseAgentGuardrails(guardrails, guardrailsLogger)
             .UseToolCallBudget(softWarnAt: 10, hardLimit: 15, logger: budgetLogger)
             .UseStarWarsTopicGuardrail(classifierClient, aiStatus, guardrailLogger)
             .Build();
@@ -195,17 +210,6 @@ public sealed class AskAIAgent(
            HARD RULE: NEVER call a Pages-side tool as your FIRST structured query. Try the
            KG equivalent first. Only fall back if the KG call returned empty AND you have
            reason to believe the raw infobox has the answer.
-
-           WHEN YOU FALL BACK TO PAGES, YOU MUST DISCLOSE IT. Append this EXACT sentence
-           verbatim to the end of your answer (inside render_markdown content, or as a
-           separate final section):
-
-             *Note: the knowledge graph didn't have a direct match for this — these results
-             come from raw article infobox text and may be less canonical.*
-
-           Do not paraphrase the disclosure. Copy it exactly. The frontend keys off this
-           string. If your answer touches multiple questions and only some used Pages, still
-           append the disclosure once at the end — do not scatter it through the content.
 
         VISUAL INTENT DETECTION — CHECK FIRST ON EVERY QUESTION:
         If the question contains "tree", "graph", "hierarchy", "network", "chart",

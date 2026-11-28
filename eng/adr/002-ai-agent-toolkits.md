@@ -71,6 +71,8 @@ and an `AsAIFunctions()` method that yields `AITool` instances via
 | Ad-hoc (`keyword_search`)    | Wiki keyword fallback                 | 1          | JSON                                       |
 | MongoDB MCP (filtered)       | Raw `find`, `aggregate`, `count`      | 3          | MCP tool results                           |
 
+> **Amended 2026-11-28 by [ADR-014](014-agent-pre-post-hooks-and-output-guardrails.md):** the MongoDB MCP tools are no longer wired in by default (`Settings.AgentMongoReadToolsEnabled = false`). When enabled they are registered only through `GuardedMongoReadFunction` — database injected server-side, collection restricted to a public-corpus allowlist.
+
 Only the **first four** toolkits plus `keyword_search` and the MCP tools are wired
 into the Ask AI agent. Offline relationship extraction is no longer a toolkit path;
 edges come from deterministic InfoboxGraph ETL (and Holocron where applicable).

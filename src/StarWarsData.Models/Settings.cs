@@ -133,6 +133,15 @@ public class SettingsOptions
     public int ThinkHarderRateLimitWeight { get; set; } = 2;
 
     /// <summary>
+    /// Gives the Ask / Copilot agents the MongoDB MCP read tools (<c>find</c> / <c>aggregate</c> /
+    /// <c>count</c>). Off by default (spec 046 FR-2): real usage was 1 of 149 turns, both calls
+    /// failed, and the tools overlap the typed KG toolkits. When on, the tools are only ever
+    /// registered through <c>GuardedMongoReadFunction</c> — database injected from
+    /// <see cref="DatabaseName"/>, collection restricted to the public-corpus allowlist — never raw.
+    /// </summary>
+    public bool AgentMongoReadToolsEnabled { get; set; } = false;
+
+    /// <summary>
     /// The model to use for character timeline generation (Phase 6). Was gpt-5.4 until the
     /// 2026-11-28 eval (ADR-012 amendment). The Admin <c>appsettings.json</c> also sets it.
     /// </summary>

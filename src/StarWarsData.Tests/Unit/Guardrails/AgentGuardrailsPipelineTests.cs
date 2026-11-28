@@ -1,0 +1,814 @@
+using System.Collections.Concurrent;
+using System.Diagnostics.Metrics;
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using Microsoft.Agents.AI;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.Logging.Abstractions;
+using StarWarsData.Services;
+using StarWarsData.Services.AI.Guardrails;
+
+namespace StarWarsData.Tests.Unit.Guardrails;
+
+/// <summary>
+/// The agent pre/post hooks and output guardrails (ADR-014) exercised through the same
+/// pipeline shape production builds — <c>FunctionInvokingChatClient</c> (concurrent) →
+/// <c>OutputGuardrailChatClient</c> → model, wrapped by <c>UseAgentGuardrails</c> +
+/// <c>UseToolCallBudget</c> — with a scripted fake model. Runs are STREAMING unless a test
+/// says otherwise, because that is the only mode production serves and the mode in which
+/// the per-run state used to get lost.
+/// </summary>
+[TestClass]
+[TestCategory(TestTiers.Unit)]
+public class AgentGuardrailsPipelineTests
+{
+    public TestContext TestContext { get; set; } = null!;
+
+    CancellationToken Ct => TestContext.CancellationToken;
+
+    // ── f. Tool-call budget: survives streaming, thread-safe ────────────
+
+    [TestMethod]
+    [DataRow(true, DisplayName = "streaming")]
+    [DataRow(false, DisplayName = "non-streaming")]
+    public async Task Budget_HardLimit_IsEnforcedAcrossIterations(bool streaming)
+    {
+        var invoked = 0;
+        var tool = AIFunctionFactory.Create(
+            (int n) =>
+            {
+                Interlocked.Increment(ref invoked);
+                return $"r{n}";
+            },
+            "lookup",
+            "Lookup."
+        );
+        // One call per model iteration, forever — only the budget stops it.
+        var model = new ScriptedModel((call, _, _) => Call($"c{call}", "lookup", new() { ["n"] = call }));
+        var agent = BuildAgent(model, Options(), [tool], softWarnAt: 2, hardLimit: 3);
+
+        var run = await RunAsync(agent, "go", streaming);
+
+        Assert.AreEqual(3, invoked, "exactly hardLimit calls may execute");
+        Assert.AreEqual(4, run.Results.Count, "the 4th call is answered by the budget, not the tool");
+        Assert.Contains("budget exceeded", Raw(run.Results[^1].Result));
+    }
+
+    [TestMethod]
+    public async Task Budget_CountsConcurrentCallsExactly()
+    {
+        var invoked = 0;
+        var tool = AIFunctionFactory.Create(
+            async (int n) =>
+            {
+                Interlocked.Increment(ref invoked);
+                await Task.Delay(5);
+                return $"r{n}";
+            },
+            "lookup",
+            "Lookup."
+        );
+        // 40 distinct calls in ONE iteration → invoked concurrently by FunctionInvokingChatClient.
+        var model = new ScriptedModel((call, _, _) => call == 0 ? Calls(Enumerable.Range(0, 40).Select(i => ($"c{i}", "lookup", new Dictionary<string, object?> { ["n"] = i }))) : Text("done"));
+        var agent = BuildAgent(model, Options(), [tool], softWarnAt: 10, hardLimit: 25);
+
+        var run = await RunAsync(agent, "go");
+
+        Assert.AreEqual(25, invoked, "a racy counter lets more (or fewer) than hardLimit through");
+        Assert.AreEqual(15, run.Results.Count(r => Raw(r.Result).Contains("budget exceeded")));
+    }
+
+    [TestMethod]
+    public async Task Budget_DuplicateRender_IsBlocked_OnStreamingRuns()
+    {
+        var rendered = 0;
+        var render = AIFunctionFactory.Create(
+            (string title) =>
+            {
+                Interlocked.Increment(ref rendered);
+                return new { title };
+            },
+            "render_markdown",
+            "Render."
+        );
+        var model = new ScriptedModel((call, _, _) => Call($"c{call}", "render_markdown", new() { ["title"] = $"t{call}" }));
+        var agent = BuildAgent(model, Options(), [render]);
+
+        var run = await RunAsync(agent, "go");
+
+        Assert.AreEqual(1, rendered, "the second render_markdown must not execute");
+        var blocked = JsonDocument.Parse(Raw(run.Results[^1].Result)).RootElement;
+        Assert.IsTrue(blocked.GetProperty("blocked").GetBoolean(), "frontend relies on blocked=true to not draw an empty visualization");
+        Assert.Contains("Duplicate render", blocked.GetProperty("message").GetString()!);
+        Assert.AreEqual(2, model.Calls.Count, "the duplicate terminates the loop");
+    }
+
+    // ── e. Repeated identical call suppression ──────────────────────────
+
+    [TestMethod]
+    public async Task RepeatedIdenticalCall_ReturnsCachedResultWithNote_AndDoesNotReExecute()
+    {
+        var invoked = 0;
+        var tool = AIFunctionFactory.Create(
+            (string query, string? type) =>
+            {
+                Interlocked.Increment(ref invoked);
+                return new[] { new { pageId = 7, name = "Yoda" } };
+            },
+            "search_entities",
+            "Search."
+        );
+        var model = new ScriptedModel(
+            (call, _, _) =>
+                call switch
+                {
+                    0 => Call("c0", "search_entities", new() { ["query"] = "Yoda", ["type"] = "Character" }),
+                    // same call again: different key order, different casing/whitespace, explicit null
+                    1 => Call("c1", "search_entities", new() { ["type"] = "character", ["query"] = " yoda " }),
+                    2 => Call("c2", "search_entities", new() { ["query"] = "Yoda", ["type"] = "Droid" }), // genuinely different
+                    _ => Text("done"),
+                }
+        );
+        var metrics = new GuardrailMetrics();
+        var options = Options();
+        var agent = BuildAgent(model, options, [tool]);
+
+        var run = await RunAsync(agent, "who is yoda");
+
+        Assert.AreEqual(2, invoked, "the identical second call must be served from the cache");
+        var repeat = JsonDocument.Parse(Raw(run.Results.Single(r => r.CallId == "c1").Result)).RootElement;
+        Assert.Contains("already made", repeat.GetProperty("note").GetString()!);
+        Assert.AreEqual(7, repeat.GetProperty("result")[0].GetProperty("pageId").GetInt32(), "the cached result is included");
+        Assert.IsFalse(Raw(run.Results.Single(r => r.CallId == "c2").Result).Contains("already made"));
+        Assert.AreEqual(1, metrics.Count(options.AgentName, GuardrailTelemetry.Names.RepeatCall, "suppressed"));
+    }
+
+    [TestMethod]
+    public async Task RepeatedIdenticalCall_InTheSameParallelBatch_ExecutesOnce()
+    {
+        var invoked = 0;
+        var tool = AIFunctionFactory.Create(
+            async (string query) =>
+            {
+                Interlocked.Increment(ref invoked);
+                await Task.Delay(20);
+                return "result for " + query;
+            },
+            "search_entities",
+            "Search."
+        );
+        var model = new ScriptedModel(
+            (call, _, _) => call == 0 ? Calls(Enumerable.Range(0, 5).Select(i => ($"c{i}", "search_entities", new Dictionary<string, object?> { ["query"] = "Leia" }))) : Text("done")
+        );
+
+        var run = await RunAsync(BuildAgent(model, Options(), [tool]), "leia");
+
+        Assert.AreEqual(1, invoked);
+        Assert.AreEqual(5, run.Results.Count, "every call still gets a result (OpenAI rejects unpaired calls)");
+        Assert.AreEqual(4, run.Results.Count(r => Raw(r.Result).Contains("already made")));
+    }
+
+    [TestMethod]
+    public async Task FailedCall_IsNotCached_SoARetryExecutes()
+    {
+        var invoked = 0;
+        var tool = AIFunctionFactory.Create(
+            (string query) =>
+            {
+                if (Interlocked.Increment(ref invoked) == 1)
+                    throw new InvalidOperationException("transient");
+                return "ok";
+            },
+            "search_entities",
+            "Search."
+        );
+        var model = new ScriptedModel((call, _, _) => call < 2 ? Call($"c{call}", "search_entities", new() { ["query"] = "Leia" }) : Text("done"));
+
+        var run = await RunAsync(BuildAgent(model, Options(), [tool]), "leia");
+
+        Assert.AreEqual(2, invoked);
+        Assert.Contains("ok", Raw(run.Results[^1].Result));
+    }
+
+    // ── a. Leaked protocol text ─────────────────────────────────────────
+
+    const string Leak = """{"tool_uses":[{"recipient_name":"functions.search_entities","parameters":{"query":"Leia Organa"}}]}""";
+
+    [TestMethod]
+    [DataRow(AssistantTextMode.Streamed, DisplayName = "streamed text (Copilot)")]
+    [DataRow(AssistantTextMode.Buffered, DisplayName = "buffered text (Ask)")]
+    public async Task ProtocolLeak_IsNeverShown_AndOneCorrectiveRetryRecovers(AssistantTextMode mode)
+    {
+        var tool = AIFunctionFactory.Create((string query) => new[] { new { pageId = 99, name = "Leia Organa" } }, "search_entities", "Search.");
+        var model = new ScriptedModel(
+            (call, msgs, _) =>
+                call switch
+                {
+                    0 => Text(Leak, pieces: 9),
+                    1 => Call("c1", "search_entities", new() { ["query"] = "Leia Organa" }),
+                    _ => Text("Leia Organa was a princess of Alderaan."),
+                }
+        );
+        var metrics = new GuardrailMetrics();
+        var options = Options(mode);
+
+        var run = await RunAsync(BuildAgent(model, options, [tool]), "who is leia");
+
+        Assert.DoesNotContain("tool_uses", run.Text);
+        Assert.DoesNotContain("recipient_name", run.Text);
+        Assert.AreEqual("Leia Organa was a princess of Alderaan.", run.Text);
+        Assert.AreEqual(3, model.Calls.Count, "leak → retry → answer after the tool");
+
+        // The retry carried the corrective note; later iterations do not (it is not part of the history).
+        Assert.IsTrue(model.Calls[1].Any(m => m.Role == ChatRole.System && m.Text.Contains("GUARDRAIL NOTE")), "retry must carry the corrective note");
+        Assert.IsFalse(model.Calls[1].Any(m => m.Text.Contains("tool_uses")), "the leaked text must not be fed back");
+        Assert.IsFalse(model.Calls[2].Any(m => m.Text.Contains("GUARDRAIL NOTE")), "the note is ephemeral");
+        Assert.AreEqual(1, metrics.Count(options.AgentName, GuardrailTelemetry.Names.ProtocolLeak, "retried"));
+    }
+
+    [TestMethod]
+    public async Task ProtocolLeak_RetryIsBoundedToOnePerTurn_ThenScrubbedWithAnHonestFallback()
+    {
+        var model = new ScriptedModel((_, _, _) => Text(Leak)); // leaks every time
+        var metrics = new GuardrailMetrics();
+        var options = Options();
+
+        var run = await RunAsync(BuildAgent(model, options, []), "who is leia");
+
+        Assert.AreEqual(2, model.Calls.Count, "exactly one retry — never a loop");
+        Assert.AreEqual(OutputGuardrailChatClient.LeakFallbackMessage, run.Text);
+        Assert.AreEqual(1, metrics.Count(options.AgentName, GuardrailTelemetry.Names.ProtocolLeak, "retried"));
+        Assert.AreEqual(1, metrics.Count(options.AgentName, GuardrailTelemetry.Names.ProtocolLeak, "scrubbed"));
+    }
+
+    [TestMethod]
+    public async Task ProtocolLeak_AfterVisibleProse_KeepsTheProse_AndTellsTheModelWhatTheUserSaw()
+    {
+        var model = new ScriptedModel((call, _, _) => call == 0 ? Text("Certainly, sir.\n" + Leak, pieces: 6) : Text("Leia was a senator."));
+
+        var run = await RunAsync(BuildAgent(model, Options(AssistantTextMode.Streamed), []), "who is leia");
+
+        Assert.Contains("Certainly, sir.", run.Text);
+        Assert.Contains("Leia was a senator.", run.Text);
+        Assert.DoesNotContain("tool_uses", run.Text);
+        Assert.IsTrue(model.Calls[1].Any(m => m.Role == ChatRole.Assistant && m.Text.Contains("Certainly, sir.")), "the already-shown prefix is replayed so the model continues");
+    }
+
+    // ── b. Link + reference verification ────────────────────────────────
+
+    [TestMethod]
+    public async Task StreamedAnswer_UnverifiedLinksAreStripped_VerifiedLinksSurvive()
+    {
+        var tool = AIFunctionFactory.Create(
+            (string query) => new[] { new { pageId = 452390, name = "Anakin Skywalker" }, new { pageId = 452164, name = "Obi-Wan Kenobi" } },
+            "search_entities",
+            "Search."
+        );
+        var model = new ScriptedModel(
+            (call, _, _) =>
+                call == 0
+                    ? Call("c0", "search_entities", new() { ["query"] = "Anakin" })
+                    : Text("[Anakin Skywalker](/graph-explorer/452390) was trained by [Obi-Wan Kenobi](/graph-explorer/452390) and knew [Padmé](/graph-explorer/31337).", pieces: 11)
+        );
+        var metrics = new GuardrailMetrics();
+        var options = Options();
+
+        var run = await RunAsync(BuildAgent(model, options, [tool]), "anakin?");
+
+        Assert.AreEqual("[Anakin Skywalker](/graph-explorer/452390) was trained by [Obi-Wan Kenobi](/graph-explorer/452164) and knew Padmé.", run.Text);
+        Assert.AreEqual(1, metrics.Count(options.AgentName, GuardrailTelemetry.Names.Link, LinkVerifier.Reasons.UnverifiedPageId));
+        Assert.AreEqual(1, metrics.Count(options.AgentName, GuardrailTelemetry.Names.Link, LinkVerifier.Reasons.MismatchedPageId));
+    }
+
+    [TestMethod]
+    public async Task HistoryToolResults_AndSubjectEnvelope_CountAsEvidence()
+    {
+        var model = new ScriptedModel((_, _, _) => Text("See [Tatooine](/graph-explorer/4321) and [Shmi](/graph-explorer/55), not [Mace](/graph-explorer/777)."));
+        var history = new List<ChatMessage>
+        {
+            new(ChatRole.User, "[CONTINUITY: Canon] who lived there?"),
+            new(ChatRole.Assistant, [new FunctionCallContent("old", "search_entities", new Dictionary<string, object?> { ["query"] = "Shmi" })]),
+            // AG-UI replays a prior tool result as a string holding JSON text.
+            new(ChatRole.Tool, [new FunctionResultContent("old", """[{"pageId":55,"name":"Shmi Skywalker"}]""")]),
+            new(ChatRole.User, "[CONTINUITY: Canon][PAGE: galaxy-map][SUBJECT: Planet #4321 \"Tatooine\"] and this one?"),
+        };
+
+        var run = await RunAsync(BuildAgent(model, Options(), []), history);
+
+        Assert.AreEqual("See [Tatooine](/graph-explorer/4321) and [Shmi](/graph-explorer/55), not Mace.", run.Text);
+    }
+
+    [TestMethod]
+    public async Task RenderResult_UnverifiedReferencesAndLinksAreStripped()
+    {
+        var search = AIFunctionFactory.Create(
+            (string query) =>
+                new[]
+                {
+                    new
+                    {
+                        pageId = 100,
+                        name = "Yoda",
+                        wikiUrl = "https://starwars.fandom.com/wiki/Yoda",
+                    },
+                },
+            "search_entities",
+            "Search."
+        );
+        var render = new ComponentToolkit().AsAIFunctions(JsonSerializerOptions.Web).Single(t => t.Name == ToolNames.Component.RenderMarkdown);
+        var model = new ScriptedModel(
+            (call, _, _) =>
+                call switch
+                {
+                    0 => Call("c0", "search_entities", new() { ["query"] = "Yoda" }),
+                    1 => Call(
+                        "c1",
+                        ToolNames.Component.RenderMarkdown,
+                        new()
+                        {
+                            ["title"] = "Yoda",
+                            ["sections"] = JsonSerializer.SerializeToElement(
+                                new[]
+                                {
+                                    new
+                                    {
+                                        heading = "Overview",
+                                        content = "[Yoda](https://starwars.fandom.com/wiki/Yoda) trained [Dooku](https://starwars.fandom.com/wiki/Dooku) — see [node](/knowledge-graph/nodes/100) and [bogus](/knowledge-graph/nodes/424242).",
+                                    },
+                                }
+                            ),
+                            ["references"] = JsonSerializer.SerializeToElement(
+                                new object[] { 100, 424242, new { title = "Made up", url = "https://starwars.fandom.com/wiki/Made_Up" }, new { pageId = 100 } }
+                            ),
+                        }
+                    ),
+                    _ => Text(""),
+                }
+        );
+        var metrics = new GuardrailMetrics();
+        var options = Options(AssistantTextMode.Buffered);
+
+        var run = await RunAsync(BuildAgent(model, options, [search, render]), "yoda");
+
+        var descriptor = JsonDocument.Parse(Raw(run.Results.Single(r => r.CallId == "c1").Result)).RootElement;
+        var content = descriptor.GetProperty("sections")[0].GetProperty("content").GetString();
+        Assert.AreEqual("[Yoda](https://starwars.fandom.com/wiki/Yoda) trained Dooku — see [node](/knowledge-graph/nodes/100) and bogus.", content);
+        var refs = descriptor.GetProperty("references").EnumerateArray().ToList();
+        Assert.HasCount(2, refs, "only the two references to the pageId a tool returned survive");
+        Assert.IsTrue(refs.All(r => r.GetProperty("pageId").GetInt32() == 100));
+        Assert.AreEqual(2, metrics.Count(options.AgentName, GuardrailTelemetry.Names.Reference));
+        Assert.AreEqual(2, metrics.Count(options.AgentName, GuardrailTelemetry.Names.Link));
+        Assert.IsFalse(descriptor.TryGetProperty("disclaimer", out _), "no raw-pages tool ran");
+    }
+
+    [TestMethod]
+    public async Task RenderGraph_RootEntityIdNotFromAnyTool_IsRejected_ThenACorrectedCallRenders()
+    {
+        var search = AIFunctionFactory.Create((string query) => new[] { new { pageId = 452390, name = "Anakin Skywalker" } }, "search_entities", "Search.");
+        var render = new ComponentToolkit().AsAIFunctions(JsonSerializerOptions.Web).Single(t => t.Name == ToolNames.Component.RenderGraph);
+        Dictionary<string, object?> GraphArgs(int root) =>
+            new()
+            {
+                ["rootEntityId"] = root,
+                ["rootEntityName"] = "Anakin Skywalker",
+                ["title"] = "Anakin",
+                ["labels"] = JsonSerializer.SerializeToElement(new[] { "child_of" }),
+            };
+        var model = new ScriptedModel(
+            (call, _, _) =>
+                call switch
+                {
+                    0 => Call("c0", ToolNames.Component.RenderGraph, GraphArgs(123456)), // invented id, no lookup first
+                    1 => Call("c1", "search_entities", new() { ["query"] = "Anakin" }),
+                    2 => Call("c2", ToolNames.Component.RenderGraph, GraphArgs(452390)),
+                    _ => Text(""),
+                }
+        );
+
+        var run = await RunAsync(BuildAgent(model, Options(AssistantTextMode.Buffered), [search, render]), "[CONTINUITY: Both] [PREFER: graph] anakin's graph");
+
+        var rejected = JsonDocument.Parse(Raw(run.Results.Single(r => r.CallId == "c0").Result)).RootElement;
+        Assert.IsTrue(rejected.GetProperty("blocked").GetBoolean());
+        Assert.Contains("rootEntityId=123456", rejected.GetProperty("message").GetString()!);
+        var rendered = JsonDocument.Parse(Raw(run.Results.Single(r => r.CallId == "c2").Result)).RootElement;
+        Assert.AreEqual(452390, rendered.GetProperty("rootEntityId").GetInt32(), "the corrected call is NOT treated as a duplicate render");
+    }
+
+    // ── c. Raw-pages disclaimer ─────────────────────────────────────────
+
+    [TestMethod]
+    public async Task RawPagesTool_Contributing_AttachesDisclaimerToTheRenderDescriptor()
+    {
+        var pages = AIFunctionFactory.Create((string name) => new[] { new { id = 5, name = "Dexter Jettster" } }, ToolNames.DataExplorer.SearchPages, "Raw pages.");
+        var render = new ComponentToolkit().AsAIFunctions(JsonSerializerOptions.Web).Single(t => t.Name == ToolNames.Component.RenderMarkdown);
+        var model = new ScriptedModel(
+            (call, _, _) =>
+                call switch
+                {
+                    0 => Call("c0", ToolNames.DataExplorer.SearchPages, new() { ["name"] = "Dexter" }),
+                    1 => Call(
+                        "c1",
+                        ToolNames.Component.RenderMarkdown,
+                        new() { ["title"] = "Dex", ["sections"] = JsonSerializer.SerializeToElement(new[] { new { heading = "Who", content = "A Besalisk cook." } }) }
+                    ),
+                    _ => Text(""),
+                }
+        );
+
+        var run = await RunAsync(BuildAgent(model, Options(AssistantTextMode.Buffered), [pages, render]), "dex?");
+
+        var descriptor = JsonDocument.Parse(Raw(run.Results.Single(r => r.CallId == "c1").Result)).RootElement;
+        Assert.AreEqual(AgentGuardrailOptions.RawPagesDisclaimer, descriptor.GetProperty("disclaimer").GetString());
+        Assert.AreEqual(
+            AgentGuardrailOptions.RawPagesDisclaimer,
+            JsonSerializer.Deserialize<StarWarsData.Models.Queries.TextDescriptor>(descriptor.GetRawText())!.Disclaimer,
+            "the frontend model reads it"
+        );
+        Assert.DoesNotContain("less canonical", run.Text, "it is not repeated as trailing text once a descriptor carries it");
+    }
+
+    [TestMethod]
+    [DataRow(true, false, true, DisplayName = "raw pages contributed → appended")]
+    [DataRow(false, false, false, DisplayName = "raw pages returned nothing → not appended")]
+    [DataRow(true, true, false, DisplayName = "model already disclosed (legacy wording) → not duplicated")]
+    public async Task RawPagesTool_TextAnswer_GetsTheDisclaimerExactlyOnce(bool hasData, bool modelDiscloses, bool expectAppended)
+    {
+        var pages = AIFunctionFactory.Create((string name) => hasData ? [new { id = 5, name = "Dexter Jettster" }] : Array.Empty<object>(), ToolNames.DataExplorer.SearchPages, "Raw pages.");
+        const string legacy = "\n\n*Note: this is from raw article text and may be less canonical.*";
+        var model = new ScriptedModel(
+            (call, _, _) => call == 0 ? Call("c0", ToolNames.DataExplorer.SearchPages, new() { ["name"] = "Dexter" }) : Text("Dexter Jettster ran a diner." + (modelDiscloses ? legacy : ""))
+        );
+
+        var run = await RunAsync(BuildAgent(model, Options(), [pages]), "dex?");
+
+        var occurrences = run.Text.Split("less canonical").Length - 1;
+        Assert.AreEqual(hasData ? 1 : 0, occurrences);
+        Assert.AreEqual(expectAppended, run.Text.EndsWith($"*{AgentGuardrailOptions.RawPagesDisclaimer}*", StringComparison.Ordinal));
+        if (expectAppended)
+        {
+            var answerMessageId = run.Updates.First(u => u.Contents.OfType<TextContent>().Any(t => t.Text.Contains("Dexter"))).MessageId;
+            Assert.IsNotNull(answerMessageId);
+            Assert.AreEqual(answerMessageId, run.Updates[^1].MessageId, "the disclaimer continues the answer's message, so clients append it to the same bubble");
+        }
+    }
+
+    // ── d. Render expected (Ask) ────────────────────────────────────────
+
+    [TestMethod]
+    public async Task RenderExpected_PlainTextAnswer_TriggersOneFollowUp_ThatRendersAndEndsTheTurn()
+    {
+        var search = AIFunctionFactory.Create((string query) => new[] { new { pageId = 100, name = "Yoda" } }, "search_entities", "Search.");
+        var renderTools = new ComponentToolkit().AsAIFunctions(JsonSerializerOptions.Web);
+        var model = new ScriptedModel(
+            (call, msgs, opts) =>
+                call switch
+                {
+                    0 => Call("c0", "search_entities", new() { ["query"] = "Yoda" }),
+                    1 => Text("Yoda was a Jedi Master."), // plain text although the user picked Markdown mode
+                    _ => Call(
+                        "c2",
+                        ToolNames.Component.RenderMarkdown,
+                        new() { ["title"] = "Yoda", ["sections"] = JsonSerializer.SerializeToElement(new[] { new { heading = "Yoda", content = "Yoda was a Jedi Master." } }) }
+                    ),
+                }
+        );
+        var metrics = new GuardrailMetrics();
+        var options = Options(AssistantTextMode.Buffered, expectRender: true);
+
+        var run = await RunAsync(BuildAgent(model, options, [search, .. renderTools]), "[CONTINUITY: Both] [PREFER: markdown] who is yoda");
+
+        Assert.AreEqual(3, model.Calls.Count, "search, plain answer, ONE follow-up; the render ends the turn (no 4th model call)");
+        Assert.AreEqual("", run.Text, "the plain-text answer is withheld — the render replaces it");
+        Assert.IsTrue(run.Results.Any(r => r.CallId == "c2" && Raw(r.Result).Contains("Jedi Master")), "the follow-up rendered");
+
+        // The follow-up offered ONLY render tools, required one, and carried the note + the withheld answer.
+        var followUp = model.Options[2]!;
+        Assert.IsTrue(followUp.Tools!.All(t => t.Name.StartsWith("render_")), "follow-up must not be able to call data tools");
+        Assert.AreEqual(ChatToolMode.RequireAny, followUp.ToolMode);
+        Assert.IsTrue(model.Calls[2].Any(m => m.Role == ChatRole.System && m.Text.Contains(ToolNames.Component.RenderMarkdown)));
+        Assert.IsTrue(model.Calls[2].Any(m => m.Role == ChatRole.Assistant && m.Text.Contains("Yoda was a Jedi Master.")));
+        Assert.IsTrue(model.Options[1]!.Tools!.Any(t => t.Name == "search_entities"), "ordinary iterations keep the full tool list");
+        Assert.AreEqual(1, metrics.Count(options.AgentName, GuardrailTelemetry.Names.RenderExpected, "follow_up"));
+    }
+
+    [TestMethod]
+    [DataRow("[CONTINUITY: Both] [PREFER: auto] hello there", false, DisplayName = "conversational turn, no tools → plain text is fine")]
+    [DataRow("[CONTINUITY: Both] [PREFER: auto] show a chart of battles per era", true, DisplayName = "visual intent in the wording → follow-up")]
+    [DataRow("[CONTINUITY: Both] [PREFER: chart] battles per era", true, DisplayName = "explicit mode → follow-up")]
+    public async Task RenderExpected_OnlyWhenTheTurnCallsForARender(string prompt, bool expectFollowUp)
+    {
+        var renderTools = new ComponentToolkit().AsAIFunctions(JsonSerializerOptions.Web);
+        var model = new ScriptedModel((call, _, _) => Text(call == 0 ? "General Kenobi!" : "")); // a follow-up that yields nothing
+
+        var run = await RunAsync(BuildAgent(model, Options(AssistantTextMode.Buffered, expectRender: true), [.. renderTools]), prompt);
+
+        Assert.AreEqual(expectFollowUp ? 2 : 1, model.Calls.Count);
+        Assert.AreEqual("General Kenobi!", run.Text, "when the follow-up produces nothing, the withheld answer is shown after all");
+    }
+
+    [TestMethod]
+    public async Task RenderExpected_RespectsTheToolCallBudget()
+    {
+        var search = AIFunctionFactory.Create((int n) => $"r{n}", "lookup", "Lookup.");
+        var renderTools = new ComponentToolkit().AsAIFunctions(JsonSerializerOptions.Web);
+        // Two lookups exhaust a budget of 2, then a plain-text answer.
+        var model = new ScriptedModel((call, _, _) => call < 2 ? Call($"c{call}", "lookup", new() { ["n"] = call }) : Text("Here is what I found."));
+
+        var run = await RunAsync(BuildAgent(model, Options(AssistantTextMode.Buffered, expectRender: true), [search, .. renderTools], softWarnAt: 1, hardLimit: 2), "[PREFER: chart] x");
+
+        Assert.AreEqual(3, model.Calls.Count, "no follow-up when the budget has no room for the render call");
+        Assert.AreEqual("Here is what I found.", run.Text);
+    }
+
+    // ── g. Input pre-hooks ──────────────────────────────────────────────
+
+    [TestMethod]
+    public async Task Input_IsSanitised_AndCapped_BeforeTheModelSeesIt()
+    {
+        var model = new ScriptedModel((_, _, _) => Text("ok"));
+        var options = Options() with { MaxUserMessageChars = 60 };
+        var prompt = "[CONTINUITY: Canon] Who​ is ‮Yoda?" + new string('x', 200);
+
+        await RunAsync(
+            BuildAgent(model, options, []),
+            [new ChatMessage(ChatRole.User, "earlier\u0007 question"), new ChatMessage(ChatRole.Assistant, "earlier answer"), new ChatMessage(ChatRole.User, prompt)]
+        );
+
+        var seen = model.Calls.Single().Where(m => m.Role == ChatRole.User).Select(m => m.Text).ToList();
+        Assert.AreEqual("earlier question", seen[0], "history is cleaned too (the client replays it raw)");
+        Assert.AreEqual(60, seen[1].Length);
+        Assert.StartsWith("[CONTINUITY: Canon] Who is Yoda?", seen[1]);
+    }
+
+    [TestMethod]
+    public void PrepareTurn_ReadsPreferModeAndVisualIntent()
+    {
+        var middleware = new AgentGuardrailsMiddleware(Options(), NullLogger.Instance);
+
+        var explicitMode = new AgentTurnState();
+        middleware.PrepareTurn(explicitMode, [new ChatMessage(ChatRole.User, "[CONTINUITY: Canon] [PREFER: family_tree] Skywalkers")]);
+        Assert.AreEqual("family_tree", explicitMode.PreferMode);
+        Assert.AreEqual(ToolNames.Component.RenderFamilyTree, AgentGuardrailOptions.RenderToolForMode(explicitMode.PreferMode));
+
+        var auto = new AgentTurnState();
+        middleware.PrepareTurn(auto, [new ChatMessage(ChatRole.User, "[CONTINUITY: Canon] [PREFER: auto] [PAGE: timeline] who trained Dooku?")]);
+        Assert.IsNull(auto.PreferMode);
+        Assert.IsFalse(auto.VisualIntent, "envelope tags (PAGE: timeline) are not the user's wording");
+
+        var visual = new AgentTurnState();
+        middleware.PrepareTurn(visual, [new ChatMessage(ChatRole.User, "[PREFER: auto] Show me a bar chart of Sith by era")]);
+        Assert.IsTrue(visual.VisualIntent);
+    }
+
+    // ── h. Topic guardrail: fail-open is deliberate and visible ─────────
+
+    [TestMethod]
+    [DataRow("throw", "error_fail_open")]
+    [DataRow("garbage", "unparseable_fail_open")]
+    [DataRow("empty", "unparseable_fail_open")]
+    [DataRow("on-topic", "allowed")]
+    [DataRow("off-topic", "blocked")]
+    public async Task TopicGuardrail_Outcome_IsRecorded_AndClassifierFailuresFailOpen(string classifierBehaviour, string expectedOutcome)
+    {
+        var classifier = new ScriptedModel(
+            (_, _, _) =>
+                classifierBehaviour switch
+                {
+                    "throw" => throw new HttpRequestException("classifier down"),
+                    "garbage" => Text("not json at all"),
+                    "empty" => Text(""),
+                    "on-topic" => Text("""{"is_star_wars_related":true,"reason":"lore"}"""),
+                    _ => Text("""{"is_star_wars_related":false,"reason":"recipe"}"""),
+                }
+        );
+        var metrics = new GuardrailMetrics();
+        var guardrail = new StarWarsTopicGuardrail(classifier, aiStatus: null, logger: NullLogger.Instance);
+        var turn = new AgentTurnState { AgentName = "topic-" + Guid.NewGuid().ToString("N") };
+
+        // Run the classifier inside a pinned turn, the way the agent pipeline does.
+        var offTopic = false;
+        await foreach (var verdict in AgentTurnState.PinAsync(turn, Classify(), Ct))
+            offTopic = verdict;
+
+        Assert.AreEqual(expectedOutcome == "blocked", offTopic, "only a successful 'not Star Wars' verdict blocks");
+        Assert.AreEqual(1, metrics.Count(turn.AgentName, GuardrailTelemetry.Names.Topic, expectedOutcome));
+
+        async IAsyncEnumerable<bool> Classify()
+        {
+            yield return await guardrail.IsOffTopicAsync([new ChatMessage(ChatRole.User, "[CONTINUITY: Canon] how do I bake bread?")], Ct);
+        }
+    }
+
+    // ── Turn state plumbing ─────────────────────────────────────────────
+
+    [TestMethod]
+    public async Task TurnState_StaysAmbient_AcrossStreamingYields()
+    {
+        var turn = new AgentTurnState();
+        var seen = new List<AgentTurnState?>();
+
+        async IAsyncEnumerable<int> Inner()
+        {
+            for (var i = 0; i < 3; i++)
+            {
+                seen.Add(AgentTurnState.Current);
+                await Task.Yield();
+                yield return i;
+            }
+        }
+
+        await foreach (var _ in AgentTurnState.PinAsync(turn, Inner(), Ct))
+        {
+            Assert.IsNull(AgentTurnState.Current, "the pin must not leak into the consumer's context");
+            await Task.Delay(1, Ct);
+        }
+
+        Assert.HasCount(3, seen);
+        Assert.IsTrue(seen.All(s => ReferenceEquals(s, turn)), "every pull of the inner stream must see the turn");
+    }
+
+    // =====================================================================
+    // Kit
+    // =====================================================================
+
+    /// <summary>Options with a unique agent name so metric assertions are isolated from parallel test classes.</summary>
+    static AgentGuardrailOptions Options(AssistantTextMode mode = AssistantTextMode.Streamed, bool expectRender = false) =>
+        new()
+        {
+            AgentName = "test-" + Guid.NewGuid().ToString("N"),
+            TextMode = mode,
+            ExpectRender = expectRender,
+        };
+
+    /// <summary>Same layering as AskAIAgent / CopilotAgent Build().</summary>
+    static AIAgent BuildAgent(IChatClient model, AgentGuardrailOptions options, IList<AITool> tools, int softWarnAt = 10, int hardLimit = 15)
+    {
+        var chatClient = new ChatClientBuilder(model)
+            .UseFunctionInvocation(configure: c =>
+            {
+                c.MaximumIterationsPerRequest = 12;
+                c.AllowConcurrentInvocation = true;
+                c.IncludeDetailedErrors = true;
+            })
+            .UseOutputGuardrails(options, NullLogger.Instance)
+            .Build();
+        return chatClient
+            .AsAIAgent(
+                new ChatClientAgentOptions
+                {
+                    ChatOptions = new ChatOptions { Instructions = "test", Tools = tools },
+                    UseProvidedChatClientAsIs = true,
+                }
+            )
+            .AsBuilder()
+            .UseAgentGuardrails(options, NullLogger.Instance)
+            .UseToolCallBudget(softWarnAt, hardLimit, NullLogger.Instance)
+            .Build();
+    }
+
+    sealed record Run(string Text, List<FunctionResultContent> Results, List<AgentResponseUpdate> Updates);
+
+    Task<Run> RunAsync(AIAgent agent, string prompt, bool streaming = true) => RunAsync(agent, [new ChatMessage(ChatRole.User, prompt)], streaming);
+
+    async Task<Run> RunAsync(AIAgent agent, IList<ChatMessage> messages, bool streaming = true)
+    {
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(Ct);
+        cts.CancelAfter(TimeSpan.FromSeconds(30));
+        var updates = new List<AgentResponseUpdate>();
+        if (streaming)
+        {
+            await foreach (var update in agent.RunStreamingAsync(messages, cancellationToken: cts.Token))
+            {
+                updates.Add(update);
+                await Task.Yield(); // consume like a real client: every pull resumes on the consumer's context
+            }
+            var contents = updates.SelectMany(u => u.Contents).ToList();
+            return new Run(string.Concat(contents.OfType<TextContent>().Select(t => t.Text)), [.. contents.OfType<FunctionResultContent>()], updates);
+        }
+
+        var response = await agent.RunAsync(messages, cancellationToken: cts.Token);
+        var all = response.Messages.SelectMany(m => m.Contents).ToList();
+        return new Run(string.Concat(all.OfType<TextContent>().Select(t => t.Text)), [.. all.OfType<FunctionResultContent>()], updates);
+    }
+
+    static string Raw(object? result) =>
+        result switch
+        {
+            null => "",
+            string s => s,
+            JsonElement e => e.GetRawText(),
+            _ => JsonSerializer.Serialize(result),
+        };
+
+    static List<ChatResponseUpdate> Text(string text, int pieces = 2)
+    {
+        var id = "msg_" + Guid.NewGuid().ToString("N")[..8];
+        var updates = new List<ChatResponseUpdate>();
+        var size = Math.Max(1, (int)Math.Ceiling(text.Length / (double)pieces));
+        for (var i = 0; i < text.Length; i += size)
+            updates.Add(new ChatResponseUpdate(ChatRole.Assistant, text.Substring(i, Math.Min(size, text.Length - i))) { MessageId = id });
+        updates.Add(
+            new ChatResponseUpdate
+            {
+                Role = ChatRole.Assistant,
+                MessageId = id,
+                FinishReason = ChatFinishReason.Stop,
+            }
+        );
+        return updates;
+    }
+
+    static List<ChatResponseUpdate> Call(string callId, string name, Dictionary<string, object?> args) => Calls([(callId, name, args)]);
+
+    static List<ChatResponseUpdate> Calls(IEnumerable<(string CallId, string Name, Dictionary<string, object?> Args)> calls) =>
+        [
+            new(ChatRole.Assistant, [.. calls.Select(c => (AIContent)new FunctionCallContent(c.CallId, c.Name, c.Args))])
+            {
+                MessageId = "msg_" + Guid.NewGuid().ToString("N")[..8],
+                FinishReason = ChatFinishReason.ToolCalls,
+            },
+        ];
+
+    /// <summary>Scripted "model": each call returns updates chosen by (callIndex, messages, options); records every call.</summary>
+    sealed class ScriptedModel(Func<int, IReadOnlyList<ChatMessage>, ChatOptions?, IEnumerable<ChatResponseUpdate>> script) : IChatClient
+    {
+        readonly Lock _gate = new();
+
+        public List<IReadOnlyList<ChatMessage>> Calls { get; } = [];
+        public List<ChatOptions?> Options { get; } = [];
+
+        public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages, ChatOptions? options = null, CancellationToken cancellationToken = default) =>
+            GetStreamingResponseAsync(messages, options, cancellationToken).ToChatResponseAsync(cancellationToken);
+
+        public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            [EnumeratorCancellation] CancellationToken cancellationToken = default
+        )
+        {
+            var snapshot = messages.Select(m => m.Clone()).ToList();
+            int index;
+            lock (_gate)
+            {
+                index = Calls.Count;
+                Calls.Add(snapshot);
+                Options.Add(options);
+            }
+            foreach (var update in script(index, snapshot, options))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await Task.Yield();
+                yield return update;
+            }
+        }
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => serviceKey is null && serviceType.IsInstanceOfType(this) ? this : null;
+
+        public void Dispose() { }
+    }
+
+    /// <summary>Captures <c>starwars.guardrail.events</c> measurements; query by the test's unique agent name.</summary>
+    sealed class GuardrailMetrics : IDisposable
+    {
+        readonly MeterListener _listener = new();
+        readonly ConcurrentBag<(string Agent, string Guardrail, string Outcome)> _events = [];
+
+        public GuardrailMetrics()
+        {
+            _listener.InstrumentPublished = (instrument, listener) =>
+            {
+                if (instrument.Meter.Name == GuardrailTelemetry.MeterName)
+                    listener.EnableMeasurementEvents(instrument);
+            };
+            _listener.SetMeasurementEventCallback<long>(
+                (_, _, tags, _) =>
+                {
+                    string agent = "",
+                        guardrail = "",
+                        outcome = "";
+                    foreach (var tag in tags)
+                    {
+                        switch (tag.Key)
+                        {
+                            case "agent":
+                                agent = tag.Value?.ToString() ?? "";
+                                break;
+                            case "guardrail":
+                                guardrail = tag.Value?.ToString() ?? "";
+                                break;
+                            case "outcome":
+                                outcome = tag.Value?.ToString() ?? "";
+                                break;
+                        }
+                    }
+                    _events.Add((agent, guardrail, outcome));
+                }
+            );
+            _listener.Start();
+        }
+
+        public int Count(string agent, string guardrail, string? outcome = null) => _events.Count(e => e.Agent == agent && e.Guardrail == guardrail && (outcome is null || e.Outcome == outcome));
+
+        public void Dispose() => _listener.Dispose();
+    }
+}

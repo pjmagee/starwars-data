@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
+using StarWarsData.Services.AI.Guardrails;
 
 namespace StarWarsData.Services;
 
@@ -19,14 +20,18 @@ namespace StarWarsData.Services;
 /// end-of-turn summary at Information level: "Run summary — N tool calls: name1, name2, ...".
 /// This gives observability into the tool-call sequence without requiring Debug-level logging
 /// of every individual call.
+///
+/// The counters live on the shared <see cref="AgentTurnState"/> (ADR-014), which is thread-safe
+/// (tools run concurrently) and stays pinned across streaming yields. Before spec 046 the
+/// counter was a plain <c>AsyncLocal</c> assigned once inside the streaming iterator: it was
+/// rolled back after the first yielded update, so on streaming runs — the only kind production
+/// serves — neither the hard limit nor the duplicate-render guard ever fired.
 /// </summary>
 public sealed class ToolCallBudgetMiddleware
 {
     readonly int _softWarnAt;
     readonly int _hardLimit;
     readonly ILogger _logger;
-
-    static readonly AsyncLocal<RunCounter?> CurrentRun = new();
 
     public ToolCallBudgetMiddleware(int softWarnAt, int hardLimit, ILogger logger)
     {
@@ -40,25 +45,27 @@ public sealed class ToolCallBudgetMiddleware
     }
 
     /// <summary>
-    /// Agent-run middleware (non-streaming): resets the AsyncLocal counter, runs the inner
+    /// Agent-run middleware (non-streaming): joins (or opens) the turn, runs the inner
     /// agent, then logs a summary of the tool-call sequence and total count.
     /// </summary>
     public async Task<AgentResponse> RunAsync(IEnumerable<ChatMessage> messages, AgentSession? session, AgentRunOptions? options, AIAgent innerAgent, CancellationToken cancellationToken)
     {
-        CurrentRun.Value = new RunCounter();
+        var turn = AgentTurnState.GetOrCreate(out _);
+        turn.ToolCallHardLimit = _hardLimit;
         try
         {
             return await innerAgent.RunAsync(messages, session, options, cancellationToken);
         }
         finally
         {
-            LogRunSummary();
+            LogRunSummary(turn);
         }
     }
 
     /// <summary>
     /// Agent-run middleware (streaming): same as <see cref="RunAsync"/> but for streaming runs.
-    /// Logs the summary after the response stream completes.
+    /// The turn is re-pinned on every pull (<see cref="AgentTurnState.PinAsync{T}"/>) so the
+    /// counters survive the yields. Logs the summary after the response stream completes.
     /// </summary>
     public async IAsyncEnumerable<AgentResponseUpdate> RunStreamingAsync(
         IEnumerable<ChatMessage> messages,
@@ -68,36 +75,32 @@ public sealed class ToolCallBudgetMiddleware
         [EnumeratorCancellation] CancellationToken cancellationToken
     )
     {
-        CurrentRun.Value = new RunCounter();
+        var turn = AgentTurnState.Current ?? new AgentTurnState();
+        turn.ToolCallHardLimit = _hardLimit;
         try
         {
-            await foreach (var update in innerAgent.RunStreamingAsync(messages, session, options, cancellationToken))
+            await foreach (var update in AgentTurnState.PinAsync(turn, innerAgent.RunStreamingAsync(messages, session, options, cancellationToken), cancellationToken))
             {
                 yield return update;
             }
         }
         finally
         {
-            LogRunSummary();
+            LogRunSummary(turn);
         }
     }
 
-    void LogRunSummary()
+    void LogRunSummary(AgentTurnState turn)
     {
-        var counter = CurrentRun.Value;
-        if (counter is null || counter.Count == 0)
+        var (count, calls, renders) = turn.BudgetSnapshot();
+        if (count == 0 || !turn.TryClaimSummary())
             return;
 
         // Guard the string.Join cost — Info-level logs are typically enabled but be defensive.
         if (!_logger.IsEnabled(LogLevel.Information))
             return;
 
-        _logger.LogInformation(
-            "ToolCallBudget: run summary — {Count} tool call(s): [{Calls}]. Render tools: [{Renders}]",
-            counter.Count,
-            string.Join(", ", counter.Calls),
-            string.Join(", ", counter.RenderToolsUsed)
-        );
+        _logger.LogInformation("ToolCallBudget: run summary — {Count} tool call(s): [{Calls}]. Render tools: [{Renders}]", count, calls, renders);
     }
 
     public async ValueTask<object?> InvokeAsync(
@@ -107,10 +110,10 @@ public sealed class ToolCallBudgetMiddleware
         CancellationToken cancellationToken
     )
     {
-        var counter = CurrentRun.Value ??= new RunCounter();
-        var count = ++counter.Count;
+        // Outside an agent run (a tool invoked directly) there is no turn; count against a throwaway one.
+        var turn = AgentTurnState.Current ?? new AgentTurnState();
         var name = context.Function.Name;
-        counter.Calls.Add(name);
+        var count = turn.RegisterToolCall(name);
 
         // Duplicate render guard: every visualization render tool is expected to be called at most
         // once per agent run. A second call with the same render_* name means the model is looping
@@ -119,9 +122,10 @@ public sealed class ToolCallBudgetMiddleware
         // still allowed together because each is keyed separately in the HashSet.
         if (name.StartsWith("render_", StringComparison.Ordinal))
         {
-            if (!counter.RenderToolsUsed.Add(name))
+            if (!turn.TryMarkRender(name))
             {
-                _logger.LogWarning("ToolCallBudget: duplicate render tool {ToolName} blocked at call #{Count}. Calls so far: {Calls}", name, count, string.Join(",", counter.Calls));
+                _logger.LogWarning("ToolCallBudget: duplicate render tool {ToolName} blocked at call #{Count}. Calls so far: {Calls}", name, count, turn.BudgetSnapshot().Calls);
+                GuardrailTelemetry.Record(null, GuardrailTelemetry.Names.ToolBudget, "duplicate_render", name, turn: turn);
                 context.Terminate = true;
                 // Wrap the short-circuit value in a POCO so the AGUI hosting layer takes its
                 // structured JSON serialization path (SerializeResultContent line 7230). A raw
@@ -135,19 +139,16 @@ public sealed class ToolCallBudgetMiddleware
 
         if (count > _hardLimit)
         {
-            _logger.LogWarning(
-                "ToolCallBudget: hard limit {Limit} exceeded by call to {ToolName}. Terminating function loop. Calls so far: {Calls}",
-                _hardLimit,
-                name,
-                string.Join(",", counter.Calls)
-            );
+            _logger.LogWarning("ToolCallBudget: hard limit {Limit} exceeded by call to {ToolName}. Terminating function loop. Calls so far: {Calls}", _hardLimit, name, turn.BudgetSnapshot().Calls);
+            GuardrailTelemetry.Record(null, GuardrailTelemetry.Names.ToolBudget, "hard_limit", name, turn: turn);
             context.Terminate = true;
             return new BlockedResult($"Tool call budget exceeded ({_hardLimit}). The agent must answer with what it already has.");
         }
 
         if (count == _softWarnAt)
         {
-            _logger.LogWarning("ToolCallBudget: soft threshold {Threshold} reached at {ToolName}. Calls so far: {Calls}", _softWarnAt, name, string.Join(",", counter.Calls));
+            _logger.LogWarning("ToolCallBudget: soft threshold {Threshold} reached at {ToolName}. Calls so far: {Calls}", _softWarnAt, name, turn.BudgetSnapshot().Calls);
+            GuardrailTelemetry.Record(null, GuardrailTelemetry.Names.ToolBudget, "soft_threshold", name, turn: turn);
         }
 
         _logger.LogDebug("ToolCall #{Count}: {ToolName}", count, name);
@@ -193,6 +194,7 @@ public sealed class ToolCallBudgetMiddleware
             var inner = ex is System.Reflection.TargetInvocationException { InnerException: { } tie } ? tie : ex;
             if (name.StartsWith("render_", StringComparison.Ordinal))
             {
+                GuardrailTelemetry.Record(null, GuardrailTelemetry.Names.ToolBudget, "render_failed", name, turn: turn);
                 context.Terminate = true;
                 return new BlockedResult(
                     $"The {name} tool could not render the arguments provided ({inner.Message}). "
@@ -209,17 +211,15 @@ public sealed class ToolCallBudgetMiddleware
         return result;
     }
 
-    sealed class RunCounter
-    {
-        public int Count;
-        public List<string> Calls { get; } = [];
-        public HashSet<string> RenderToolsUsed { get; } = [];
-    }
-
     // POCO wrapper so middleware short-circuit results serialize as JSON on the AGUI wire.
     // See Design-041 root-cause notes: a raw-string FunctionResultContent.Result is written
     // unquoted by AGUI hosting and breaks AGUIChatClient's JsonElement parser.
-    sealed record BlockedResult(string Message);
+    // `Blocked` is always true: the Ask page checks it so a short-circuited render_* result is
+    // shown in the tool breadcrumb but never turned into an (empty) visualization.
+    sealed record BlockedResult(
+        [property: System.Text.Json.Serialization.JsonPropertyName("message")] string Message,
+        [property: System.Text.Json.Serialization.JsonPropertyName("blocked")] bool Blocked = true
+    );
 }
 
 public static class ToolCallBudgetExtensions

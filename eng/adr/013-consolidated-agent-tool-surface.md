@@ -41,7 +41,7 @@ Assembled in one place — `AgentToolCatalog.BuildAskTools` / `BuildCopilotTools
 | `get_page` | Ask | **Fallback**: raw infobox rows of one page | `get_page_by_id`, `get_page_property` |
 | `render_table`, `render_data_table`, `render_chart`, `render_graph`, `render_path`, `render_family_tree`, `render_timeline`, `render_infobox`, `render_markdown`, `render_aurebesh` | Ask | UI descriptors — signatures and descriptor JSON unchanged (wire contract with `Ask.razor`); descriptions tightened | unchanged |
 
-Ask: **23 tools, 7,976 schema tokens** (was 51 / 22,632, −65%). Copilot: **11 tools, 3,475** (was 30 / 11,397, −70%). Client-side page-control and `sp4_*` tools, and the MongoDB MCP tools (spec 046 Track A), are outside this decision.
+Ask: **23 tools, 7,976 schema tokens** (was 51 / 22,632, −65%). Copilot: **11 tools, 3,475** (was 30 / 11,397, −70%). Client-side page-control and `sp4_*` tools, and the MongoDB MCP tools (spec 046 Track A, [ADR-014](014-agent-pre-post-hooks-and-output-guardrails.md)), are outside this decision.
 
 `ToolNames.cs` stays the single source of tool names.
 
