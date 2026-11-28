@@ -1,12 +1,11 @@
 @page "/search"
+@using static StarWarsData.Frontend.Components.Shared.KnowledgeGraphFormatters
 @using System.Text.Json
 @using System.Text.Json.Serialization
 @using System.Web
 @inject IHttpClientFactory HttpClientFactory
-@inject GlobalFilterService GlobalFilterService
 @inject ISnackbar Snackbar
-@inject PageContextService PageContext
-@implements IDisposable
+@inherits FilterAwarePage
 
 <PageTitle>Search — Star Wars Data</PageTitle>
 <HeadContent>
@@ -199,7 +198,6 @@
 
     protected override async Task OnInitializedAsync()
     {
-        GlobalFilterService.OnChange += OnGlobalFilterChanged;
         await LoadEntityTypes();
         PublishPageContext();
     }
@@ -296,8 +294,6 @@
         }
     }
 
-    private void OnGlobalFilterChanged() => InvokeAsync(StateHasChanged);
-
     private static Color ScoreColor(double score) => score switch
     {
         >= 0.8 => Color.Success,
@@ -306,22 +302,10 @@
         _ => Color.Default,
     };
 
-    private static string FormatTypeName(string type) => type switch
-    {
-        "CelestialBody" => "Planet / Body",
-        _ => System.Text.RegularExpressions.Regex.Replace(type, "(?<!^)([A-Z])", " $1"),
-    };
-
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNameCaseInsensitive = true,
     };
-
-    public void Dispose()
-    {
-        PageContext.Clear();
-        GlobalFilterService.OnChange -= OnGlobalFilterChanged;
-    }
 
     record SearchResponse(
         [property: JsonPropertyName("query")] string Query,

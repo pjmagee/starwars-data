@@ -1,8 +1,6 @@
 @page "/tables"
 @inject IHttpClientFactory HttpClientFactory
-@inject GlobalFilterService GlobalFilterService
-@inject PageContextService PageContext
-@implements IDisposable
+@inherits FilterAwarePage
 
 <PageTitle>Data Tables — Star Wars Data</PageTitle>
 <HeadContent>
@@ -123,7 +121,6 @@ else
 
     protected override async Task OnInitializedAsync()
     {
-        GlobalFilterService.OnChange += OnGlobalFilterChanged;
         string[]? categories = (await Http.GetFromJsonAsync<string[]>("Categories"))!;
         _categories = categories.OrderBy(x => x).ToArray();
         PublishPageContext();
@@ -137,19 +134,10 @@ else
         PageContext.Set(new PageContext(Page: "tables", Extras: extras));
     }
 
-    private async void OnGlobalFilterChanged()
+    protected override async Task OnGlobalFilterChangedAsync()
     {
-        await InvokeAsync(async () =>
-        {
-            if (_grid is not null)
-                await _grid.ReloadServerData();
-        });
-    }
-
-    public void Dispose()
-    {
-        PageContext.Clear();
-        GlobalFilterService.OnChange -= OnGlobalFilterChanged;
+        if (_grid is not null)
+            await _grid.ReloadServerData();
     }
 
     private async Task<GridData<Infobox>> ServerReload(GridState<Infobox> state, CancellationToken ct)

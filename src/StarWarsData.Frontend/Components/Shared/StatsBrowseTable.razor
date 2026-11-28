@@ -1,0 +1,79 @@
+@typeparam TDto where TDto : IRecentArticleRow
+@inject IHttpClientFactory HttpClientFactory
+
+@* Design-037 / ADR-009: shared shell for the public, read-only /activity browse pages.
+   Global-filter exempt by design (infrastructure figures, not content). The common
+   Article / Page ID / Realm columns render here; pages supply their variant columns. *@
+<MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="my-4 px-4">
+
+    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-4">
+        <MudIcon Icon="@Icon" Size="Size.Large" Color="Color.Tertiary" />
+        <MudStack Spacing="0">
+            <MudText Typo="Typo.h5">@Title</MudText>
+            <MudText Typo="Typo.body2" Color="Color.Secondary">@Subtitle</MudText>
+        </MudStack>
+        <MudSpacer />
+        <MudButton Variant="Variant.Text" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.ChevronLeft" Href="/activity">Back to activity</MudButton>
+    </MudStack>
+
+    <MudPaper Outlined="true" Class="pa-2">
+        <MudTable T="TDto" ServerData="LoadAsync" Dense="true" Hover="true"
+                  Breakpoint="Breakpoint.Sm" RowsPerPage="25">
+            <HeaderContent>
+                <MudTh>Article</MudTh>
+                <MudTh Style="width:90px">Page ID</MudTh>
+                <MudTh Style="width:90px">Realm</MudTh>
+                @HeaderContent
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="Article">
+                    <MudLink Href="@context.WikiUrl" Target="_blank" Typo="Typo.body2">@context.Title</MudLink>
+                </MudTd>
+                <MudTd DataLabel="Page ID">@context.PageId</MudTd>
+                <MudTd DataLabel="Realm"><ContinuityBadge Continuity="@context.Continuity" /></MudTd>
+                @RowContent(context)
+            </RowTemplate>
+            <NoRecordsContent>
+                <MudText Typo="Typo.body2" Color="Color.Secondary">@NoRecordsText</MudText>
+            </NoRecordsContent>
+            <LoadingContent>
+                <MudText Typo="Typo.body2" Color="Color.Secondary">Loading…</MudText>
+            </LoadingContent>
+            <PagerContent>
+                <MudTablePager PageSizeOptions="new[] { 25, 50, 100 }" />
+            </PagerContent>
+        </MudTable>
+    </MudPaper>
+</MudContainer>
+
+@code {
+    /// <summary>API path accepting <c>skip</c>/<c>take</c> and returning <c>StatsPage&lt;TDto&gt;</c>, e.g. <c>api/stats/pages</c>.</summary>
+    [Parameter, EditorRequired] public string Endpoint { get; set; } = null!;
+    [Parameter, EditorRequired] public string Icon { get; set; } = null!;
+    [Parameter, EditorRequired] public string Title { get; set; } = null!;
+    [Parameter] public string? Subtitle { get; set; }
+    [Parameter] public string NoRecordsText { get; set; } = "No records.";
+    [Parameter, EditorRequired] public RenderFragment HeaderContent { get; set; } = null!;
+    [Parameter, EditorRequired] public RenderFragment<TDto> RowContent { get; set; } = null!;
+
+    HttpClient Api => HttpClientFactory.CreateClient("StarWarsData");
+
+    async Task<TableData<TDto>> LoadAsync(TableState state, CancellationToken token)
+    {
+        try
+        {
+            var skip = state.Page * state.PageSize;
+            var result = await Api.GetFromJsonAsync<StatsPage<TDto>>($"{Endpoint}?skip={skip}&take={state.PageSize}", token);
+            return new TableData<TDto>
+            {
+                Items = result?.Items ?? [],
+                TotalItems = (int)Math.Min(result?.Total ?? 0, int.MaxValue),
+            };
+        }
+        catch
+        {
+            return new TableData<TDto> { Items = [], TotalItems = 0 };
+        }
+    }
+}

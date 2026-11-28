@@ -21,8 +21,20 @@ public sealed class CorpusStatsDto
     public DateTime SnapshotUtc { get; init; }
 }
 
+/// <summary>
+/// Columns shared by every Phase-2 read-only browse row (article link, page id, continuity).
+/// Lets the Frontend's generic <c>StatsBrowseTable&lt;TDto&gt;</c> render them once.
+/// </summary>
+public interface IRecentArticleRow
+{
+    int PageId { get; }
+    string Title { get; }
+    string WikiUrl { get; }
+    Continuity Continuity { get; }
+}
+
 /// <summary>A recently (re)synced wiki article. Public data only (titles are public Wookieepedia content).</summary>
-public sealed class RecentArticleDto
+public sealed class RecentArticleDto : IRecentArticleRow
 {
     public int PageId { get; init; }
     public string Title { get; init; } = "";
@@ -43,7 +55,7 @@ public sealed class RecentArticleDto
 /// shape is a plain index-backed <c>Find().Sort(createdAt desc).Limit</c> — no
 /// whole-collection <c>$group</c> (Design-037 / ADR-009 option b).
 /// </summary>
-public sealed class RecentChunkDto
+public sealed class RecentChunkDto : IRecentArticleRow
 {
     public int PageId { get; init; }
     public string Title { get; init; } = "";

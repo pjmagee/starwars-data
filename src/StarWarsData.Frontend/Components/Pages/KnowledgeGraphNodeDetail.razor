@@ -4,9 +4,7 @@
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
 @inject IDialogService DialogService
-@inject GlobalFilterService GlobalFilterService
-@inject PageContextService PageContext
-@implements IDisposable
+@inherits FilterAwarePage
 
 <PageTitle>@(_node?.Name ?? $"Node {NodeId}") — Knowledge Graph</PageTitle>
 <HeadContent>
@@ -153,11 +151,6 @@
 
     private HttpClient Api => HttpClientFactory.CreateClient("StarWarsData");
 
-    protected override void OnInitialized()
-    {
-        GlobalFilterService.OnChange += OnGlobalFilterChanged;
-    }
-
     protected override async Task OnParametersSetAsync()
     {
         if (_node?.Id == NodeId)
@@ -266,7 +259,7 @@
             Extras: extras));
     }
 
-    private async void OnGlobalFilterChanged()
+    protected override async Task OnGlobalFilterChangedAsync()
     {
         // A node's identity is invariant under continuity/realm filters, but its
         // edges + relationship labels are scoped to the filter — re-fetching the
@@ -276,10 +269,7 @@
         if (_node is null)
             return;
 
-        await InvokeAsync(async () =>
-        {
-            await LoadAsync();
-        });
+        await LoadAsync();
     }
 
     private NodeDetailPanel _panel = default!;
@@ -331,11 +321,5 @@
             _holocronRunning = false;
             StateHasChanged();
         }
-    }
-
-    public void Dispose()
-    {
-        PageContext.Clear();
-        GlobalFilterService.OnChange -= OnGlobalFilterChanged;
     }
 }
