@@ -12,7 +12,7 @@ namespace StarWarsData.Services.AI;
 /// Applies the reasoning-effort policy (ADR-012) to every model call that flows through it.
 ///
 /// <para><b>Fixed surfaces</b> (classifier, Holocron, character timelines) construct it with only a
-/// <c>surfaceDefault</c> — every call gets that effort ("none"/empty = nothing sent, request
+/// <c>surfaceDefault</c> — every call gets that effort (empty = nothing sent, model default, request
 /// unchanged).</para>
 ///
 /// <para><b>Interactive surfaces</b> (AskAI, Copilot) also pass an <see cref="IHttpContextAccessor"/>

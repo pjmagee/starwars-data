@@ -75,6 +75,8 @@ public sealed class CopilotAgent(
             // "Think harder" [EFFORT: x] tag only for authenticated/BYOK requests, clamped to
             // Settings.MaxRequestReasoningEffort. Inside FIC so every tool-loop iteration gets it.
             .Use(inner => new ReasoningEffortChatClient(inner, settings.CopilotReasoningEffort, httpContextAccessor, settings.MaxRequestReasoningEffort))
+            // Explicit service tier (ADR-012 amendment): Standard, not the project default (Priority).
+            .Use(inner => new ServiceTierChatClient(inner, settings.OpenAiServiceTier))
             .UseOpenTelemetry(configure: t => t.EnableSensitiveData = true)
             .Build();
 

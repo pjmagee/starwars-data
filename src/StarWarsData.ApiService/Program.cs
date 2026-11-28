@@ -78,6 +78,7 @@ builder
     // Default IChatClient (chat-title summarisation). Model from Settings.OpenAiModel (ADR-012).
     .AddSingleton<IChatClient>(sp =>
         new ChatClientBuilder(sp.GetRequiredService<OpenAIClient>().GetResponsesClient().AsIChatClient(sp.GetRequiredService<IOptions<SettingsOptions>>().Value.OpenAiModel))
+            .Use(c => new ServiceTierChatClient(c, sp.GetRequiredService<IOptions<SettingsOptions>>().Value.OpenAiServiceTier))
             .UseOpenTelemetry(configure: t => t.EnableSensitiveData = true)
             .Build()
     )

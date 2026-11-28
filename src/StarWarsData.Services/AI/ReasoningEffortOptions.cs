@@ -9,9 +9,11 @@ namespace StarWarsData.Services.AI;
 /// Responses adapter (<c>Microsoft.Extensions.AI.OpenAI</c>, <c>AsIChatClient</c> over
 /// <c>ResponsesClient</c>) translates that to <c>reasoning.effort</c> on the wire.
 ///
-/// Policy (ADR-012): <c>"none"</c> and empty/null both mean <b>do not send</b> — the request is
-/// byte-identical to the pre-#42 behaviour and the model default applies (<c>none</c> for the
-/// gpt-5.4 family). Unknown values are ignored (also "do not send").
+/// Policy (ADR-012, amended 2026-11-28): an explicit level — including <c>"none"</c> — is always
+/// sent as <c>reasoning.effort</c>. Empty/null means <b>model default</b>: nothing is sent and the
+/// request is byte-identical to an unwrapped client (the default is <c>none</c> for the gpt-5.4
+/// family but <c>medium</c> for gpt-6-luna / gpt-6.1-terra / gpt-5.6). Unknown values are ignored
+/// (also "not sent"). Note that some models reject <c>none</c> (gpt-6.2-sol).
 /// </summary>
 public static class ReasoningEffortOptions
 {
@@ -37,12 +39,13 @@ public static class ReasoningEffortOptions
     public static int Rank(string? value) => Normalize(value) is { } v ? Array.IndexOf(Levels, v) : -1;
 
     /// <summary>
-    /// Maps a level to the M.E.AI enum. Returns null for "none"/empty/unknown, meaning
-    /// "leave <see cref="ChatOptions.Reasoning"/> unset".
+    /// Maps a level to the M.E.AI enum. Returns null for empty/unknown, meaning
+    /// "leave <see cref="ChatOptions.Reasoning"/> unset" (model default).
     /// </summary>
     public static ReasoningEffort? ToReasoningEffort(string? value) =>
         Normalize(value) switch
         {
+            "none" => ReasoningEffort.None,
             "low" => ReasoningEffort.Low,
             "medium" => ReasoningEffort.Medium,
             "high" => ReasoningEffort.High,
@@ -52,8 +55,8 @@ public static class ReasoningEffortOptions
 
     /// <summary>
     /// Returns <paramref name="options"/> with <see cref="ChatOptions.Reasoning"/> set to
-    /// <paramref name="effort"/>. When the effort is "none"/empty/unknown the SAME instance is
-    /// returned untouched (possibly null) so the request is identical to today. Otherwise the
+    /// <paramref name="effort"/>. When the effort is empty/unknown the SAME instance is
+    /// returned untouched (possibly null) so the model default applies. Otherwise the
     /// options are cloned (never mutates a shared agent-level <see cref="ChatOptions"/>) and any
     /// existing <see cref="ReasoningOptions.Output"/> is preserved.
     /// </summary>
@@ -76,7 +79,8 @@ public static class ReasoningEffortOptions
     /// HIGHER than the default (a request can raise effort, never lower it).</item>
     /// <item>Anonymous (not allowed) requests and garbage values always get the default.</item>
     /// </list>
-    /// Returns the canonical level, or null when nothing should be sent.
+    /// Returns the canonical level (<c>"none"</c> included — it is sent), or null when nothing
+    /// should be sent (model default).
     /// </summary>
     public static string? Resolve(string? surfaceDefault, string? requested, bool elevationAllowed, string? max)
     {
@@ -88,8 +92,7 @@ public static class ReasoningEffortOptions
                 effective = Levels[reqRank];
         }
 
-        // "none" is "not sent" — see the class remarks.
-        return effective is "none" ? null : effective;
+        return effective;
     }
 
     /// <summary>True when <see cref="Resolve"/> would raise the effort above the surface default.</summary>

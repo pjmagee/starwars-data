@@ -45,13 +45,39 @@ public class SettingsOptions
 
     // ── Per-surface model + reasoning-effort policy (ADR-012, issue #42) ──
     // Reasoning-effort values: "none" | "low" | "medium" | "high" | "xhigh" (case-insensitive).
-    // "none" and empty/null BOTH mean "do not send reasoning.effort" — the request is
-    // byte-identical to the pre-#42 behaviour and the model's own default applies, which
-    // is `none` for the gpt-5.4 family. Revisit when switching to a model whose default
-    // effort is not `none` (e.g. gpt-6-luna defaults to `medium`) — see ADR-012.
+    // An explicit value — "none" included — is ALWAYS sent as reasoning.effort. Empty/null means
+    // "model default": nothing is sent (`none` for the gpt-5.4 family, `medium` for gpt-6-luna,
+    // gpt-6.1-terra and gpt-5.6). gpt-6.2-sol rejects "none". See ADR-012 (amended 2026-11-28).
+    //
+    // Service-tier values: "default" (Standard) | "flex" | "priority" (a.k.a. Fast) | "auto".
+    // Empty/null = not sent, i.e. `auto` = the OpenAI project's configured default tier.
 
     /// <summary>Model for the topic-guardrail classifier (always the server key, never BYOK).</summary>
     public string ClassifierModel { get; set; } = "gpt-5.4-mini";
+
+    /// <summary>
+    /// OpenAI <c>service_tier</c> for the interactive surfaces: AskAI, Copilot (incl. BYOK), the
+    /// topic-guardrail classifier and the ApiService default <c>IChatClient</c> (chat titles).
+    /// <c>"default"</c> = Standard pricing; it is sent explicitly because the project default had
+    /// been billing every request at Priority/Fast rates.
+    /// </summary>
+    public string? OpenAiServiceTier { get; set; } = "default";
+
+    /// <summary>
+    /// <c>service_tier</c> for Holocron enhancement + verifier calls (offline). <c>"flex"</c> bills at
+    /// Batch rates (50% off Standard) on models that still offer it; <c>ServiceTierChatClient</c> falls
+    /// back to <c>default</c> when Flex is unavailable (429/408) or not offered for the model (400).
+    /// </summary>
+    public string? HolocronServiceTier { get; set; } = "flex";
+
+    /// <summary><c>service_tier</c> for character-timeline generation (Phase 6, offline). See <see cref="HolocronServiceTier"/>.</summary>
+    public string? CharacterTimelineServiceTier { get; set; } = "flex";
+
+    /// <summary>
+    /// <c>service_tier</c> for the Admin default <c>IChatClient</c> — the weekly Ask-suggestions job
+    /// (<c>SuggestionAgent</c>, offline). See <see cref="HolocronServiceTier"/>.
+    /// </summary>
+    public string? SuggestionServiceTier { get; set; } = "flex";
 
     /// <summary>
     /// Embedding model used by article chunking (Phase 4) and semantic search queries.
@@ -67,23 +93,23 @@ public class SettingsOptions
     /// </summary>
     public int EmbeddingDimensions { get; set; } = 1536;
 
-    /// <summary>Default reasoning effort for the AskAI agent (<c>/kernel/stream</c>). "none" = not sent.</summary>
-    public string? AskReasoningEffort { get; set; } = "none";
+    /// <summary>Default reasoning effort for the AskAI agent (<c>/kernel/stream</c>). Empty = model default (not sent); "none" is sent.</summary>
+    public string? AskReasoningEffort { get; set; } = "";
 
-    /// <summary>Default reasoning effort for the Copilot agent (<c>/copilot/stream</c>). "none" = not sent.</summary>
-    public string? CopilotReasoningEffort { get; set; } = "none";
+    /// <summary>Default reasoning effort for the Copilot agent (<c>/copilot/stream</c>). Empty = model default (not sent); "none" is sent.</summary>
+    public string? CopilotReasoningEffort { get; set; } = "";
 
     /// <summary>
     /// Reasoning effort for the topic-guardrail classifier. Never raised by a "Think harder"
-    /// request. "none" = not sent.
+    /// request. Empty = model default (not sent); "none" is sent.
     /// </summary>
-    public string? ClassifierReasoningEffort { get; set; } = "none";
+    public string? ClassifierReasoningEffort { get; set; } = "";
 
-    /// <summary>Reasoning effort for Holocron enhancement + verifier calls. "none" = not sent.</summary>
-    public string? HolocronReasoningEffort { get; set; } = "none";
+    /// <summary>Reasoning effort for Holocron enhancement + verifier calls. Empty = model default (not sent); "none" is sent.</summary>
+    public string? HolocronReasoningEffort { get; set; } = "";
 
-    /// <summary>Reasoning effort for character-timeline generation (Phase 6). "none" = not sent.</summary>
-    public string? CharacterTimelineReasoningEffort { get; set; } = "none";
+    /// <summary>Reasoning effort for character-timeline generation (Phase 6). Empty = model default (not sent); "none" is sent.</summary>
+    public string? CharacterTimelineReasoningEffort { get; set; } = "";
 
     /// <summary>
     /// The effort the UI's "Think harder" toggle requests via the <c>[EFFORT: x]</c> envelope tag
