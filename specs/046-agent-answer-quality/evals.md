@@ -149,7 +149,7 @@ Scoring is pure and unit-tested ([`EvalScoring`](../../src/StarWarsData.Tests/In
 
 Known limits: answer checks are substring matches, so they catch a missing fact but not a wrong one; that is what the judge is for. The mislabeled-link check is a heuristic. Scripted page tools return the page's success strings, not real page state.
 
-**Environment limit: no vector index on `starwars-dev`.** `search.chunks` holds the article chunks (about 808k) but the dev database has no `chunks_vector_index` (checked 2026-11-28: `getSearchIndexes()` is empty), so `semantic_search` returns "No matching passages" for almost every query. That is true for the baseline and for every run since, so comparisons stay fair, but it inflates the absolute empty-result rate and the call count on why/how questions (the model retries, then falls back to `keyword_search`). `summary.md` lists empty results by tool so this share can be read off; build the index on dev (ETL phase 4) and re-baseline to get a true number.
+**Environment limit: no vector index on `starwars-dev`.** `search.chunks` holds the article chunks (about 808k) but the dev database has no `chunks_vector_index` (checked 2026-11-28: `listSearchIndexes` is empty, and `$vectorSearch` with a stored chunk's own vector returns nothing), so `semantic_search` returns "No matching passages" for every query. That is true for the baseline and for every run since, so comparisons stay fair, but it inflates the absolute empty-result rate and the call count on why/how questions (the model retries, then falls back to `keyword_search`). `summary.md` lists empty results by tool so this share can be read off; build the index on dev (ETL phase 4) and re-baseline to get a true number.
 
 ## Copilot trace persistence
 
