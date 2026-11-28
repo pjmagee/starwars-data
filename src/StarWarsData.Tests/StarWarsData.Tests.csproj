@@ -6,8 +6,7 @@
     <PackageReference Include="Microsoft.Agents.AI" Version="1.28.0" />
     <PackageReference Include="Microsoft.Agents.AI.Workflows" Version="1.28.0" />
     <PackageReference Include="Microsoft.Agents.AI.OpenAI" Version="1.28.0" />
-    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="10.11.1" />
-    <PackageReference Include="Microsoft.Extensions.Options" Version="10.0.15" />
+    <PackageReference Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.1" />
     <PackageReference Include="ModelContextProtocol" Version="1.4.2" />
     <PackageReference Include="MongoDB.Driver" Version="3.14.1" />
     <PackageReference Include="OpenAI" Version="2.15.0" />
@@ -16,7 +15,7 @@
     <!-- Test-only: AGUI wire-contract tests (Unit/AguiWireContractTests.cs) host the real
          AGUI server in-process and drive it with the same client the Frontend uses. -->
     <PackageReference Include="AGUI.Client" Version="1.0.1" />
-    <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="10.0.15" />
+    <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="11.0.0" />
   </ItemGroup>
   <ItemGroup>
     <!-- Frontend is a Blazor web app (not referenceable without dragging in its Program);

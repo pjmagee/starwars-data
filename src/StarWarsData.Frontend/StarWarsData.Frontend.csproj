@@ -17,8 +17,8 @@
     <!-- Direct pins: AGUI.Client 1.0.1 only requires Microsoft.Extensions.AI(.Abstractions) >= 10.6.0. Keep both on the
          same 10.11.x line as Microsoft.Agents.AI 1.28 in Services/ApiService so UseFunctionInvocation (M.E.AI) and the
          content types (Abstractions) don't drift apart. -->
-    <PackageReference Include="Microsoft.Extensions.AI" Version="10.11.1" />
-    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="10.11.1" />
+    <PackageReference Include="Microsoft.Extensions.AI" Version="11.0.1" />
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" Version="11.0.1" />
     <PackageReference Include="MudBlazor" Version="9.14.0" />
     <PackageReference Include="MudBlazor.Markdown" Version="9.12.0" />
   </ItemGroup>
