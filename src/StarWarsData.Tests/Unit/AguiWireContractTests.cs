@@ -30,7 +30,8 @@ namespace StarWarsData.Tests.Unit;
 /// JsonException on the client; second-turn failures when history carried
 /// reasoning content after a client/server version skew) and the server-side
 /// pieces that depend on the wire shape (<see cref="AguiEnvelopeParserMiddleware"/>,
-/// <see cref="ClientToolBridgeMiddleware"/>, Frontend <see cref="RateLimitMessageHandler"/>).
+/// Frontend <see cref="RateLimitMessageHandler"/>), plus the upstream mixed server/client
+/// tool invocation that replaced our former ClientToolBridgeMiddleware (scenario 3b).
 /// </summary>
 [TestClass]
 [TestCategory(TestTiers.Unit)]
@@ -117,7 +118,7 @@ public class AguiWireContractTests
     }
 
     // ---------------------------------------------------------------------
-    // 3. Frontend (client-side) tool round trip through ClientToolBridge
+    // 3. Frontend (client-side) tool round trip
     // ---------------------------------------------------------------------
 
     [TestMethod]
@@ -147,7 +148,7 @@ public class AguiWireContractTests
                 return Text($"All set ({DecodeJsonText(frc.Result)}).");
             }
         );
-        await using var host = await AguiTestHost.StartAsync(model, useClientToolBridge: true);
+        await using var host = await AguiTestHost.StartAsync(model);
 
         // Mirrors CopilotSidebar: AGUIChatClient wrapped with UseFunctionInvocation, tools per turn.
         var client = host.CreateAguiClient().AsBuilder().UseFunctionInvocation().Build();
@@ -163,16 +164,81 @@ public class AguiWireContractTests
         // Client serialises the local AIFunction's return value to JSON; server hands the model the
         // JSON text as a string (so a string result reaches the model JSON-quoted).
         Assert.AreEqual("highlighted n-42", DecodeJsonText(secondCallFrc.Result));
-        Assert.IsFalse(
-            model.Calls[1].SelectMany(m => m.Contents).OfType<FunctionResultContent>().Any(f => ResultAsString(f.Result).Contains(ClientToolBridgeMiddleware.Sentinel)),
-            "bridge sentinel leaked into history"
-        );
+        Assert.AreEqual(1, model.Calls[1].SelectMany(m => m.Contents).OfType<FunctionResultContent>().Count(), "only the browser's real result should reach the model");
 
         Assert.Contains("All set (highlighted n-42).", response.Text);
-        Assert.IsFalse(
-            response.Messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Any(f => ResultAsString(f.Result).Contains(ClientToolBridgeMiddleware.Sentinel)),
-            "bridge sentinel leaked to client"
+        Assert.AreEqual(1, response.Messages.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Count(f => f.CallId == "call_cli_1"), "client should see only its own local result");
+    }
+
+    // ---------------------------------------------------------------------
+    // 3b. Server tool + client tool in the SAME model iteration (the
+    //     "orphan FCC" bug: FunctionInvokingChatClient alone still stops on a
+    //     declaration-only tool without invoking siblings (verified through
+    //     M.E.AI 11.0.1). AGUI.Server 1.0.1 fixes it by wrapping client tools in
+    //     ApprovalRequiredAIFunction; our ClientToolBridgeMiddleware was removed.
+    // ---------------------------------------------------------------------
+
+    [TestMethod]
+    [DataRow(true, DisplayName = "one FCC per update (OpenAI adapter shape)")]
+    [DataRow(false, DisplayName = "both FCCs in one update")]
+    public async Task MixedServerAndClientToolCalls_SameIteration_AllCallsPaired(bool separateUpdates)
+    {
+        var serverInvocations = 0;
+        var serverTool = AIFunctionFactory.Create(
+            () =>
+            {
+                Interlocked.Increment(ref serverInvocations);
+                return "Tatooine: pageId 123";
+            },
+            "keyword_search",
+            "Search."
         );
+        var clientInvocations = 0;
+        var clientTool = AIFunctionFactory.Create(
+            (int pageId) =>
+            {
+                Interlocked.Increment(ref clientInvocations);
+                return $"navigated {pageId}";
+            },
+            "galaxy_map_navigate",
+            "Navigate the map."
+        );
+
+        var model = new ScriptedChatClient(
+            (call, msgs, _) =>
+            {
+                var all = msgs.SelectMany(m => m.Contents).ToList();
+                var hasCli = all.OfType<FunctionResultContent>().Any(f => f.CallId == "call_cli");
+                if (call == 0)
+                {
+                    var srv = new FunctionCallContent("call_srv", "keyword_search", new Dictionary<string, object?>());
+                    var cli = new FunctionCallContent("call_cli", "galaxy_map_navigate", new Dictionary<string, object?> { ["pageId"] = 123 });
+                    var id = "msg_" + Guid.NewGuid().ToString("N")[..8];
+                    return separateUpdates
+                        ? [new(ChatRole.Assistant, [srv]) { MessageId = id }, new(ChatRole.Assistant, [cli]) { MessageId = id, FinishReason = ChatFinishReason.ToolCalls }]
+                        : [new(ChatRole.Assistant, [srv, cli]) { MessageId = id, FinishReason = ChatFinishReason.ToolCalls }];
+                }
+                return hasCli ? Text("Done.") : Text("waiting for client tool");
+            }
+        );
+        await using var host = await AguiTestHost.StartAsync(model, serverTools: [serverTool]);
+
+        var client = host.CreateAguiClient().AsBuilder().UseFunctionInvocation().Build();
+        var response = await CollectAsync(client, [new(ChatRole.User, "take me to Tatooine")], new ChatOptions { Tools = [clientTool] }, Ct);
+
+        Assert.AreEqual(1, serverInvocations, "server tool must run exactly once on the server");
+        Assert.AreEqual(1, clientInvocations, "client tool must run exactly once in the browser");
+        Assert.Contains("Done.", response.Text);
+
+        // Every model call must see a fully paired history (OpenAI 400s on an orphan FCC:
+        // "No tool output found for function call call_X").
+        for (var i = 0; i < model.Calls.Count; i++)
+        {
+            var contents = model.Calls[i].SelectMany(m => m.Contents).ToList();
+            var fcc = contents.OfType<FunctionCallContent>().Select(f => f.CallId).ToHashSet();
+            var frc = contents.OfType<FunctionResultContent>().Select(f => f.CallId).ToHashSet();
+            Assert.IsTrue(fcc.SetEquals(frc), $"model call {i} saw unpaired tool calls: FCC=[{string.Join(",", fcc)}] FRC=[{string.Join(",", frc)}]");
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -193,7 +259,7 @@ public class AguiWireContractTests
                     _ => Text("Turn two answer."),
                 }
         );
-        await using var host = await AguiTestHost.StartAsync(model, serverTools: [serverTool], useClientToolBridge: true);
+        await using var host = await AguiTestHost.StartAsync(model, serverTools: [serverTool]);
 
         var client = host.CreateAguiClient();
         var history = new List<ChatMessage> { new(ChatRole.User, "[CONTINUITY:Canon] Tell me about Tatooine") };
@@ -360,7 +426,7 @@ public class AguiWireContractTests
         public CurrentRequestContext? LastRequestContext { get; private set; }
         public int RequestCount => _requestCount;
 
-        public static async Task<AguiTestHost> StartAsync(IChatClient model, IList<AITool>? serverTools = null, bool useClientToolBridge = false, bool rateLimit = false)
+        public static async Task<AguiTestHost> StartAsync(IChatClient model, IList<AITool>? serverTools = null, bool rateLimit = false)
         {
             var builder = WebApplication.CreateSlimBuilder();
             builder.WebHost.UseTestServer();
@@ -368,7 +434,7 @@ public class AguiWireContractTests
             builder.Services.AddAGUIServer();
             builder.Services.AddScoped<CurrentRequestContext>();
 
-            // Same shape as CopilotAgent/AskAIAgent: FIC (concurrent) → ChatClientAgent(as-is) → bridge outermost.
+            // Same shape as CopilotAgent/AskAIAgent: FIC (concurrent) → ChatClientAgent(as-is) → agent middleware.
             var chatClient = new ChatClientBuilder(model).UseFunctionInvocation(configure: c => c.AllowConcurrentInvocation = true).Build();
             AIAgent agent = chatClient.AsAIAgent(
                 new ChatClientAgentOptions
@@ -377,8 +443,8 @@ public class AguiWireContractTests
                     UseProvidedChatClientAsIs = true,
                 }
             );
-            if (useClientToolBridge)
-                agent = agent.AsBuilder().UseClientToolBridge(NullLogger.Instance).Build();
+            // Mirror CopilotAgent's function-level middleware (guardrail omitted: needs OpenAI).
+            agent = agent.AsBuilder().UseToolCallBudget(softWarnAt: 6, hardLimit: 10, logger: NullLogger.Instance).Build();
 
             var app = builder.Build();
             var host = new AguiTestHost(app);
