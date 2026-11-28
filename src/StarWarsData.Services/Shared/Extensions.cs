@@ -11,12 +11,4 @@ internal static class Extensions
             action(item);
         }
     }
-
-    public static void Do<T>(this IEnumerable<T> items, Action<T> action)
-    {
-        foreach (var item in items)
-        {
-            action(item);
-        }
-    }
 }

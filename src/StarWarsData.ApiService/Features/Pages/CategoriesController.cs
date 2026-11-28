@@ -14,7 +14,7 @@ public class CategoriesController(RecordService recordService) : ControllerBase
 
     // Allow categories that may contain slashes (e.g., template URLs)
     [HttpGet("{*category}")]
-    public async Task<PagedResult> Get(
+    public async Task<PagedResult<Infobox>> Get(
         string category,
         [FromQuery] QueryParams queryParams,
         [FromQuery] Continuity? continuity = null,
