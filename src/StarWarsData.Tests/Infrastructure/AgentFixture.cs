@@ -1,117 +1,68 @@
-using System.ClientModel;
-using Microsoft.Agents.AI;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Options;
-using MongoDB.Bson;
+using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Driver;
 using OpenAI;
-using StarWarsData.Models;
 using StarWarsData.Services;
 using StarWarsData.Services.AI;
-using StarWarsData.Services.AI.Agents;
+using StarWarsData.Tests.Infrastructure.Evals;
 
 namespace StarWarsData.Tests.Infrastructure;
 
 /// <summary>
-/// Lazy-initialized fixture that mirrors the production AI agent setup.
-/// Connects to a real MongoDB and uses real OpenAI — only the Agent test
-/// tier should call <see cref="EnsureInitializedAsync"/>.
+/// Lazy-initialized fixture for the Agent test tier. Real MongoDB (<c>starwars-dev</c>) and real
+/// OpenAI — only Agent-tier tests should call <see cref="EnsureInitializedAsync"/>.
+/// <para>
+/// <b>Production parity (spec 046 FR-7).</b> This fixture no longer assembles its own copy of the
+/// agent. It boots the real ApiService in-process (<see cref="EvalHost"/>) and sends every prompt
+/// over the AG-UI wire with the client the browser uses, so a test exercises exactly what
+/// production serves: <c>AskAIAgent.Build()</c> from the production DI graph (the
+/// <c>AgentToolCatalog.BuildAskTools</c> surface, output guardrails and agent hooks, tool-call
+/// budget, topic guardrail, <c>ReasoningEffortChatClient</c> / <c>ServiceTierChatClient</c>, the
+/// shared AG-UI serializer options; MongoDB MCP read tools only when
+/// <c>Settings.AgentMongoReadToolsEnabled</c> is on, as in production) behind
+/// <c>AguiEnvelopeParserMiddleware</c>, so the <c>[CONTINUITY:]</c> envelope really sets the
+/// request's continuity. The previous hand-built copy had drifted (no MCP tools, no guardrail,
+/// <c>JsonSerializerOptions.Web</c>, <c>Temperature = 0</c>, envelope never parsed).
+/// </para>
 /// </summary>
 public static class AgentFixture
 {
-    private const string DefaultDatabaseName = "starwars-dev";
+    static readonly JsonSerializerOptions ArgsJson = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    static readonly SemaphoreSlim Lock = new(1, 1);
+    static EvalHost? _host;
+    static IChatClient? _evaluatorClient;
 
-    private static readonly SemaphoreSlim Lock = new(1, 1);
-    private static OpenAIClient? _openAiClient;
-    private static IMongoClient? _mongoClient;
-    private static IChatClient? _evaluatorClient;
-    private static IList<AITool>? _tools;
-    private static GraphRAGToolkit? _graphRag;
-    private static ComponentToolkit? _components;
+    /// <summary>The shared production-parity host (the in-process ApiService).</summary>
+    public static EvalHost Host => _host ?? throw new InvalidOperationException("AgentFixture not initialized — call EnsureInitializedAsync from [ClassInitialize]");
 
-    public static IMongoClient MongoClient => _mongoClient ?? throw new InvalidOperationException("AgentFixture not initialized — call EnsureInitializedAsync from [ClassInitialize]");
+    public static IMongoClient MongoClient => Host.Services.GetRequiredService<IMongoClient>();
+
+    /// <summary>The shared real OpenAI client (for eval tests that build their own surface client).</summary>
+    public static OpenAIClient OpenAiClient => Host.OpenAiClient;
+
+    public static string DatabaseName => Host.Settings.DatabaseName;
 
     public static IChatClient EvaluatorClient => _evaluatorClient ?? throw new InvalidOperationException("AgentFixture not initialized — call EnsureInitializedAsync from [ClassInitialize]");
 
-    public static IList<AITool> Tools => _tools ?? throw new InvalidOperationException("AgentFixture not initialized — call EnsureInitializedAsync from [ClassInitialize]");
+    public static Task EnsureInitializedAsync() => _host is not null ? Task.CompletedTask : InitializeCoreAsync();
 
-    public static GraphRAGToolkit GraphRAG => _graphRag ?? throw new InvalidOperationException("AgentFixture not initialized — call EnsureInitializedAsync from [ClassInitialize]");
-
-    public static ComponentToolkit Components => _components ?? throw new InvalidOperationException("AgentFixture not initialized — call EnsureInitializedAsync from [ClassInitialize]");
-
-    public static Task EnsureInitializedAsync()
-    {
-        if (_openAiClient is not null)
-            return Task.CompletedTask;
-        return InitializeCoreAsync();
-    }
-
-    private static async Task InitializeCoreAsync()
+    static async Task InitializeCoreAsync()
     {
         await Lock.WaitAsync();
         try
         {
-            if (_openAiClient is not null)
+            if (_host is not null)
                 return;
 
-            var apiKey = Environment.GetEnvironmentVariable("STARWARS_OPENAI_KEY")?.Trim() ?? throw new InvalidOperationException("STARWARS_OPENAI_KEY environment variable is required");
-
-            // Use the same MongoDB connection string the MCP server reads — single
-            // canonical env var across the project. Trimmed because Windows session
-            // vars sometimes carry a leading space that the MongoDB driver rejects
-            // as "Invalid scheme".
-            var mongoConnectionString = Environment.GetEnvironmentVariable("MDB_MCP_CONNECTION_STRING")?.Trim()
-                ?? throw new InvalidOperationException("MDB_MCP_CONNECTION_STRING environment variable is required (canonical MongoDB connection string, set in .mcp.json)");
-
-            if (string.IsNullOrEmpty(mongoConnectionString))
-                throw new InvalidOperationException("MDB_MCP_CONNECTION_STRING is empty after trimming");
-
-            var databaseName = DefaultDatabaseName;
-
-            var openAiClient = new OpenAIClient(new ApiKeyCredential(apiKey), new OpenAIClientOptions { NetworkTimeout = TimeSpan.FromMinutes(5) });
-            var mongoClient = new MongoClient(mongoConnectionString);
-            var settings = Options.Create(new SettingsOptions { DatabaseName = databaseName });
-
-            var kgService = new KnowledgeGraphQueryService(mongoClient, settings);
-
-            // Use the same real embedding model production wires up so semantic_search
-            // calls actually hit the Atlas vector index over real data instead of crashing
-            // (NoOp returned a 1-dim zero vector which the vector index rejects).
-            var embedder = openAiClient.GetEmbeddingClient(settings.Value.EmbeddingModel).AsIEmbeddingGenerator();
-            var semanticSearch = new SemanticSearchService(mongoClient, settings, embedder, NullLogger<SemanticSearchService>.Instance);
-            var graphRag = new GraphRAGToolkit(kgService, semanticSearch, mongoClient, databaseName);
-            var components = new ComponentToolkit();
-            var dataExplorer = new DataExplorerToolkit(mongoClient, settings);
-            var kgAnalytics = new KGAnalyticsToolkit(kgService, mongoClient, databaseName);
-
-            var pagesCollection = mongoClient.GetDatabase(databaseName).GetCollection<BsonDocument>(Collections.Pages);
-            var wikiSearchProvider = new StarWarsWikiSearchProvider(pagesCollection, NullLoggerFactory.Instance);
-
-            // Tests use Web defaults — the agent isn't served via AGUI so the shared
-            // hosting options aren't in play, but tools still need a JsonSerializerOptions
-            // for argument deserialization on complex parameter types.
-            var serializerOptions = System.Text.Json.JsonSerializerOptions.Web;
-
-            var tools = new List<AITool>();
-            tools.AddRange(components.AsAIFunctions(serializerOptions));
-            tools.AddRange(dataExplorer.AsAIFunctions(serializerOptions));
-            tools.AddRange(graphRag.AsAIFunctions(serializerOptions));
-            tools.AddRange(kgAnalytics.AsAIFunctions(serializerOptions));
-            AgentToolCatalog.AddKeywordSearch(tools, wikiSearchProvider, serializerOptions);
-
-            _openAiClient = openAiClient;
-            _mongoClient = mongoClient;
-            _components = components;
-            _graphRag = graphRag;
-            _tools = tools;
+            var host = await EvalHost.StartAsync();
             // The LLM judge is held constant across eval runs (EVAL_EVALUATOR_MODEL) so scores are
             // comparable when EVAL_MODEL changes; it always runs on the Standard tier.
-            _evaluatorClient = new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient(EvalMetrics.EvaluatorModel))
+            _evaluatorClient = new ChatClientBuilder(host.OpenAiClient.GetResponsesClient().AsIChatClient(EvalMetrics.EvaluatorModel))
                 .Use(c => new ServiceTierChatClient(c, EvalMetrics.ServiceTier))
                 .Build();
-            _openAiClientForEvals = openAiClient;
-            DatabaseName = databaseName;
+            _host = host;
         }
         finally
         {
@@ -119,29 +70,21 @@ public static class AgentFixture
         }
     }
 
-    public static string DatabaseName { get; private set; } = DefaultDatabaseName;
-
-    private static OpenAIClient? _openAiClientForEvals;
-
-    /// <summary>The shared real OpenAI client (for eval tests that build their own surface client).</summary>
-    public static OpenAIClient OpenAiClient => _openAiClientForEvals ?? throw new InvalidOperationException("AgentFixture not initialized — call EnsureInitializedAsync from [ClassInitialize]");
-
-    public static Task DisposeAsync()
+    public static async Task DisposeAsync()
     {
-        // No disposable resources held — real MongoClient and OpenAIClient
-        // do not own pooled connections that require explicit teardown here.
-        _openAiClient = null;
-        _mongoClient = null;
+        var host = Interlocked.Exchange(ref _host, null);
         _evaluatorClient = null;
-        _tools = null;
-        _graphRag = null;
-        _components = null;
-        return Task.CompletedTask;
+        if (host is not null)
+            await host.DisposeAsync();
     }
 
     /// <summary>
-    /// Run a prompt through the agent with function invocation and capture tool calls.
-    /// Creates a fresh chat client per call (captures are per-invocation) but reuses the shared OpenAI client.
+    /// Send one prompt to the Ask agent through the production pipeline and capture the tool calls
+    /// the browser would see. <paramref name="continuityPrefix"/> is the message envelope
+    /// (default: no continuity filter, auto render mode) — it is parsed server-side exactly as in
+    /// production, so <c>"[CONTINUITY: Canon] [PREFER: auto] "</c> genuinely filters.
+    /// Model / effort / tier come from the <c>EVAL_*</c> env vars (see <see cref="EvalMetrics"/>);
+    /// the defaults are production's <c>Settings</c>.
     /// </summary>
     public static async Task<ChatResponse> RunPrompt(
         string userMessage,
@@ -151,55 +94,62 @@ public static class AgentFixture
     )
     {
         await EnsureInitializedAsync();
-
-        // Model / effort / tier under test come from EVAL_* env vars (EvalMetrics); the defaults
-        // mirror production (Settings.OpenAiModel, model-default effort, Standard tier). Same
-        // layering as AskAIAgent: FIC → effort → tier → model.
-        var usage = new EvalMetrics.UsageAccumulator();
-        var chatClient = new ChatClientBuilder(_openAiClient!.GetResponsesClient().AsIChatClient(EvalMetrics.Model))
-            .UseFunctionInvocation(configure: c =>
-            {
-                c.MaximumIterationsPerRequest = 12;
-                c.AllowConcurrentInvocation = true;
-            })
-            .Use(capture.CreateMiddleware())
-            .Use(inner => new ReasoningEffortChatClient(inner, EvalMetrics.ReasoningEffort))
-            .Use(inner => new ServiceTierChatClient(inner, EvalMetrics.ServiceTier))
-            .Use(usage.Middleware)
-            .Build();
-
-        var agentOptions = new ChatClientAgentOptions
-        {
-            ChatOptions = new ChatOptions
-            {
-                Instructions = AskAIAgent.Instructions,
-                Tools = Tools,
-                Temperature = 0f,
-            },
-            UseProvidedChatClientAsIs = true,
-        };
-
-        var budgetLogger = NullLoggerFactory.Instance.CreateLogger("ToolCallBudget");
-        var agent = chatClient.AsAIAgent(agentOptions).AsBuilder().UseToolCallBudget(softWarnAt: 10, hardLimit: 15, logger: budgetLogger).Build();
+        var host = Host;
 
         var prefix = continuityPrefix ?? "[CONTINUITY: Both] [PREFER: auto] ";
+        var turnId = $"fixture/{testName}/{Guid.NewGuid():N}";
         var sw = System.Diagnostics.Stopwatch.StartNew();
+        string? error = null;
+        TurnUsage usage;
         try
         {
-            await agent.RunAsync([new ChatMessage(ChatRole.User, prefix + userMessage)]);
+            using var client = host.CreateClient(EvalSurface.Ask, turnId);
+            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            var updates = new List<ChatResponseUpdate>();
+            await foreach (var update in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, prefix + userMessage)], options: null, cts.Token))
+                updates.Add(update);
+
+            var response = updates.ToChatResponse();
+            var contents = response.Messages.SelectMany(m => m.Contents).ToList();
+            var results = contents.OfType<FunctionResultContent>().GroupBy(r => r.CallId).ToDictionary(g => g.Key, g => g.Last());
+            foreach (var call in contents.OfType<FunctionCallContent>().GroupBy(c => c.CallId).Select(g => g.Last()))
+            {
+                var args = JsonSerializer.Serialize(call.Arguments ?? new Dictionary<string, object?>(), ArgsJson);
+                capture.ToolCalls.Add(new ConversationCapture.ToolCallRecord(call.Name, args, results.TryGetValue(call.CallId, out var r) ? EvalRunner.ResultText(r.Result) : null));
+            }
+            var text = string.Concat(response.Messages.Where(m => m.Role == ChatRole.Assistant).Select(m => m.Text));
+            if (!string.IsNullOrWhiteSpace(text))
+                capture.FinalResponse = text;
+            if (contents.OfType<ErrorContent>().FirstOrDefault() is { } err)
+                error = err.Message;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            throw;
         }
         finally
         {
+            usage = host.Usage.Take(turnId);
             EvalMetrics.Record(
                 new
                 {
                     kind = "agent",
                     test = testName,
-                    model = EvalMetrics.Model,
-                    effort = EvalMetrics.ReasoningEffort ?? "",
-                    tier = EvalMetrics.ServiceTier,
+                    model = host.Settings.OpenAiModel,
+                    effort = host.Settings.AskReasoningEffort ?? "",
+                    tier = host.Settings.OpenAiServiceTier ?? "",
                     ms = sw.ElapsedMilliseconds,
-                    usage = usage.ToRecord(),
+                    usage = new
+                    {
+                        input = usage.ModelCalls.Sum(m => m.InputTokens),
+                        cachedInput = usage.ModelCalls.Sum(m => m.CachedInputTokens),
+                        output = usage.ModelCalls.Sum(m => m.OutputTokens),
+                        reasoning = usage.ModelCalls.Sum(m => m.ReasoningTokens),
+                        calls = usage.ModelCalls.Count,
+                        errors = error is null ? 0 : 1,
+                        lastError = error,
+                    },
                     tools = capture.ToolCalls.Select(t => t.Name).ToArray(),
                 }
             );
@@ -210,6 +160,7 @@ public static class AgentFixture
             // The real UI still renders plain assistant prose as markdown content even when the
             // model forgets to call an explicit render_* tool. Mirror that presentation fallback
             // in the test harness so routing assertions stay focused on the KG/tooling behavior.
+            // (The golden-set suite does NOT do this: it scores "render when expected" directly.)
             var fallbackContent = !string.IsNullOrWhiteSpace(capture.FinalResponse)
                 ? capture.FinalResponse
                 : capture.ToolCalls.LastOrDefault(t => !string.IsNullOrWhiteSpace(t.Result))?.Result ?? "Rendered results generated from the retrieved Star Wars data.";

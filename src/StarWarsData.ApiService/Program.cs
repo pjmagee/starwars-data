@@ -66,6 +66,7 @@ builder
     .AddScoped<StarWarsData.Services.AI.Agents.Holocron.HolocronVerifierService>()
     .AddScoped<StarWarsData.Services.AI.Agents.Holocron.HolocronEnhancementService>()
     .AddScoped<ChatSessionService>()
+    .AddSingleton<StarWarsData.Services.Chat.CopilotTraces.ICopilotTraceSink, StarWarsData.Services.Chat.CopilotTraces.MongoCopilotTraceSink>()
     .AddSingleton<GraphRAGToolkit>(sp =>
     {
         var settings = sp.GetRequiredService<IOptions<SettingsOptions>>().Value;
@@ -233,6 +234,11 @@ app.Use(
         await next();
     }
 );
+
+// Metadata-only trace of each Copilot request (tool sequence, counts, page, timings) for
+// answer-quality analysis — no message text, no user id. Observes via the buffered body and the
+// GenAI telemetry spans; it never touches the agent pipeline. Spec 046 FR-7.
+app.Use(StarWarsData.Services.Chat.CopilotTraces.CopilotTraceMiddleware.InvokeAsync);
 
 app.MapAGUIServer("/kernel/stream", app.Services.GetRequiredKeyedService<AIAgent>("ask-ai"));
 app.MapAGUIServer("/copilot/stream", app.Services.GetRequiredKeyedService<AIAgent>("copilot"));

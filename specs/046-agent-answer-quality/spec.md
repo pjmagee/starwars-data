@@ -34,6 +34,8 @@
 
 ## Success criteria (measured on the new eval suite vs baseline)
 
+How to run the suite and compare a change with the baseline: [evals.md](evals.md). Baseline numbers: [eval-baseline.md](eval-baseline.md).
+
 - Median tool calls/turn ≤ 3; p90 ≤ 6. Empty-result turns ≤ 10%.
 - Correct entity on first lookup ≥ 95% on the resolution set.
 - Render-when-expected ≥ 95%; leaked protocol text = 0; unverified links = 0.
@@ -46,6 +48,6 @@
 | Track | Scope | Depends on |
 |---|---|---|
 | A | FR-1, FR-2 (hooks, guardrails, MCP safety) | — |
-| B | FR-7 (evals, fixture parity, Copilot traces) | — |
+| B | FR-7 (evals, fixture parity, Copilot traces) — **done**: [evals.md](evals.md), baseline in [eval-baseline.md](eval-baseline.md) | — |
 | C | FR-3, FR-4, FR-5 (toolkits, resolver, consolidation, descriptions) — **built on `feat/046-c-tools`**: results in [research.md Part 3](research.md#part-3-track-c-results-2026-11-28), decision in [ADR-013](../../eng/adr/013-consolidated-agent-tool-surface.md) | — |
 | D | FR-6 (prompts, skills, optional tool search spike) | C, B |

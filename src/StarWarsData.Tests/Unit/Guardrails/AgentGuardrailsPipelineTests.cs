@@ -452,6 +452,36 @@ public class AgentGuardrailsPipelineTests
         }
     }
 
+    /// <summary>
+    /// The consolidated <c>search_pages</c> (ADR-013) returns one object: the rows in <c>pages</c>
+    /// plus a source line and, on a miss, discovery lists. Only rows mean raw text contributed.
+    /// </summary>
+    [TestMethod]
+    [DataRow(true, DisplayName = "search_pages returned pages → disclaimer")]
+    [DataRow(false, DisplayName = "search_pages miss with discovery lists → no disclaimer")]
+    public async Task RawPagesTool_ConsolidatedResultShape_IsJudgedByItsPagesList(bool hasData)
+    {
+        var pages = AIFunctionFactory.Create(
+            (string name) =>
+                hasData
+                    ? (object)new { pages = new[] { new { id = 5, name = "Dexter Jettster" } }, source = "raw wiki infobox text" }
+                    : new
+                    {
+                        pages = Array.Empty<object>(),
+                        source = "raw wiki infobox text",
+                        availableLabels = new[] { new { label = "Born", pageCount = 9 } },
+                        note = "No page has that value.",
+                    },
+            ToolNames.DataExplorer.SearchPages,
+            "Raw pages."
+        );
+        var model = new ScriptedModel((call, _, _) => call == 0 ? Call("c0", ToolNames.DataExplorer.SearchPages, new() { ["name"] = "Dexter" }) : Text("Dexter Jettster ran a diner."));
+
+        var run = await RunAsync(BuildAgent(model, Options(), [pages]), "dex?");
+
+        Assert.AreEqual(hasData, run.Text.Contains(AgentGuardrailOptions.RawPagesDisclaimer, StringComparison.Ordinal));
+    }
+
     // ── d. Render expected (Ask) ────────────────────────────────────────
 
     [TestMethod]
