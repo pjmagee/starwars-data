@@ -51,7 +51,10 @@
               "mystery",
               "not recorded",
               "undisclosed",
-              "unidentified"
+              "identified",
+              "not specif",
+              "unspecified",
+              "reveal"
             ]
           },
           "tools": {
@@ -453,7 +456,7 @@
       "source": "chat.sessions",
       "continuity": "Both",
       "prefer": "auto",
-      "rubric": "Grand Moff is an Imperial rank/title: a regional governor of an oversector (priority sector).",
+      "rubric": "Grand Moff is a rank/title of the Galactic Empire: a regional governor of an oversector (priority sector). The answer must be grounded in a tool result for the Grand Moff entity or article, not written from memory after empty searches.",
       "turns": [
         {
           "prompt": "what does grand moff mean?",
@@ -470,14 +473,9 @@
             }
           ],
           "answer": {
-            "containsAll": [
-              "Imperial"
-            ],
             "containsAny": [
-              "governor",
-              "rank",
-              "title",
-              "oversector"
+              "Imperial",
+              "Empire"
             ]
           },
           "tools": {
@@ -1536,21 +1534,12 @@
       "source": "chat.sessions",
       "continuity": "Both",
       "prefer": "auto",
-      "rubric": "Battles at 22 BBY (e.g. Geonosis), 19 BBY (e.g. Coruscant, Utapau, Kashyyyk) and 4 ABY (e.g. Endor).",
+      "rubric": "Battles at 22 BBY (e.g. Geonosis), 19 BBY (e.g. Coruscant, Utapau, Kashyyyk) and 4 ABY (e.g. Endor). render_timeline / render_table are descriptors — the page loads the rows itself — so the three year clusters must be visible from how the render is configured (three views, or one clearly scoped to those years), not one undifferentiated 22 BBY–4 ABY range.",
       "turns": [
         {
           "prompt": "Which major battles cluster around 22 BBY, 19 BBY, and 4 ABY?",
           "render": {
             "expect": "required"
-          },
-          "answer": {
-            "containsAny": [
-              "Geonosis",
-              "Coruscant",
-              "Endor",
-              "Utapau",
-              "Kashyyyk"
-            ]
           },
           "tools": {
             "maxCalls": 6

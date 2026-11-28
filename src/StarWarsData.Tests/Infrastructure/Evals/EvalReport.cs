@@ -100,6 +100,7 @@ public sealed record EvalSummary
     public int ContinuityFilteredTurns { get; init; }
     public int ContinuityViolationTurns { get; init; }
     public int ContinuityViolations { get; init; }
+    public int ContinuityResultLeakTurns { get; init; }
     public int ContinuityResultLeaks { get; init; }
     public int ContinuityArgOverrides { get; init; }
     public int FollowUpTurns { get; init; }
@@ -169,6 +170,7 @@ public sealed record EvalSummary
             ContinuityFilteredTurns = filtered.Count,
             ContinuityViolationTurns = filtered.Count(t => t.Turn.ContinuityViolationIds.Count > 0),
             ContinuityViolations = filtered.Sum(t => t.Turn.ContinuityViolationIds.Count),
+            ContinuityResultLeakTurns = filtered.Count(t => t.Turn.ContinuityResultLeaks > 0),
             ContinuityResultLeaks = filtered.Sum(t => t.Turn.ContinuityResultLeaks),
             ContinuityArgOverrides = filtered.Sum(t => t.Turn.ContinuityArgOverrides),
             FollowUpTurns = followUps.Count,
@@ -222,8 +224,9 @@ public sealed record EvalMetric(string Key, string Label, Func<EvalSummary, doub
         new("leakTurns", "Turns leaking protocol / envelope text", s => s.LeakTurns, false, "0", "0", v => v == 0),
         new("unverifiedLinkTurns", "Turns with unverified links / pageIds", s => s.UnverifiedLinkTurns, false, "0", "0", v => v == 0),
         new("mislabeledLinks", "Entity links pointing at the wrong pageId (heuristic)", s => s.MislabeledLinks, false, "0"),
-        new("continuityViolations", "Continuity violations (opposite-continuity ids cited)", s => s.ContinuityViolations, false, "0", "0", v => v == 0),
-        new("continuityResultLeaks", "Opposite-continuity items returned by tools (filtered cases)", s => s.ContinuityResultLeaks, false, "0"),
+        // Turn counts, not id counts: one chart with 150 references would otherwise swamp the metric.
+        new("continuityViolationTurns", "Filtered turns citing opposite-continuity entities", s => s.ContinuityViolationTurns, false, "0", "0", v => v == 0),
+        new("continuityResultLeakTurns", "Filtered turns where tools returned opposite-continuity entities", s => s.ContinuityResultLeakTurns, false, "0"),
         new("followUpPassRate", "Follow-up turns passing", s => s.FollowUpPassRate, true, "P0"),
         new("judgeMean", "LLM judge mean (1–5)", s => s.JudgeMean, true, "0.00", "no regression"),
         new("medianFirstCallInputTokens", "Prompt + tool-schema tokens / call (median first call)", s => s.MedianFirstCallInputTokens, false, "N0", "−40% vs baseline"),

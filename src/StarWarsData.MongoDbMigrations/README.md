@@ -140,6 +140,7 @@ mongosh "$MDB_MCP_CONNECTION_STRING" --quiet \
 | 0008 | `populate-kg-lineages` | Compute lineage closures on kg.nodes | No (clears+rebuilds) |
 | … | | *(0009–0018: see `migrations/`)* | |
 | 0019 | `correct-holocron-model-provenance` | Rewrite mislabelled Holocron `modelId` gpt-5.4 → gpt-5.4-mini with audit marker (ADR-012) | No (marked in place) |
+| 0020 | `create-copilot-traces-collection` | Create `chat.copilot_traces` (metadata-only Copilot traces, spec 046) with a TTL index on `expiresAt` + analysis indexes | No (additive) |
 
 ### Dependency order
 

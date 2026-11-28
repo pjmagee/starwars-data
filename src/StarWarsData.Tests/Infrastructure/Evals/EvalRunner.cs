@@ -169,12 +169,14 @@ public sealed class EvalRunner(EvalHost host)
     }
 
     /// <summary>
-    /// Read-only lookup of KG continuity for pageIds the output cites — the ground truth for the
-    /// "continuity respected" metric (a Canon answer must not cite Legends nodes).
+    /// Read-only lookup of KG continuity for pageIds the output cites or tools returned — the
+    /// ground truth for the "continuity respected" metrics (a Canon answer must not cite Legends
+    /// nodes, and Canon-filtered tools should not return them).
     /// </summary>
     public async Task<Dictionary<int, string>> ContinuityOfAsync(IEnumerable<int> pageIds, CancellationToken ct)
     {
-        var ids = pageIds.Distinct().ToList();
+        // Capped: a pathological turn can return thousands of ids; a sample is enough to show a leak.
+        var ids = pageIds.Distinct().Take(5000).ToList();
         var map = new Dictionary<int, string>();
         if (ids.Count == 0)
             return map;

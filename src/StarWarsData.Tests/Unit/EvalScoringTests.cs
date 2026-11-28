@@ -220,6 +220,8 @@ public class EvalScoringTests
     [DataRow("""[{"pageId":null,"error":"No entities found in knowledge graph."}]""", true)]
     [DataRow("""{"connected":false,"searchedHops":3,"note":"No connection found within 3 hops."}""", true)]
     [DataRow("No wiki pages found for that query.", true)]
+    [DataRow("\"[]\"", true)] // JSON text returned as a string, quoted once more
+    [DataRow("\"Navigated the galaxy map to [Tatooine].\"", false)]
     [DataRow("""{"markdown":"No wiki pages found for that query."}""", true)] // keyword_search's single-string wrapper
     [DataRow("""{"markdown":"## Star Wars Wiki Context\n### Tatooine\nNo moons were found by early surveys."}""", false)]
     [DataRow("""[{"pageId":452890,"name":"Yoda"}]""", false)]
@@ -271,6 +273,41 @@ public class EvalScoringTests
 
         var scores = EvalScoring.Score(c, [first, second]);
         Assert.IsEmpty(scores[1].UnverifiedLinks);
+    }
+
+    [TestMethod]
+    public void UnverifiedLinks_UrlsWithParenthesesAreMatchedWhole()
+    {
+        var score = One(
+            Case(new EvalTurn { Prompt = "q" }),
+            Trace(
+                "See [the clone](https://starwars.fandom.com/wiki/Darth_Vader_(clone)) and [another](https://starwars.fandom.com/wiki/Anakin_Skywalker_(clone)).",
+                Call("search_entities", """{"query":"Vader"}""", """[{"pageId":142282,"name":"Darth Vader (clone)","wikiUrl":"https://starwars.fandom.com/wiki/Darth_Vader_%28clone%29"}]""")
+            )
+        );
+
+        CollectionAssert.AreEqual(new[] { "https://starwars.fandom.com/wiki/Anakin_Skywalker_(clone)" }, score.UnverifiedLinks);
+    }
+
+    [TestMethod]
+    public void Continuity_ToolResultLeak_IsJudgedByKgContinuityNotByAFieldInTheResult()
+    {
+        // An aggregate result carries no "continuity" field at all — only source pageIds.
+        var trace = Trace(
+            "",
+            Call(
+                "count_nodes_by_property",
+                """{"entityType":"Battle","property":"Outcome"}""",
+                """{"results":[{"value":"Yuuzhan Vong victory","count":146,"sources":[{"pageId":156545,"title":"Attack on Gyndine"}]},{"value":"Rebel victory","count":50,"sources":[{"pageId":452305}]}]}"""
+            )
+        );
+        var map = new Dictionary<int, string> { [156545] = "Legends", [452305] = "Canon" };
+
+        var score = One(Case(new EvalTurn { Prompt = "q" }, "Canon"), trace, map);
+
+        Assert.AreEqual(1, score.ContinuityResultLeaks);
+        Assert.IsEmpty(score.ContinuityViolationIds, "nothing was cited, so nothing user-visible was violated");
+        CollectionAssert.AreEquivalent(new[] { 156545, 452305 }, EvalScoring.ResultPageIds(trace).ToArray());
     }
 
     [TestMethod]

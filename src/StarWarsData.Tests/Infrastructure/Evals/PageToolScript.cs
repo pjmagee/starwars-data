@@ -74,16 +74,14 @@ public sealed class PageToolScript(IReadOnlyDictionary<string, string>? override
             "knowledge_graph_open_node" => $"Opened the detail page for {(string.IsNullOrWhiteSpace(S("name")) ? $"node #{S("pageId")}" : S("name"))} (pageId {S("pageId")}).",
 
             "timeline_set_realm" => S("realm").Contains("real", StringComparison.OrdinalIgnoreCase) ? "Switched to the Real World timeline tab." : "Switched to the Star Wars timeline tab.",
+            // Era names and ranges as the Star Wars tab lists them (kg.nodes type Era, Canon).
             "timeline_list_eras" => """
                 Eras available on the Star Wars tab (oldest first):
-                - Dawn of the Jedi (25025 BBY–1032 BBY)
-                - Old Republic (1032 BBY–500 BBY)
+                - Era of the Sith (5000 BBY–1032 BBY)
+                - Republic Era (1032 BBY–19 BBY)
                 - High Republic Era (500 BBY–100 BBY)
-                - Fall of the Jedi (100 BBY–19 BBY)
-                - Reign of the Empire (19 BBY–5 BBY)
-                - Age of Rebellion (5 BBY–4 ABY)
-                - New Republic Era (4 ABY–34 ABY)
-                - Rise of the First Order (34 ABY–35 ABY)
+                - Imperial Era (19 BBY–5 ABY)
+                - New Republic Era (5 ABY–34 ABY)
                 """,
             "timeline_set_eras" => a.GetValueOrDefault("fromEra") is null && a.GetValueOrDefault("toEra") is null
                 ? "Cleared the era filter — showing every era."

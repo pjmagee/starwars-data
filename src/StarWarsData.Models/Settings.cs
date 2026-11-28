@@ -210,6 +210,17 @@ public class SettingsOptions
     /// <summary>Rate limit sliding window duration in minutes.</summary>
     public int RateLimitWindowMinutes { get; set; } = 30;
 
+    // ── Copilot traces (spec 046 FR-7) ──
+
+    /// <summary>
+    /// Persist one metadata-only trace per Copilot request to <c>chat.copilot_traces</c> (tool
+    /// sequence, counts, page, timings, token usage). Never stores message text or a user id.
+    /// </summary>
+    public bool CopilotTracesEnabled { get; set; } = true;
+
+    /// <summary>Days a Copilot trace is kept before the TTL index deletes it.</summary>
+    public int CopilotTraceRetentionDays { get; set; } = 90;
+
     /// <summary>Single unified database for all collections (app data + Hangfire).</summary>
     /// <remarks>Defaults to dev — production overrides via appsettings or env var Settings__DatabaseName.</remarks>
     public string DatabaseName { get; set; } = "starwars-dev";
@@ -309,6 +320,12 @@ public static class Collections
     // ── Chat ──
     public const string ChatSessions = "chat.sessions";
     public const string UserSettings = "chat.user_settings";
+
+    /// <summary>
+    /// Behavioural metadata for Copilot turns (tool sequence, counts, page, timings) — no user
+    /// text and no user id. TTL-expired. See <c>CopilotTrace</c> and spec 046.
+    /// </summary>
+    public const string CopilotTraces = "chat.copilot_traces";
 
     // ── Unified galaxy map ──
     public const string GalaxyYears = "galaxy.years";

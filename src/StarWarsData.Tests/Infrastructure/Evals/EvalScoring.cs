@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using StarWarsData.Services;
+using StarWarsData.Services.AI;
 
 namespace StarWarsData.Tests.Infrastructure.Evals;
 
@@ -70,7 +71,11 @@ public sealed record TurnScore
     /// <summary>Opposite-continuity entities cited in the user-visible output (pageIds checked against kg.nodes).</summary>
     public List<int> ContinuityViolationIds { get; init; } = [];
 
-    /// <summary>Opposite-continuity items returned by tools while a Canon/Legends filter was active.</summary>
+    /// <summary>
+    /// Distinct opposite-continuity entities (pageIds checked against kg.nodes) that data tools
+    /// returned while a Canon/Legends filter was active — the FR-3 "continuity everywhere" gap,
+    /// independent of whether the model went on to cite them.
+    /// </summary>
     public int ContinuityResultLeaks { get; init; }
 
     /// <summary>Tool calls that explicitly widened or flipped the active continuity filter.</summary>
@@ -102,7 +107,7 @@ public sealed record TurnScore
 /// </summary>
 public static partial class EvalScoring
 {
-    public const string BudgetExceededMarker = "Tool call budget exceeded";
+    public const string BudgetExceededMarker = ToolResultHeuristics.BudgetExceededMarker;
 
     static readonly HashSet<string> RawTools = Names(typeof(ToolNames.DataExplorer)).Append(ToolNames.Wiki.KeywordSearch).ToHashSet(StringComparer.OrdinalIgnoreCase);
     static readonly HashSet<string> KgTools = Names(typeof(ToolNames.GraphRAG))
@@ -261,7 +266,10 @@ public static partial class EvalScoring
                 unverified.Add(url);
 
             var violations = opposite is null || continuityByPageId is null ? [] : cited.Where(id => continuityByPageId.TryGetValue(id, out var c) && c == opposite).Order().ToList();
-            var resultLeaks = opposite is null ? 0 : data.Sum(c => ContinuityValueRegex().Matches(c.Result ?? "").Count(m => m.Groups[1].Value.Equals(opposite, StringComparison.OrdinalIgnoreCase)));
+            var resultLeaks =
+                opposite is null ? 0
+                : continuityByPageId is not null ? ResultPageIds(trace).Count(id => continuityByPageId.TryGetValue(id, out var c) && c == opposite)
+                : data.Sum(c => ContinuityValueRegex().Matches(c.Result ?? "").Count(m => m.Groups[1].Value.Equals(opposite, StringComparison.OrdinalIgnoreCase)));
             var overrides = opposite is null
                 ? 0
                 : data.Count(c => ContinuityValueRegex().Matches(c.Arguments).Any(m => !m.Groups[1].Value.Equals(@case.Continuity, StringComparison.OrdinalIgnoreCase)));
@@ -385,6 +393,17 @@ public static partial class EvalScoring
             name.Equals("references", StringComparison.OrdinalIgnoreCase) || name.EndsWith("id", StringComparison.OrdinalIgnoreCase) || name.EndsWith("ids", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>pageIds that data tools returned this turn (<c>"pageId": N</c> fields in their results).</summary>
+    public static HashSet<int> ResultPageIds(TurnTrace trace)
+    {
+        var ids = new HashSet<int>();
+        foreach (var call in trace.ToolCalls.Where(c => !c.ClientSide && !IsRender(c.Name)))
+        foreach (Match m in PageIdFieldRegex().Matches(call.Result ?? ""))
+            if (int.TryParse(m.Groups[1].Value, out var id) && id > 0)
+                ids.Add(id);
+        return ids;
+    }
+
     /// <summary>
     /// In-app entity links (<c>[Label](/graph-explorer/{pageId})</c>) whose label does not match
     /// the entity that pageId belongs to in the tool results — e.g. the Battle of Yavin's id
@@ -416,99 +435,11 @@ public static partial class EvalScoring
         static HashSet<string> Words(string text) => Regex.Split(text.ToLowerInvariant(), @"[^\p{L}\p{Nd}]+").Where(w => w.Length >= 3 && w is not ("the" or "and" or "for")).ToHashSet();
     }
 
-    /// <summary>
-    /// True when a data tool came back with nothing usable: an empty array, an object whose only
-    /// arrays are empty / whose total is 0, or a "No … found" note.
-    /// </summary>
-    public static bool IsEmptyResult(string? result)
-    {
-        if (string.IsNullOrWhiteSpace(result))
-            return true;
-        var text = result.Trim();
-        if (text is "[]" or "{}" or "null" or "\"\"")
-            return true;
-        try
-        {
-            using var doc = JsonDocument.Parse(text);
-            return IsEmptyElement(doc.RootElement);
-        }
-        catch (JsonException)
-        {
-            return NothingFoundRegex().IsMatch(text);
-        }
-    }
-
-    static bool IsEmptyElement(JsonElement el)
-    {
-        switch (el.ValueKind)
-        {
-            case JsonValueKind.Null:
-                return true;
-            case JsonValueKind.String:
-                return el.GetString() is not { Length: > 0 } s || NothingFoundRegex().IsMatch(s);
-            case JsonValueKind.Array:
-                var items = el.EnumerateArray().ToList();
-                return items.Count == 0 || items.All(i => i.ValueKind == JsonValueKind.Object && IsNothingFoundObject(i));
-            case JsonValueKind.Object:
-                if (IsNothingFoundObject(el))
-                    return true;
-                var arrays = el.EnumerateObject().Where(p => p.Value.ValueKind == JsonValueKind.Array).ToList();
-                if (arrays.Count > 0 && arrays.All(p => p.Value.GetArrayLength() == 0))
-                    return true;
-                foreach (var p in el.EnumerateObject())
-                    if (p.Value.ValueKind == JsonValueKind.Number && p.Name.ToLowerInvariant() is "total" or "totalresults" or "totalcount" or "count" && p.Value.TryGetInt64(out var n) && n == 0)
-                        return true;
-                return false;
-            default:
-                return false;
-        }
-    }
-
-    static bool IsNothingFoundObject(JsonElement obj)
-    {
-        // Single-string wrappers, e.g. keyword_search's {"markdown":"No wiki pages found for that query."}.
-        var props = obj.EnumerateObject().ToList();
-        if (props is [{ Value.ValueKind: JsonValueKind.String } only] && NothingFoundRegex().IsMatch(only.Value.GetString() ?? ""))
-            return true;
-        foreach (var p in props)
-            if (p.Name.ToLowerInvariant() is "error" or "note" or "message" && p.Value.ValueKind == JsonValueKind.String && NothingFoundRegex().IsMatch(p.Value.GetString() ?? ""))
-                return true;
-        return false;
-    }
+    /// <summary>Empty ("nothing found") tool result — the definition production's Copilot traces use too.</summary>
+    public static bool IsEmptyResult(string? result) => ToolResultHeuristics.IsEmpty(result);
 
     /// <summary>A tool failure (exception text, structured error) as opposed to an empty result.</summary>
-    public static bool IsErrorResult(string? result)
-    {
-        if (string.IsNullOrWhiteSpace(result))
-            return false;
-        var text = result.Trim();
-        if (text.StartsWith("Error:", StringComparison.OrdinalIgnoreCase) || text.StartsWith("\"Error:", StringComparison.OrdinalIgnoreCase))
-            return true;
-        if (text.Contains(BudgetExceededMarker, StringComparison.OrdinalIgnoreCase))
-            return false;
-        try
-        {
-            using var doc = JsonDocument.Parse(text);
-            var el = doc.RootElement;
-            if (el.ValueKind == JsonValueKind.Array && el.GetArrayLength() == 1)
-                el = el[0];
-            if (el.ValueKind != JsonValueKind.Object)
-                return false;
-            foreach (var p in el.EnumerateObject())
-                if (
-                    p.Name.Equals("error", StringComparison.OrdinalIgnoreCase)
-                    && p.Value.ValueKind == JsonValueKind.String
-                    && p.Value.GetString() is { Length: > 0 } e
-                    && !NothingFoundRegex().IsMatch(e)
-                )
-                    return true;
-            return false;
-        }
-        catch (JsonException)
-        {
-            return false;
-        }
-    }
+    public static bool IsErrorResult(string? result) => ToolResultHeuristics.IsError(result);
 
     public static HashSet<int> Integers(string? text)
     {
@@ -560,6 +491,9 @@ public static partial class EvalScoring
     [GeneratedRegex("""\\?"pageId\\?"\s*:\s*(\d+)""", RegexOptions.IgnoreCase)]
     private static partial Regex FirstPageIdRegex();
 
+    [GeneratedRegex("""\\?"(?:pageId|sourcePageId|fromId|toId|entityId)\\?"\s*:\s*(\d+)""", RegexOptions.IgnoreCase)]
+    private static partial Regex PageIdFieldRegex();
+
     [GeneratedRegex(@"/(?:graph-explorer|knowledge-graph|galaxy-map|character-timelines|family-trees|timeline)/(\d+)")]
     private static partial Regex AppLinkRegex();
 
@@ -573,11 +507,9 @@ public static partial class EvalScoring
     [GeneratedRegex(@"(?<![\w.\-])\d{1,9}(?![\w.])")]
     private static partial Regex IntegerRegex();
 
-    [GeneratedRegex("""https?://[^\s"'\\<>\])]+(?:\([^\s"'\\<>)]*\))?""")]
+    // Balanced parentheses stay inside the URL (…/Darth_Vader_(clone)); a closing markdown ")" does not.
+    [GeneratedRegex("""https?://(?:[^\s"'\\<>\])(]|\([^\s"'\\<>)]*\))+""")]
     private static partial Regex UrlRegex();
-
-    [GeneratedRegex(@"^\s*(?:no\b.{0,80}\b(?:found|provided|match|matching|results?|data|connection|relationships?|registered)|nothing found|not found)", RegexOptions.IgnoreCase)]
-    private static partial Regex NothingFoundRegex();
 }
 
 /// <summary>

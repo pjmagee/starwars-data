@@ -7,10 +7,13 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using MongoDB.Driver;
 using OpenAI;
 using StarWarsData.Models;
+using StarWarsData.Models.Entities;
+using StarWarsData.Services.Chat.CopilotTraces;
 
 namespace StarWarsData.Tests.Infrastructure.Evals;
 
@@ -78,6 +81,9 @@ public sealed class EvalHost : IAsyncDisposable
 
     public UsageCollector Usage { get; } = UsageCollector.Shared;
 
+    /// <summary>Copilot traces produced by the production middleware during this host's lifetime (kept in memory).</summary>
+    public InMemoryCopilotTraceSink CopilotTraces { get; private init; } = new();
+
     public static async Task<EvalHost> StartAsync(CancellationToken ct = default)
     {
         var apiKey = Env("STARWARS_OPENAI_KEY") ?? throw new InvalidOperationException("STARWARS_OPENAI_KEY environment variable is required");
@@ -91,6 +97,7 @@ public sealed class EvalHost : IAsyncDisposable
         {
             $"database={database} (dev; production uses starwars-prod)",
             "rate limit raised to effectively unlimited (production: 6 anonymous / 10 authenticated per 30 min)",
+            "Copilot traces are captured in memory, not written to chat.copilot_traces (evals never write to the database)",
         };
 
         // MongoDB MCP sidecar — production runs mongodb/mongodb-mcp-server (read-only, HTTP transport).
@@ -144,6 +151,7 @@ public sealed class EvalHost : IAsyncDisposable
             notes.Add($"EVAL_SERVICE_TIER={EvalMetrics.ServiceTier} overrides Settings.OpenAiServiceTier");
 
         UsageCollector.Shared.EnsureListening();
+        var traces = new InMemoryCopilotTraceSink();
 
         var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
         {
@@ -156,7 +164,15 @@ public sealed class EvalHost : IAsyncDisposable
                     b.UseSetting(k, v);
             // appsettings.json sets Default=Information; command-line config (UseSetting) outranks it.
             b.UseSetting("Logging:LogLevel:Default", Env("EVAL_VERBOSE") is null ? "Warning" : "Information");
-            b.ConfigureTestServices(s => s.AddSingleton<IStartupFilter, TurnScopeStartupFilter>());
+            b.ConfigureTestServices(s =>
+            {
+                s.AddSingleton<IStartupFilter, TurnScopeStartupFilter>();
+                // Evals stay read-only against the database: Copilot traces (spec 046) are still
+                // produced by the real middleware but land in memory instead of chat.copilot_traces.
+                s.RemoveAll<ICopilotTraceSink>();
+                s.AddSingleton(traces);
+                s.AddSingleton<ICopilotTraceSink>(traces);
+            });
         });
 
         try
@@ -169,7 +185,7 @@ public sealed class EvalHost : IAsyncDisposable
             var mcpEnabled = mcpUrl is not null && factory.Services.GetKeyedService<ModelContextProtocol.Client.McpClient?>("mongodb-mcp") is not null;
             if (mcpUrl is not null && !mcpEnabled)
                 notes.Add("MongoDB MCP tools MISSING — ApiService could not connect to the sidecar");
-            return new EvalHost(factory, sidecar, settings, notes, mcpEnabled);
+            return new EvalHost(factory, sidecar, settings, notes, mcpEnabled) { CopilotTraces = traces };
         }
         catch
         {
@@ -272,7 +288,7 @@ public sealed class UsageCollector
             {
                 // M.E.AI chat + tool spans ("Experimental.Microsoft.Extensions.AI"), agent spans, and ours.
                 ShouldListenTo = s => s.Name == Source.Name || s.Name.Contains("Extensions.AI", StringComparison.Ordinal) || s.Name.Contains("Agents.AI", StringComparison.Ordinal),
-                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllDataAndRecorded,
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) => ActivitySamplingResult.AllData,
                 ActivityStopped = OnStopped,
             };
             ActivitySource.AddActivityListener(listener);
@@ -448,5 +464,19 @@ sealed class McpSidecar : IAsyncDisposable
         Kill(_process);
         _process.Dispose();
         return ValueTask.CompletedTask;
+    }
+}
+
+/// <summary>Test double for <see cref="ICopilotTraceSink"/>: keeps traces in memory.</summary>
+public sealed class InMemoryCopilotTraceSink : ICopilotTraceSink
+{
+    readonly System.Collections.Concurrent.ConcurrentQueue<CopilotTrace> _traces = new();
+
+    public IReadOnlyList<CopilotTrace> Traces => [.. _traces];
+
+    public Task WriteAsync(CopilotTrace trace, CancellationToken ct)
+    {
+        _traces.Enqueue(trace);
+        return Task.CompletedTask;
     }
 }

@@ -59,6 +59,8 @@ public class GoldenSetEvalTests
         var repoRoot = RepoRoot();
         var outDir = Path.Combine(Env("EVAL_OUTPUT_DIR") ?? Path.Combine(repoRoot, "eval-results"), runId);
         Directory.CreateDirectory(outDir);
+        // Captured before the run: this is the code the binaries under test were built from.
+        var (sha, branch, dirty) = GitInfo(repoRoot);
 
         await using var host = await EvalHost.StartAsync(ct);
         var runner = new EvalRunner(host);
@@ -84,7 +86,7 @@ public class GoldenSetEvalTests
         await Parallel.ForEachAsync(work, new ParallelOptions { MaxDegreeOfParallelism = parallelism, CancellationToken = ct }, async (item, token) =>
         {
             var traces = await runner.RunCaseAsync(item.Case, $"{runId}/r{item.Replicate}", token);
-            var continuity = item.Case.Continuity == "Both" ? null : await runner.ContinuityOfAsync(traces.SelectMany(EvalScoring.CitedPageIds), token);
+            var continuity = item.Case.Continuity == "Both" ? null : await runner.ContinuityOfAsync(traces.SelectMany(t => EvalScoring.CitedPageIds(t).Concat(EvalScoring.ResultPageIds(t))), token);
             var scores = EvalScoring.Score(item.Case, traces, continuity);
             // Turns that never ran (an earlier turn errored) count as failed, not as missing.
             for (var i = traces.Count; i < item.Case.Turns.Count; i++)
@@ -152,7 +154,6 @@ public class GoldenSetEvalTests
         var flat = caseReports.SelectMany(c => c.Runs.Select(r => (Case: c, Run: r))).ToList();
         var summary = EvalSummary.From(flat);
         var judgeCost = EvalPricing.Estimate(EvalMetrics.EvaluatorModel, judgeUsage.Input, judgeUsage.CachedInput, judgeUsage.Output);
-        var (sha, branch, dirty) = GitInfo(repoRoot);
 
         var report = new EvalRunReport
         {
@@ -196,6 +197,16 @@ public class GoldenSetEvalTests
         Console.WriteLine();
         Console.WriteLine(EvalReportWriter.Markdown(report));
         Console.WriteLine($"[EVALS] results: {outDir}");
+
+        // Cross-check of the production Copilot trace recorder (kept in memory by EvalHost):
+        // the tool calls it logged should match what came over the wire.
+        if (cases.Any(c => c.Surface == EvalSurface.Copilot))
+        {
+            await Task.Delay(250, ct); // traces are written fire-and-forget after each response
+            var traced = host.CopilotTraces.Traces;
+            var observed = results.Where(r => r.Case.Surface == EvalSurface.Copilot).SelectMany(r => r.Scores).Sum(s => s.ToolCalls);
+            Console.WriteLine($"[EVALS] copilot traces: {traced.Count} request row(s), {traced.Sum(t => t.ServerToolCalls.Count)} server tool call(s) recorded vs {observed} observed over the wire");
+        }
 
         // ── Compare with the baseline ────────────────────────────────────────────────────
         var baselinePath = Env("EVAL_BASELINE") ?? Path.Combine(repoRoot, DefaultBaseline);
