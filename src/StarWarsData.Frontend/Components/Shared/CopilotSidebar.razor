@@ -230,10 +230,20 @@
 
                 @if (_loading)
                 {
-                    <div class="copilot-msg ml-1">
+                    <div class="copilot-msg ml-1" role="status" aria-live="polite">
                         <MudPaper Elevation="0" Class="pa-2 d-flex align-center gap-2" Style="background:transparent">
                             <MudProgressCircular Size="Size.Small" Indeterminate="true" Color="Color.Primary" />
-                            <MudText Typo="Typo.caption" Color="Color.Secondary">Thinking…</MudText>
+                            @* "Thinking…" only while reasoning tokens stream ahead of answer text;
+                               raw reasoning is never rendered (issue #42 §3). *@
+                            @if (_reasoning)
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.Psychology" Color="Color.Tertiary" Style="font-size:16px" />
+                                <MudText Typo="Typo.caption" Color="Color.Tertiary">Thinking…</MudText>
+                            }
+                            else
+                            {
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">Working…</MudText>
+                            }
                         </MudPaper>
                     </div>
                 }
@@ -259,6 +269,19 @@
                               MaxLines="4"
                               Lines="1"
                               Class="flex-grow-1" />
+                @* "Think harder" (issue #42 §3) — compact; Tertiary, not Primary/Secondary
+                   (reserved for Canon/Legends, Principle VII). *@
+                <MudTooltip Text="@ThinkHarder.Tooltip(ThinkHarderAvailable, _thinkHarder)">
+                    <MudToggleIconButton @bind-Toggled="_thinkHarder"
+                                         Icon="@Icons.Material.Outlined.Psychology"
+                                         ToggledIcon="@Icons.Material.Filled.Psychology"
+                                         Color="Color.Default"
+                                         ToggledColor="Color.Tertiary"
+                                         Disabled="@(!ThinkHarderAvailable)"
+                                         Size="Size.Small"
+                                         aria-label="@ThinkHarder.Label"
+                                         aria-pressed="@(_thinkHarder ? "true" : "false")" />
+                </MudTooltip>
                 <MudIconButton ButtonType="ButtonType.Submit"
                                Variant="Variant.Filled"
                                Color="Color.Primary"
@@ -364,6 +387,28 @@
 
     private IChatClient? _chatClient;
 
+    [CascadingParameter]
+    private Task<AuthenticationState>? AuthState { get; set; }
+
+    private bool _isAuthenticated;
+
+    // ── Think harder (issue #42 §3) ──
+    // Per-conversation toggle: persists across turns, reset by "New conversation".
+    private bool _thinkHarder;
+    // True while reasoning (TextReasoningContent) streams ahead of answer text / tool calls.
+    private bool _reasoning;
+    // Single switch point — swap in the server's thinkHarderAvailable field here when it exists.
+    private bool ThinkHarderAvailable => ThinkHarder.IsAvailable(_isAuthenticated);
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (AuthState is not null)
+        {
+            var state = await AuthState;
+            _isAuthenticated = state.User.Identity?.IsAuthenticated == true;
+        }
+    }
+
     protected override void OnInitialized()
     {
         // AGUIChatClient is an IChatClient over the AGUI SSE protocol. The named
@@ -448,6 +493,8 @@
         _assistantByMessageId.Clear();
         _breadcrumbByCallId.Clear();
         _model = new CopilotModel();
+        _thinkHarder = false;
+        _reasoning = false;
     }
 
     private async Task SubmitAsync()
@@ -467,15 +514,18 @@
         var selPart = !string.IsNullOrWhiteSpace(sel)
             ? $" [SELECTION: \"{EscapeForEnvelope(sel)}\"]"
             : "";
-        var envelopedContent = string.IsNullOrEmpty(pageEnv)
-            ? $"[CONTINUITY: {continuity}]{selPart} {userPrompt}"
-            : $"[CONTINUITY: {continuity}] {pageEnv}{selPart} {userPrompt}";
+        var envelopePrefix = string.IsNullOrEmpty(pageEnv)
+            ? $"[CONTINUITY: {continuity}]{selPart}"
+            : $"[CONTINUITY: {continuity}] {pageEnv}{selPart}";
+        // [EFFORT: high] only when Think harder is on; omitted = server default.
+        var envelopedContent = ChatEnvelope.Compose(envelopePrefix, userPrompt, _thinkHarder && ThinkHarderAvailable);
 
         _chatMessages.Add(new ChatMessage(ChatRole.User, envelopedContent));
 
         // Reset per-turn streaming state
         _assistantByMessageId.Clear();
         _breadcrumbByCallId.Clear();
+        _reasoning = false;
 
         await ScrollToBottom();
 
@@ -500,6 +550,7 @@
             await foreach (var update in _chatClient.GetStreamingResponseAsync(_chatMessages, options, cts.Token))
             {
                 updates.Add(update);
+                ApplyReasoningState(update);
                 ApplyToolCallContents(update);
                 ApplyAssistantText(updates);
 
@@ -536,8 +587,28 @@
         finally
         {
             _loading = false;
+            _reasoning = false;
             StateHasChanged();
             await ScrollToBottom();
+        }
+    }
+
+    // Reasoning text is never shown; only flips the "Thinking…" hint until answer
+    // text or a tool call arrives. (m.Text in ApplyAssistantText excludes reasoning.)
+    private void ApplyReasoningState(ChatResponseUpdate update)
+    {
+        foreach (var content in update.Contents)
+        {
+            switch (content)
+            {
+                case TextReasoningContent:
+                    _reasoning = true;
+                    break;
+                case TextContent { Text.Length: > 0 }:
+                case FunctionCallContent:
+                    _reasoning = false;
+                    break;
+            }
         }
     }
 

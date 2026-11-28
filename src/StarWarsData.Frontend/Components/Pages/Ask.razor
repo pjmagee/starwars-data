@@ -221,10 +221,20 @@
 
                 @if (_loading)
                 {
-                    <div class="ask-msg mb-3 ml-2">
+                    <div class="ask-msg mb-3 ml-2" role="status" aria-live="polite">
                         <MudPaper Elevation="0" Class="pa-3 d-flex align-center gap-2" Style="background:transparent">
                             <MudProgressCircular Size="Size.Small" Indeterminate="true" Color="Color.Primary" />
-                            <MudText Typo="Typo.caption" Color="Color.Secondary">Working…</MudText>
+                            @* Reasoning tokens are streaming but no answer text yet — show a
+                               "Thinking…" hint only; raw reasoning is never rendered (issue #42 §3). *@
+                            @if (_reasoning)
+                            {
+                                <MudIcon Icon="@Icons.Material.Filled.Psychology" Color="Color.Tertiary" Size="Size.Small" />
+                                <MudText Typo="Typo.caption" Color="Color.Tertiary">Thinking…</MudText>
+                            }
+                            else
+                            {
+                                <MudText Typo="Typo.caption" Color="Color.Secondary">Working…</MudText>
+                            }
                         </MudPaper>
                     </div>
                 }
@@ -274,6 +284,20 @@
                                   MaxLines="6"
                                   Lines="1"
                                   Class="flex-grow-1" />
+                    @* "Think harder" (issue #42 §3): requests higher reasoning effort for this
+                       conversation via the [EFFORT: high] envelope tag. Tertiary, not
+                       Primary/Secondary (reserved for Canon/Legends, Principle VII). *@
+                    <MudTooltip Text="@ThinkHarder.Tooltip(ThinkHarderAvailable, _thinkHarder)">
+                        <MudToggleIconButton @bind-Toggled="_thinkHarder"
+                                             Icon="@Icons.Material.Outlined.Psychology"
+                                             ToggledIcon="@Icons.Material.Filled.Psychology"
+                                             Color="Color.Default"
+                                             ToggledColor="Color.Tertiary"
+                                             Disabled="@(!ThinkHarderAvailable)"
+                                             Size="Size.Medium"
+                                             aria-label="@ThinkHarder.Label"
+                                             aria-pressed="@(_thinkHarder ? "true" : "false")" />
+                    </MudTooltip>
                     <MudTooltip Text="@(_loading ? "Thinking\u2026" : _aiUnavailable ? "Unavailable" : "Send")">
                         <MudIconButton ButtonType="ButtonType.Submit"
                                        Variant="Variant.Filled"
@@ -404,6 +428,17 @@
     private Guid? _currentSessionId;
     private string? _userId;
     private bool _isAuthenticated;
+
+    // ── Think harder (issue #42 §3) ──
+    // Per-conversation toggle: stays on across turns until the user turns it off,
+    // and resets on New conversation / loading another session (ResetChat, LoadSession).
+    // Not persisted with the session — it's a request knob, not conversation content.
+    private bool _thinkHarder;
+    // True while the current turn is streaming reasoning (TextReasoningContent) and
+    // no answer text / tool call has arrived since — drives the "Thinking…" hint.
+    private bool _reasoning;
+    // Single switch point — swap in the server's thinkHarderAvailable field here when it exists.
+    private bool ThinkHarderAvailable => ThinkHarder.IsAvailable(_isAuthenticated);
 
     // ── Mode selection ──
 
@@ -676,6 +711,8 @@
         _currentToolGroup = null;
         _toolGroupInterrupted = false;
         _renderedThisTurn = false;
+        _thinkHarder = false;
+        _reasoning = false;
         // Intermediate placeholder while LoadSuggestionsAsync runs — respect the current realm filter.
         var allowInUniverse = !string.Equals(GlobalFilterService.GetRealmQueryParam(), "Real", StringComparison.OrdinalIgnoreCase);
         _randomExamples = ShuffleFallback(_selectedMode == "auto" ? null : _selectedMode, allowInUniverse);
@@ -785,7 +822,7 @@
         _conversation.Add(new ConversationMessage { Role = ConversationRole.User, Text = userPrompt });
 
         var continuity = GlobalFilterService.GetContinuityQueryParam() ?? "Both";
-        var envelopedContent = $"[CONTINUITY: {continuity}] [PREFER: {_selectedMode}] {userPrompt}";
+        var envelopedContent = ChatEnvelope.Compose($"[CONTINUITY: {continuity}] [PREFER: {_selectedMode}]", userPrompt, _thinkHarder && ThinkHarderAvailable);
         _chatMessages.Add(new ChatMessage(ChatRole.User, envelopedContent));
 
         // Reset per-turn streaming state
@@ -795,6 +832,7 @@
         _currentToolGroup = null;
         _toolGroupInterrupted = false;
         _renderedThisTurn = false;
+        _reasoning = false;
 
         await ScrollToBottom();
 
@@ -807,6 +845,7 @@
             await foreach (var update in _chatClient.GetStreamingResponseAsync(_chatMessages, options: null, cts.Token))
             {
                 updates.Add(update);
+                ApplyReasoningState(update);
                 ApplyToolCallContents(update);
                 ApplyErrorContents(update);
                 ApplyAssistantText(updates);
@@ -896,12 +935,33 @@
         finally
         {
             _loading = false;
+            _reasoning = false;
             StateHasChanged();
             await ScrollToBottom();
         }
     }
 
     // ── ChatResponseUpdate handlers ──
+
+    // Reasoning content (TextReasoningContent) never reaches the UI as text — m.Text in
+    // ApplyAssistantText only concatenates TextContent. We only flip a flag so the loading
+    // row reads "Thinking…" until answer text or a tool call shows up.
+    private void ApplyReasoningState(ChatResponseUpdate update)
+    {
+        foreach (var content in update.Contents)
+        {
+            switch (content)
+            {
+                case TextReasoningContent:
+                    _reasoning = true;
+                    break;
+                case TextContent { Text.Length: > 0 }:
+                case FunctionCallContent:
+                    _reasoning = false;
+                    break;
+            }
+        }
+    }
 
     private void ApplyToolCallContents(ChatResponseUpdate update)
     {
@@ -1249,6 +1309,8 @@
         _currentToolGroup = null;
         _toolGroupInterrupted = false;
         _renderedThisTurn = false;
+        _thinkHarder = false;
+        _reasoning = false;
         StateHasChanged();
 
         try
@@ -1286,9 +1348,14 @@
                         switch (msg.Role)
                         {
                             case "user":
-                                _conversation.Add(new ConversationMessage { Role = ConversationRole.User, Text = msg.Content, Timestamp = msg.Timestamp });
-                                _chatMessages.Add(new ChatMessage(ChatRole.User, msg.Content));
+                            {
+                                // Sessions store the raw prompt (the envelope is wire-only), but strip
+                                // defensively so a stray [CONTINUITY:]/[EFFORT:] tag never shows.
+                                var userText = ChatEnvelope.Strip(msg.Content);
+                                _conversation.Add(new ConversationMessage { Role = ConversationRole.User, Text = userText, Timestamp = msg.Timestamp });
+                                _chatMessages.Add(new ChatMessage(ChatRole.User, userText));
                                 break;
+                            }
                             case "assistant":
                                 _conversation.Add(new ConversationMessage { Role = ConversationRole.Assistant, Text = msg.Content, Timestamp = msg.Timestamp });
                                 _chatMessages.Add(new ChatMessage(ChatRole.Assistant, msg.Content));
