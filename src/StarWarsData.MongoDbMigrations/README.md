@@ -140,6 +140,7 @@ mongosh "$MDB_MCP_CONNECTION_STRING" --quiet \
 | 0008 | `populate-kg-lineages` | Compute lineage closures on kg.nodes | No (clears+rebuilds) |
 | … | | *(0009–0018: see `migrations/`)* | |
 | 0019 | `correct-holocron-model-provenance` | Rewrite mislabelled Holocron `modelId` gpt-5.4 → gpt-5.4-mini with audit marker (ADR-012) | No (marked in place) |
+| 0020 | `kg-edges-toname-alias-index` | Collated index `ix_toName_ci` on `kg.edges.toName` for anchor-text alias resolution (spec 046 FR-4, ADR-013) | No (index only) |
 
 ### Dependency order
 

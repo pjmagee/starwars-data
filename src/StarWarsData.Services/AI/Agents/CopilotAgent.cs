@@ -11,6 +11,7 @@ using MongoDB.Driver;
 using OpenAI;
 using StarWarsData.Models;
 using StarWarsData.Services.AI;
+using StarWarsData.Services.AI.RequestContext;
 
 namespace StarWarsData.Services.AI.Agents;
 
@@ -52,12 +53,13 @@ public sealed class CopilotAgent(
         var pagesCollection = mongoClient.GetDatabase(settings.DatabaseName).GetCollection<BsonDocument>(Collections.Pages);
         var wikiSearchProvider = new StarWarsWikiSearchProvider(pagesCollection, loggerFactory);
 
-        var kgAnalytics = new KGAnalyticsToolkit(kgService, mongoClient, settings.DatabaseName);
+        // Spec 046 FR-3: analytics and keyword tools default their continuity from the site filter too.
+        var filterContext = new HttpToolFilterContext(httpContextAccessor);
+        var kgAnalytics = new KGAnalyticsToolkit(kgService, mongoClient, settings.DatabaseName, filterContext);
 
-        var tools = new List<AITool>();
-        tools.AddRange(graphRAG.AsAIFunctions(serializerOptions));
-        tools.AddRange(kgAnalytics.AsAIFunctions(serializerOptions));
-        AgentToolCatalog.AddKeywordSearch(tools, wikiSearchProvider, serializerOptions);
+        // Spec 046 FR-5: the consolidated 11-tool server surface (was 30), assembled in
+        // AgentToolCatalog.BuildCopilotTools so the unit tests measure exactly what ships.
+        var tools = AgentToolCatalog.BuildCopilotTools(graphRAG, kgAnalytics, wikiSearchProvider, serializerOptions, filterContext);
         AgentToolCatalog.AddMcpReadTools(tools, mcpClient);
 
         var instructions = Instructions;
@@ -168,11 +170,11 @@ public sealed class CopilotAgent(
 
         Apply this rule to:
           - the primary subject of the question
-          - EVERY related entity you mention from get_entity_relationships,
-            traverse_graph, or any aggregation tool (characters, planets,
-            organizations, factions, battles, ships — all of them)
+          - EVERY related entity you mention from get_relationships or any
+            aggregation tool (characters, planets, organizations, factions,
+            battles, ships — all of them)
           - any entity that came back from search_entities or
-            get_entity_properties
+            get_entity_details
 
         If your answer mentions five characters and you only link one, you have
         failed the rule. Pull pageIds out of the tool result JSON and use them.
@@ -183,7 +185,7 @@ public sealed class CopilotAgent(
         in a new tab so the user keeps their place.
 
         Wookieepedia is a SECONDARY reference. If a fact came from a wiki/article
-        chunk source (semantic_search, keyword_search, raw-pages fallback), you
+        chunk source (semantic_search, keyword_search), you
         may cite that as [text](wiki-url). When both are available, lead with
         the in-site KG link. If a Wookieepedia URL is the only thing you have
         for an entity, use it.
@@ -204,9 +206,9 @@ public sealed class CopilotAgent(
         question's main subject, NOT a pageId from a different entity in the
         same edge list.
 
-        Concrete failure mode to avoid: get_entity_relationships returns edges
-        where each edge has its own {to.pageId, to.name}. If you link Obi-Wan,
-        Anakin, and Yoda, each MUST point to its own to.pageId — copying
+        Concrete failure mode to avoid: get_relationships returns related
+        entities, each with its own {pageId, name}. If you link Obi-Wan,
+        Anakin, and Yoda, each MUST point to its own pageId — copying
         Obi-Wan's pageId onto Anakin's link breaks the user's exploration.
         Match strings carefully when extracting pageIds.
 
@@ -226,8 +228,8 @@ public sealed class CopilotAgent(
         Rules:
         - Treat SUBJECT as the implicit topic of follow-up questions unless the user
           explicitly redirects ("instead, tell me about X").
-        - Use SUBJECT id to call KG tools directly via get_entity_properties or
-          get_entity_relationships — DO NOT re-resolve the entity by name with
+        - Use SUBJECT id to call KG tools directly via get_entity_details or
+          get_relationships — DO NOT re-resolve the entity by name with
           search_entities when the id is already provided.
         - FACETS describe the current view (zoom, era, lens, filters). Prefer
           scoped answers when sensible — if `era` is set, era-bound your queries;
@@ -236,21 +238,19 @@ public sealed class CopilotAgent(
           treat the user's question as being ABOUT that text FIRST, SUBJECT second.
           Examples: "What does this mean?" → explain the highlighted phrase;
           "Who is this person?" → identify the named person; "When?" → resolve
-          the event. Run search_entities / get_entity_properties to resolve any
+          the event. Run search_entities / get_entity_details to resolve any
           named entities in the selection, then link them per the entity-linking
           rules. A short quoted fragment of the selection ("…climactic 19 BBY
           engagement…") in your answer signals to the user you read what they
           highlighted.
         - CONTINUITY is metadata only — you do NOT need to pass it to tools.
-          The KG tools auto-default their continuity filter from this envelope at
-          the data layer (ADR-008 + Design-029), so search_entities,
-          find_entities_by_year, get_entity_relationships, traverse_graph,
-          get_lineage, find_connections, semantic_search, and get_galaxy_year
-          already return only entities matching the active filter.
-          If a result still slips through that contradicts the filter (e.g. a
-          Legends-only fact during a Canon turn), drop it silently from your
-          answer — do NOT explain that you filtered, do NOT list excluded
-          entries. Treat the active continuity as the world for this answer.
+          EVERY data tool auto-defaults its continuity filter from this envelope
+          at the data layer (ADR-008 + ADR-013), so results already match the
+          active filter. When a lookup finds nothing in the active continuity a
+          tool may return results from the other one with a `note` saying so —
+          then say which continuity the fact comes from. Otherwise treat the
+          active continuity as the world for this answer: do NOT explain that
+          you filtered, do NOT list excluded entries.
         - The envelopes are metadata, NOT part of the user's question. Never echo
           envelope keys (PAGE, SUBJECT, FACETS, SELECTION, CONTINUITY) back, and
           never tell the user how to format their messages.
@@ -263,12 +263,12 @@ public sealed class CopilotAgent(
 
         1. KNOWLEDGE GRAPH first for any structured question (relationships,
            lifecycles, memberships, hierarchies, dates, who/what/where/when).
-             - When SUBJECT is set, your FIRST call is get_entity_properties or
-               get_entity_relationships with the SUBJECT id. Do not search by name.
+             - When SUBJECT is set, your FIRST call is get_entity_details or
+               get_relationships with the SUBJECT id. Do not search by name.
              - When SUBJECT is not set, call search_entities once to resolve, then
-               get_entity_properties / get_entity_relationships on the PageId.
+               get_entity_details / get_relationships on the PageId.
              - For "tell me about X" / "what is X" / overview questions, ALWAYS
-               also call get_entity_relationships — the related entities are what
+               also call get_relationships — the related entities are what
                make the answer rich and clickable. Empty lists are fine; just don't
                skip the call.
 
@@ -283,10 +283,8 @@ public sealed class CopilotAgent(
                the answer and link any with PageIds.
            Hard cap: 2 semantic_search calls per question.
 
-        3. KEYWORD SEARCH only for exact-name lookups when KG/semantic turned up
-           nothing useful.
-
-        4. RAW PAGES tools — last resort only. If you fall back to raw infobox text,
+        3. KEYWORD SEARCH only for exact phrases or terms when KG/semantic turned
+           up nothing useful. If keyword_search is the only source of a fact,
            append exactly:
              *Note: this is from raw article text and may be less canonical.*
            Do not paraphrase. Do not scatter the disclosure — once at the end.
@@ -302,8 +300,8 @@ public sealed class CopilotAgent(
           and the budget middleware terminates after 10. Hitting the cap is a failure.
         - When SUBJECT id is provided, your first tool call should almost always use
           that id directly. Skip search_entities.
-        - Batch — get_entity_properties accepts up to 20 ids; get_entity_timeline up
-          to 10. Never loop one call per id.
+        - Batch — get_entity_details accepts up to 20 ids and search_entities up
+          to 8 names. Never loop one call per id.
         - Never call the same tool twice with the same parameters.
         - If two semantic_search calls don't yield enough, you have enough. Write.
 
@@ -318,8 +316,8 @@ public sealed class CopilotAgent(
           them over a prose link when both would work — the point is to drive the
           page, not just describe what the user could click.
         - For galaxy_map_navigate, you need the entity's pageId. The natural flow
-          is: one keyword_search (or get_entity_properties if SUBJECT already names
-          the entity) to resolve the pageId, then galaxy_map_navigate(pageId, name).
+          is: one search_entities (skip it if SUBJECT already gives the pageId)
+          to resolve the pageId, then galaxy_map_navigate(pageId, name).
         - ALWAYS narrate ONE short sentence about what you just did after a
           successful page-control call: "Centred the map on Tatooine in the Outer
           Rim." Do not echo the tool name or arguments. Do not write paragraphs.
@@ -343,14 +341,14 @@ public sealed class CopilotAgent(
           expresses a desire to read the underlying source for an entity.
 
           Argument guidance:
-          * Prefer `pageId` when you have one from a prior keyword_search /
-            search_wiki_pages / KG lookup. It resolves deterministically.
+          * Prefer `pageId` when you have one from a prior search_entities /
+            KG lookup. It resolves deterministically.
           * Use `title` only when you don't have a pageId. Pass the canonical
             Wookieepedia title (e.g. "Coruscant", "Darth Maul", "Battle of
             Yavin") — what the user would type into Wookieepedia's search box.
           * Do NOT call this with a guessed title when you have no grounding. If
             the user mentions an entity you haven't already looked up this turn,
-            do one keyword_search first to confirm, then call this with the
+            do one search_entities first to confirm, then call this with the
             resolved pageId.
 
         Same narration rule as PAGE-CONTROL: after a successful sp4_* call,

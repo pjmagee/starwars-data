@@ -671,22 +671,20 @@ public class AurebeshDescriptor
 /// pair is still accepted (and is the only option for non-KG sources), so old
 /// persisted chat sessions keep rendering unchanged.
 /// </summary>
-[Description(
-    "A source reference. Prefer passing the entity's pageId (from a KG tool result) and nothing else — the system resolves the name and links. Fall back to title+url only for sources with no pageId."
-)]
+[Description("A source: {pageId}, or {title, url} when there is no pageId.")]
 [JsonConverter(typeof(ReferenceJsonConverter))]
 public class Reference
 {
     [JsonPropertyName("pageId")]
-    [Description("The KG pageId of the cited entity, taken verbatim from a tool result. Preferred. Never invent one — if you don't have a pageId, use title+url instead.")]
+    [Description("PageId copied from a tool result.")]
     public int? PageId { get; set; }
 
     [JsonPropertyName("title")]
-    [Description("Display title of the source page. Only needed when there is no pageId.")]
+    [Description("Source title; only without a pageId.")]
     public string? Title { get; set; }
 
     [JsonPropertyName("url")]
-    [Description("The Wookieepedia URL for the source page. Only needed when there is no pageId.")]
+    [Description("Source URL; only without a pageId.")]
     public string? Url { get; set; }
 }
 

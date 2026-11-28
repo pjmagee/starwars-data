@@ -35,12 +35,9 @@ public sealed class StarWarsWikiSearchProvider : MessageAIContextProvider
         _tools =
         [
             AIFunctionFactory.Create(
-                (string query, CancellationToken ct) => SearchAsync(query, ct),
-                "keyword_search",
-                "Keyword search over wiki page titles and content. Fast, no AI cost. "
-                    + "Best for exact name lookups and specific title matches. "
-                    + "For WHY/HOW/EXPLAIN questions, use semantic_search instead — it understands meaning. "
-                    + "Returns a WikiSearchResult with a Markdown field containing the article excerpts."
+                (string query, CancellationToken ct) => SearchAsync(query, null, ct),
+                ToolNames.Wiki.KeywordSearch,
+                StarWarsData.Services.AI.AgentToolCatalog.KeywordSearchDescription
             ),
         ];
     }
@@ -56,30 +53,46 @@ public sealed class StarWarsWikiSearchProvider : MessageAIContextProvider
         return new(new AIContext { Tools = _tools });
     }
 
-    public async Task<WikiSearchResult> SearchAsync(string query, CancellationToken ct)
+    public Task<WikiSearchResult> SearchAsync(string query, CancellationToken ct) => SearchAsync(query, null, ct);
+
+    /// <summary>
+    /// $text filter over title + content, restricted to one continuity when a filter is active
+    /// (spec 046 FR-3: the keyword tool honours the site filter like every other agent tool).
+    /// </summary>
+    internal static BsonDocument BuildTextFilter(string query, Continuity? continuity) => WithContinuity(new BsonDocument("$text", new BsonDocument("$search", MongoSafe.Sanitize(query))), continuity);
+
+    /// <summary>Title regex fallback for phrases the text index tokenises differently.</summary>
+    internal static BsonDocument BuildTitleFilter(string query, Continuity? continuity) => WithContinuity(new BsonDocument(PageBsonFields.Title, MongoSafe.Regex(query, escape: true)), continuity);
+
+    static BsonDocument WithContinuity(BsonDocument filter, Continuity? continuity)
     {
-        _logger?.LogInformation("Wiki search: {Query}", query);
+        if (continuity is Continuity.Canon or Continuity.Legends)
+            filter[PageBsonFields.Continuity] = continuity.Value.ToString();
+        return filter;
+    }
+
+    public async Task<WikiSearchResult> SearchAsync(string query, Continuity? continuity, CancellationToken ct)
+    {
+        _logger?.LogInformation("Wiki search: {Query} (continuity {Continuity})", query, continuity?.ToString() ?? "all");
 
         var projection = Builders<BsonDocument>.Projection.Include(PageBsonFields.Title).Include(PageBsonFields.WikiUrl).Include("content").Include("infobox.Template").Include("infobox.Data");
 
         // Use $text search (searches title + content via text index, ranked by relevance)
-        var textFilter = Builders<BsonDocument>.Filter.Text(query);
         var textProjection = projection.MetaTextScore("score");
-        var docs = await _pages.Find(textFilter).Project(textProjection).Sort(Builders<BsonDocument>.Sort.MetaTextScore("score")).Limit(5).ToListAsync(ct);
+        var docs = await _pages.Find(BuildTextFilter(query, continuity)).Project(textProjection).Sort(Builders<BsonDocument>.Sort.MetaTextScore("score")).Limit(5).ToListAsync(ct);
 
         // Fallback to regex on title if text search returns nothing
         // (handles exact phrase matches the text index may tokenize differently)
         if (docs.Count == 0)
         {
             _logger?.LogInformation("Text search returned no results, falling back to regex for: {Query}", query);
-            var regexFilter = Builders<BsonDocument>.Filter.Regex(PageBsonFields.Title, MongoSafe.Regex(query, escape: true));
-            docs = await _pages.Find(regexFilter).Project(projection).Limit(5).ToListAsync(ct);
+            docs = await _pages.Find(BuildTitleFilter(query, continuity)).Project(projection).Limit(5).ToListAsync(ct);
         }
 
         if (docs.Count == 0)
         {
             _logger?.LogInformation("Wiki search returned no results for: {Query}", query);
-            return new WikiSearchResult("No wiki pages found for that query.");
+            return new WikiSearchResult(continuity is null ? "No wiki pages found for that query." : $"No {continuity} wiki pages found for that query.");
         }
 
         var sb = new StringBuilder();

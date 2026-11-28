@@ -34,7 +34,7 @@ public class SemanticSearchService
     /// <param name="realm">Optional realm filter.</param>
     /// <param name="limit">Max results to return.</param>
     /// <param name="minScore">Minimum cosine similarity score (0-1). Results below this are discarded.</param>
-    public async Task<List<SearchHit>> SearchAsync(string query, string[]? types = null, Continuity? continuity = null, Realm? realm = null, int limit = 10, double minScore = 0.0)
+    public virtual async Task<List<SearchHit>> SearchAsync(string query, string[]? types = null, Continuity? continuity = null, Realm? realm = null, int limit = 10, double minScore = 0.0)
     {
         _logger.LogInformation(
             "SemanticSearch: embedding query ({Length} chars), types={Types}, continuity={Continuity}, realm={Realm}",

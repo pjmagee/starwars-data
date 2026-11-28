@@ -1,8 +1,9 @@
 # ADR-002: AI Agent Toolkits on Microsoft Agent Framework
 
-**Status:** Accepted
+**Status:** Accepted — framework and toolkit-layering decision stands; the tool inventory, the staged discover → retrieve → render flow and the description conventions were amended on 2026-11-28 by [ADR-013](013-consolidated-agent-tool-surface.md) (see the amendment at the end).
 **Date:** 2026-04-05
 **Decision maker:** Patrick Magee
+**Related:** [ADR-013 Consolidated Agent Tool Surface](013-consolidated-agent-tool-surface.md), [ADR-008 Agent Request-Scoped Filter Context](008-agent-request-scoped-filter-context.md)
 
 ## Context
 
@@ -199,3 +200,15 @@ quality is part of the product. Conventions:
 - Microsoft Agent Framework overview: <https://learn.microsoft.com/agent-framework/overview/agent-framework-overview>
 - Microsoft Agent Framework .NET repo: <https://github.com/microsoft/agent-framework/tree/main/dotnet>
 - Related: [ADR-001: Internal API Authentication](./001-internal-api-auth.md)
+
+## Amendment — 2026-11-28: consolidated tool surface (ADR-013)
+
+The sections above are left as written. [ADR-013](013-consolidated-agent-tool-surface.md) (spec 046 Track C) changes the following; where it conflicts with the sections above, ADR-013 wins.
+
+- **Tool inventory.** The "Toolkit layering" table is historical. The agents now ship 23 server tools (Ask) and 11 (Copilot) instead of ~50 and 30: `GraphRAGToolkit` 6, `KGAnalyticsToolkit` 4, `DataExplorerToolkit` 2 (Ask only, fallback), `ComponentToolkit` 10 (Ask only), plus `keyword_search`. The full catalogue and the old → new mapping are in ADR-013 section 1. The lists are assembled by `AgentToolCatalog.BuildAskTools` / `BuildCopilotTools`.
+- **No separate discovery phase.** "Discover → Retrieve / Aggregate → Render" assumed the agent first asks which labels and types are legal. Tools now resolve types, edge direction and property-vs-relationship themselves and return valid alternatives on an empty result; `describe_schema` is the one discovery tool, for when the agent is genuinely unsure.
+- **Description conventions.** "Lead with purpose, then show examples" stands. "Cross-reference sibling tools" and "state the expected chart type" are withdrawn: a description may only name tools the receiving agent has (the shared data tools never mention `render_*` or raw-page tools), carries no routing chains and no data facts, and is at most 900 characters. See ADR-013 section 5.
+- **Continuity.** `ContinuityParamDescription` now reads "Canon, Legends or Both. Omit to use the site's continuity filter." — every toolkit defaults from the request context (ADR-008, ADR-013 section 2), not only `GraphRAGToolkit`.
+- **Return types.** Retrieval tools return typed DTOs (`ToolkitDtos.cs`), one shape per tool with optional sections and a `note`; the "tools return JSON strings" trade-off no longer applies.
+- **Trade-off resolved.** "~50 tools is near the comfortable ceiling … split the agent" — consolidation was chosen over splitting; the size is now guarded by `AgentToolCatalogTests`.
+

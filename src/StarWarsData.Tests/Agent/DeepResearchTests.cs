@@ -27,22 +27,19 @@ public class DeepResearchTests
             capture
         );
 
+        // search_entities is batched since the spec-046 consolidation: several names in ONE call
+        // is the desired shape, so count resolved names, not calls.
         var searchCalls = capture.GetToolCalls(ToolNames.GraphRAG.SearchEntities);
-        Assert.IsTrue(searchCalls.Count >= 2, $"Should search for multiple entities, got {searchCalls.Count} search_entities calls");
+        var namesResolved = searchCalls.Sum(c => CountNames(c.Arguments));
+        Assert.IsTrue(namesResolved >= 2, $"Should resolve multiple entities, got {namesResolved} names across {searchCalls.Count} search_entities calls");
 
         Assert.IsTrue(
-            capture.HasToolCall(ToolNames.GraphRAG.GetEntityTimeline)
-                || capture.HasToolCall(ToolNames.GraphRAG.FindEntitiesByYear)
-                || capture.HasToolCall(ToolNames.GraphRAG.GetEntityProperties)
-                || capture.HasToolCall(ToolNames.GraphRAG.GetEntityRelationships),
+            capture.HasToolCall(ToolNames.GraphRAG.GetEntityDetails) || capture.HasToolCall(ToolNames.GraphRAG.FindEntitiesByYear) || capture.HasToolCall(ToolNames.GraphRAG.GetRelationships),
             "Should use temporal or relationship tools to look up lifecycles, date ranges, or chain connections"
         );
 
         Assert.IsTrue(
-            capture.HasToolCall(ToolNames.GraphRAG.GetEntityRelationships)
-                || capture.HasToolCall(ToolNames.GraphRAG.TraverseGraph)
-                || capture.HasToolCall(ToolNames.GraphRAG.FindConnections)
-                || capture.HasToolCall(ToolNames.GraphRAG.SemanticSearch),
+            capture.HasToolCall(ToolNames.GraphRAG.GetRelationships) || capture.HasToolCall(ToolNames.GraphRAG.GetEntityDetails) || capture.HasToolCall(ToolNames.GraphRAG.SemanticSearch),
             "Should use relationship or article search tools to trace the chain"
         );
 
@@ -66,7 +63,7 @@ public class DeepResearchTests
 
             The agent should:
             - Search for multiple entities across different types (not just Characters)
-            - Use get_entity_timeline or get_entity_relationships to trace connections
+            - Use get_entity_details (timeline facets) or get_relationships to trace connections
             - Use semantic_search for narrative depth on the chain of events
             - Use temporal data (institutional.reorganized facets on the Republic, conflict.point on battles)
             - Present a coherent narrative connecting ancient Sith knowledge to galactic political change
@@ -89,5 +86,19 @@ public class DeepResearchTests
         Console.WriteLine($"Tool calls made: {capture.ToolCalls.Count}");
         foreach (var tc in capture.ToolCalls)
             Console.WriteLine($"  - {tc.Name}({(tc.Arguments.Length > 100 ? tc.Arguments[..100] + "..." : tc.Arguments)})");
+    }
+
+    /// <summary>Number of names in a search_entities call's <c>names</c> argument (1 when it is not an array).</summary>
+    static int CountNames(string argumentsJson)
+    {
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(argumentsJson);
+            return doc.RootElement.TryGetProperty("names", out var names) && names.ValueKind == System.Text.Json.JsonValueKind.Array ? names.GetArrayLength() : 1;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return 1;
+        }
     }
 }
