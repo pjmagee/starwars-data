@@ -211,6 +211,12 @@
                             </MudPaper>
                         </div>
                     }
+                    else if (msg.Role == ConversationRole.Reasoning)
+                    {
+                        <div @key="msg.Id" class="ask-msg ask-msg-reasoning mb-3 ml-2">
+                            <ReasoningSummaryPanel Text="@msg.Text" Streaming="@(_loading && ReferenceEquals(msg, _reasoningMsg))" />
+                        </div>
+                    }
                     else if (msg.Role == ConversationRole.Error)
                     {
                         <div @key="msg.Id" class="ask-msg mb-3 ml-2">
@@ -351,7 +357,7 @@
 
     // ── Conversation model ──
 
-    enum ConversationRole { User, Assistant, ToolGroup, Visualization, Error }
+    enum ConversationRole { User, Assistant, ToolGroup, Visualization, Error, Reasoning }
 
     class ToolCallInfo
     {
@@ -437,6 +443,11 @@
     // True while the current turn is streaming reasoning (TextReasoningContent) and
     // no answer text / tool call has arrived since — drives the "Thinking…" hint.
     private bool _reasoning;
+    // Reasoning summary (issue #42): OpenAI's reasoning.summary for elevated turns, shown in a
+    // collapsed "Reasoning" panel above the answer and persisted with the session (role
+    // "reasoning"; never replayed to the model). One panel per turn, created on first text.
+    private readonly ReasoningSummaryAccumulator _reasoningSummary = new();
+    private ConversationMessage? _reasoningMsg;
     // Single switch point — swap in the server's thinkHarderAvailable field here when it exists.
     private bool ThinkHarderAvailable => ThinkHarder.IsAvailable(_isAuthenticated, _serverThinkHarderAvailable);
 
@@ -717,6 +728,8 @@
         _renderedThisTurn = false;
         _thinkHarder = false;
         _reasoning = false;
+        _reasoningSummary.Reset();
+        _reasoningMsg = null;
         // Intermediate placeholder while LoadSuggestionsAsync runs — respect the current realm filter.
         var allowInUniverse = !string.Equals(GlobalFilterService.GetRealmQueryParam(), "Real", StringComparison.OrdinalIgnoreCase);
         _randomExamples = ShuffleFallback(_selectedMode == "auto" ? null : _selectedMode, allowInUniverse);
@@ -837,6 +850,8 @@
         _toolGroupInterrupted = false;
         _renderedThisTurn = false;
         _reasoning = false;
+        _reasoningSummary.Reset();
+        _reasoningMsg = null;
 
         await ScrollToBottom();
 
@@ -850,6 +865,7 @@
             {
                 updates.Add(update);
                 ApplyReasoningState(update);
+                ApplyReasoningSummary(update);
                 ApplyToolCallContents(update);
                 ApplyErrorContents(update);
                 ApplyAssistantText(updates);
@@ -965,6 +981,20 @@
                     break;
             }
         }
+    }
+
+    // Reasoning summary text (only present on "Think harder" turns — the server asks for
+    // reasoning.summary then). The first text of the turn inserts one Reasoning row; it sits
+    // after the user prompt and before tool calls / the answer, since the model reasons first.
+    private void ApplyReasoningSummary(ChatResponseUpdate update)
+    {
+        if (!_reasoningSummary.Append(update)) return;
+        if (_reasoningMsg is null)
+        {
+            _reasoningMsg = new ConversationMessage { Role = ConversationRole.Reasoning };
+            _conversation.Add(_reasoningMsg);
+        }
+        _reasoningMsg.Text = _reasoningSummary.Text;
     }
 
     private void ApplyToolCallContents(ChatResponseUpdate update)
@@ -1288,6 +1318,14 @@
                         Timestamp = msg.Timestamp,
                     });
                     break;
+                case ConversationRole.Reasoning:
+                    messages.Add(new ChatSessionMessage
+                    {
+                        Role = "reasoning",
+                        Content = msg.Text ?? "",
+                        Timestamp = msg.Timestamp,
+                    });
+                    break;
                 case ConversationRole.Error:
                     messages.Add(new ChatSessionMessage
                     {
@@ -1315,6 +1353,8 @@
         _renderedThisTurn = false;
         _thinkHarder = false;
         _reasoning = false;
+        _reasoningSummary.Reset();
+        _reasoningMsg = null;
         StateHasChanged();
 
         try
@@ -1462,6 +1502,10 @@
                             }
                             case "error":
                                 _conversation.Add(new ConversationMessage { Role = ConversationRole.Error, Text = msg.Content, Timestamp = msg.Timestamp });
+                                break;
+                            case "reasoning" when !string.IsNullOrWhiteSpace(msg.Content):
+                                // Display only — reasoning summaries are never replayed to the model.
+                                _conversation.Add(new ConversationMessage { Role = ConversationRole.Reasoning, Text = msg.Content, Timestamp = msg.Timestamp });
                                 break;
                         }
                     }

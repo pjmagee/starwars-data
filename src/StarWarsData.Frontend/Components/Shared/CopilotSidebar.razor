@@ -220,6 +220,12 @@
                             }
                         </div>
                     }
+                    else if (msg.Role == Role.Reasoning)
+                    {
+                        <div @key="msg.Id" class="copilot-msg copilot-msg-reasoning mb-2 ml-1">
+                            <ReasoningSummaryPanel Text="@msg.Text" Dense="true" Streaming="@(_loading && ReferenceEquals(msg, _reasoningMsg))" />
+                        </div>
+                    }
                     else if (msg.Role == Role.Error)
                     {
                         <div @key="msg.Id" class="copilot-msg mb-2 ml-1">
@@ -343,7 +349,7 @@
 
 @code {
 
-    enum Role { User, Assistant, ToolBreadcrumb, Error }
+    enum Role { User, Assistant, ToolBreadcrumb, Error, Reasoning }
 
     sealed class Msg
     {
@@ -397,6 +403,10 @@
     private bool _thinkHarder;
     // True while reasoning (TextReasoningContent) streams ahead of answer text / tool calls.
     private bool _reasoning;
+    // Reasoning summary (issue #42): OpenAI's reasoning.summary for elevated turns, in a collapsed
+    // panel above the answer. Live only — the sidebar keeps no saved sessions.
+    private readonly ReasoningSummaryAccumulator _reasoningSummary = new();
+    private Msg? _reasoningMsg;
     // Single switch point — swap in the server's thinkHarderAvailable field here when it exists.
     private bool ThinkHarderAvailable => ThinkHarder.IsAvailable(_isAuthenticated);
 
@@ -495,6 +505,8 @@
         _model = new CopilotModel();
         _thinkHarder = false;
         _reasoning = false;
+        _reasoningSummary.Reset();
+        _reasoningMsg = null;
     }
 
     private async Task SubmitAsync()
@@ -526,6 +538,8 @@
         _assistantByMessageId.Clear();
         _breadcrumbByCallId.Clear();
         _reasoning = false;
+        _reasoningSummary.Reset();
+        _reasoningMsg = null;
 
         await ScrollToBottom();
 
@@ -551,6 +565,7 @@
             {
                 updates.Add(update);
                 ApplyReasoningState(update);
+                ApplyReasoningSummary(update);
                 ApplyToolCallContents(update);
                 ApplyAssistantText(updates);
 
@@ -610,6 +625,19 @@
                     break;
             }
         }
+    }
+
+    // Reasoning summary text (only on "Think harder" turns). First text of the turn inserts one
+    // Reasoning row ahead of breadcrumbs / the answer.
+    private void ApplyReasoningSummary(ChatResponseUpdate update)
+    {
+        if (!_reasoningSummary.Append(update)) return;
+        if (_reasoningMsg is null)
+        {
+            _reasoningMsg = new Msg { Role = Role.Reasoning };
+            _conversation.Add(_reasoningMsg);
+        }
+        _reasoningMsg.Text = _reasoningSummary.Text;
     }
 
     private void ApplyToolCallContents(ChatResponseUpdate update)

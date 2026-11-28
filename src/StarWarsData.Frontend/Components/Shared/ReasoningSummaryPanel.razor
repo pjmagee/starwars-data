@@ -1,0 +1,41 @@
+@* Reasoning summary for one assistant turn (issue #42). Shows ONLY what the OpenAI API
+   returns as reasoning.summary on "Think harder" requests — never raw chain of thought.
+   Collapsed by default (owner decision). Standard MudButton + MudCollapse (Principle I);
+   Tertiary accent because Primary/Secondary are reserved for Canon/Legends (Principle VII). *@
+
+<div class="reasoning-summary @(Dense ? "reasoning-summary-dense" : "")">
+    <MudButton Variant="Variant.Text"
+               Color="Color.Tertiary"
+               Size="@(Dense ? Size.Small : Size.Medium)"
+               StartIcon="@Icons.Material.Filled.Psychology"
+               EndIcon="@(_expanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+               OnClick="Toggle"
+               Class="reasoning-summary-toggle"
+               aria-expanded="@(_expanded ? "true" : "false")"
+               aria-controls="@_regionId">
+        @Title
+    </MudButton>
+    <MudCollapse Expanded="_expanded">
+        <div id="@_regionId" role="region" aria-label="@Title" class="reasoning-summary-body">
+            <MudMarkdown Value="@(Text ?? "")" />
+        </div>
+    </MudCollapse>
+</div>
+
+@code {
+    /// <summary>The accumulated reasoning summary (markdown).</summary>
+    [Parameter] public string? Text { get; set; }
+
+    /// <summary>Compact styling for the copilot sidebar.</summary>
+    [Parameter] public bool Dense { get; set; }
+
+    /// <summary>True while the turn is still streaming (title shows an ellipsis).</summary>
+    [Parameter] public bool Streaming { get; set; }
+
+    private readonly string _regionId = "reasoning-" + Guid.NewGuid().ToString("N")[..8];
+    private bool _expanded;
+
+    private string Title => Streaming ? "Reasoning…" : "Reasoning";
+
+    private void Toggle() => _expanded = !_expanded;
+}
