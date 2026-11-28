@@ -73,6 +73,8 @@ dotnet test --project src/StarWarsData.Tests --filter "TestCategory=Agent"      
 dotnet test --project src/StarWarsData.Tests --filter "FullyQualifiedName~ClassName.MethodName"       # single class/method
 ```
 
+**Git hooks** (Husky.Net, `.husky/task-runner.json`): auto-installed on restore by `src/Directory.Build.targets` (skipped when `CI=true` or `HUSKY=0`). `pre-commit` = CSharpier on staged `.cs` (re-staged) + the `Unit` tier. Don't bypass with `--no-verify` to land work; fix the failure. **PR CI** (`.github/workflows/pr.yml`) runs restore-with-audit, `csharpier check`, Release build, and `Unit|Integration` on every PR to `main`.
+
 Fixtures (`src/StarWarsData.Tests/Infrastructure/`) are lazy-static and wired via `[ClassInitialize]`; assembly-cleanup in `AssemblyHooks.cs`. New tests pick a tier (`Unit/`, `Integration/`, `Agent/`) and tag with `[TestCategory(TestTiers.X)]`. Aspire publish/deploy: [Design-017](specs/017-aspire-publish-deploy-workflow/spec.md). Running AppHost from an agent: [eng/docs/aspire-isolated-mode-for-claude-code.md](eng/docs/aspire-isolated-mode-for-claude-code.md).
 
 ## Updating NuGet Packages

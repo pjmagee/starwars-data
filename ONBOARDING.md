@@ -11,12 +11,17 @@ automated by the Aspire AppHost.
 
 ## 1. Prerequisites
 
-- **.NET 10 SDK** (see `global.json`)
+- **.NET 11 SDK** (see `global.json`; `dotnet --version` must report 11.0.x — e.g. `brew upgrade dotnet`, or the [install script](https://dot.net/v1/dotnet-install.sh) with `--channel 11.0`)
 - **Docker** (Desktop on Windows/Mac) — running
 - **Aspire CLI** — install via the official script ([aspire.dev](https://aspire.dev/get-started/install-cli/)):
   - Windows (PowerShell): `irm https://aspire.dev/install.ps1 | iex`
   - macOS/Linux (bash): `curl -sSL https://aspire.dev/install.sh | bash`
 - An **OpenAI API key** (yours — used only at runtime for chat/agent features)
+
+> **Git hooks install themselves.** The first `dotnet restore`/`build` runs `dotnet tool restore` + `dotnet husky install`
+> (`src/Directory.Build.targets`), which points `core.hooksPath` at `.husky/`. The pre-commit hook CSharpier-formats staged
+> `.cs` files and runs the `Unit` test tier. Skip once with `HUSKY=0 git commit …`. If your hook shell can't find the right
+> `dotnet`, put PATH tweaks in `~/.huskyrc` (sourced by the hook).
 
 ## 2. MongoDB
 
