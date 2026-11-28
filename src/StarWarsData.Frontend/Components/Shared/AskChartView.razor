@@ -30,22 +30,10 @@
 </div>
 
 @* Mobile fallback (below md): markdown bullet summary written by the agent.
-   Falls back to the chart if the agent forgot to populate mobileSummary (legacy sessions). *@
-<div class="d-block d-md-none">
-    @if (!string.IsNullOrWhiteSpace(Descriptor.MobileSummary))
-    {
-        <MudPaper Outlined="true" Class="pa-4 mt-4" Style="width:100%">
-            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-3">
-                <MudIcon Icon="@Icons.Material.Filled.BarChart" Color="Color.Primary" Size="Size.Small" />
-                <MudText Typo="Typo.h6">@Descriptor.Title</MudText>
-            </MudStack>
-            <MudMarkdown Value="@Descriptor.MobileSummary" />
-            <AskReferencesSection References="@Descriptor.References" />
-        </MudPaper>
-    }
-    else
-    {
-        @* Legacy session without mobileSummary — render the chart at narrow width as a fallback *@
+   Falls back to the chart at narrow width if the agent forgot mobileSummary (legacy sessions). *@
+<AskMobileFallback Icon="@Icons.Material.Filled.BarChart" Title="@Descriptor.Title"
+                   MobileSummary="@Descriptor.MobileSummary" References="@Descriptor.References">
+    <FallbackContent>
         <MudPaper Outlined="true" Class="pa-4 mt-4" Style="width:100%">
             <MudText Typo="Typo.h6" Class="mb-4">@Descriptor.Title</MudText>
             <MudChart ChartType="@_chartType"
@@ -55,8 +43,8 @@
                       CanHideSeries MatchBoundsToSize />
             <AskReferencesSection References="@Descriptor.References" />
         </MudPaper>
-    }
-</div>
+    </FallbackContent>
+</AskMobileFallback>
 
 @code {
     [Parameter, EditorRequired]

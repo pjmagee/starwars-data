@@ -1,12 +1,11 @@
 @page "/graph-explorer"
 @page "/graph-explorer/{PageId:int}"
+@using static StarWarsData.Frontend.Components.Shared.KnowledgeGraphFormatters
 @inject IHttpClientFactory HttpClientFactory
 @inject NavigationManager Navigation
 @inject ISnackbar Snackbar
-@inject GlobalFilterService GlobalFilterService
 @inject IDialogService DialogService
-@inject PageContextService PageContext
-@implements IDisposable
+@inherits FilterAwarePage
 
 <PageTitle>Graph Explorer — Star Wars Data</PageTitle>
 <HeadContent>
@@ -281,7 +280,6 @@
 
     protected override async Task OnInitializedAsync()
     {
-        GlobalFilterService.OnChange += OnGlobalFilterChanged;
         await LoadEntityTypes();
         PublishPageContext();
     }
@@ -325,24 +323,21 @@
         }
     }
 
-    private async void OnGlobalFilterChanged()
+    protected override async Task OnGlobalFilterChangedAsync()
     {
-        await InvokeAsync(async () =>
+        if (!string.IsNullOrWhiteSpace(_search))
+            await OnSearchChanged(_search);
+        else
+            _browseTable?.ReloadServerData();
+
+        if (_selectedEntityId > 0)
         {
-            if (!string.IsNullOrWhiteSpace(_search))
-                await OnSearchChanged(_search);
-            else
-                _browseTable?.ReloadServerData();
+            _graphData = null;
+            _graphStats = null;
+            await LoadLabels();
+        }
 
-            if (_selectedEntityId > 0)
-            {
-                _graphData = null;
-                _graphStats = null;
-                await LoadLabels();
-            }
-
-            StateHasChanged();
-        });
+        StateHasChanged();
     }
 
     // ── Server-side pagination for browse/search table ──
@@ -616,19 +611,5 @@
         _selectedEntityId = crumb.Id;
         _selectedEntityName = crumb.Name;
         await LoadGraph();
-    }
-
-    // ── Helpers ──
-
-    private static string FormatTypeName(string type) => type switch
-    {
-        "CelestialBody" => "Planet / Body",
-        _ => System.Text.RegularExpressions.Regex.Replace(type, "(?<!^)([A-Z])", " $1"),
-    };
-
-    public void Dispose()
-    {
-        PageContext.Clear();
-        GlobalFilterService.OnChange -= OnGlobalFilterChanged;
     }
 }

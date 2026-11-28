@@ -4,13 +4,11 @@
 @inject IHttpClientFactory HttpClientFactory
 @inject ISnackbar Snackbar
 @inject IDialogService DialogService
-@inject GlobalFilterService GlobalFilterService
-@inject PageContextService PageContext
 @inject PageControlService PageControl
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @inject ILogger<KnowledgeGraph> Logger
-@implements IDisposable
+@inherits FilterAwarePage
 
 <PageTitle>Knowledge Graph — Star Wars Data</PageTitle>
 <HeadContent>
@@ -391,14 +389,13 @@
     // Tab index for MudTabs — bound so SP-4 can switch between Nodes (0) and Edges (1).
     private int _activeTabIndex;
 
-    // Page-control registration token (Design-041); disposed in Dispose.
+    // Page-control registration token (Design-041); disposed in OnDisposeAsync.
     private IDisposable? _pageControlRegistration;
 
     private HttpClient Api => HttpClientFactory.CreateClient("StarWarsData");
 
     protected override async Task OnInitializedAsync()
     {
-        GlobalFilterService.OnChange += OnGlobalFilterChanged;
         await Task.WhenAll(LoadEntityTypes(), LoadEdgeLabels());
         PublishPageContext(null);
     }
@@ -482,21 +479,18 @@
         return Task.FromResult(results);
     }
 
-    private async void OnGlobalFilterChanged()
+    protected override async Task OnGlobalFilterChangedAsync()
     {
-        await InvokeAsync(async () =>
+        // Clear label selection if it might not exist in the new filter context
+        if (!string.IsNullOrEmpty(_selectedLabel))
         {
-            // Clear label selection if it might not exist in the new filter context
-            if (!string.IsNullOrEmpty(_selectedLabel))
-            {
-                _selectedLabel = "";
-            }
+            _selectedLabel = "";
+        }
 
-            await LoadEntityTypes();
-            _table?.ReloadServerData();
-            _labelTable?.ReloadServerData();
-            StateHasChanged();
-        });
+        await LoadEntityTypes();
+        _table?.ReloadServerData();
+        _labelTable?.ReloadServerData();
+        StateHasChanged();
     }
 
     private async Task<TableData<TemporalNodeDto>> LoadData(TableState state, CancellationToken ct)
@@ -734,11 +728,10 @@
         }
     }
 
-    public void Dispose()
+    protected override ValueTask OnDisposeAsync()
     {
         _pageControlRegistration?.Dispose();
-        PageContext.Clear();
-        GlobalFilterService.OnChange -= OnGlobalFilterChanged;
+        return ValueTask.CompletedTask;
     }
 
     // ── Page-control: SP-4 driving /knowledge-graph (Design-041) ─────────────

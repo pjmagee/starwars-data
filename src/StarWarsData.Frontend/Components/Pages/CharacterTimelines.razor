@@ -5,12 +5,10 @@
 @using StarWarsData.Frontend.Services
 @inject IHttpClientFactory HttpClientFactory
 @inject NavigationManager Navigation
-@inject GlobalFilterService GlobalFilterService
-@inject PageContextService PageContext
 @inject PageControlService PageControl
 @inject IJSRuntime JS
 @inject ILogger<CharacterTimelines> Logger
-@implements IDisposable
+@inherits FilterAwarePage
 
 <PageTitle>@GetPageTitle()</PageTitle>
 <HeadContent>
@@ -704,7 +702,6 @@ else
 
     protected override async Task OnInitializedAsync()
     {
-        GlobalFilterService.OnChange += OnGlobalFilterChanged;
         PublishPageContext();
     }
 
@@ -752,30 +749,26 @@ else
         }
     }
 
-    public void Dispose()
+    protected override ValueTask OnDisposeAsync()
     {
         _pageControlRegistration?.Dispose();
-        PageContext.Clear();
-        GlobalFilterService.OnChange -= OnGlobalFilterChanged;
         _pollTimer?.Dispose();
         _activeGenPollTimer?.Dispose();
+        return ValueTask.CompletedTask;
     }
 
-    private async void OnGlobalFilterChanged()
+    protected override async Task OnGlobalFilterChangedAsync()
     {
         if (PageId is not null) return;
 
-        await InvokeAsync(async () =>
-        {
-            // Re-run active search if the user changed continuity/realm
-            if (!string.IsNullOrWhiteSpace(_search))
-                await OnSearchChanged(_search);
+        // Re-run active search if the user changed continuity/realm
+        if (!string.IsNullOrWhiteSpace(_search))
+            await OnSearchChanged(_search);
 
-            if (_table is not null)
-                await _table.ReloadServerData();
+        if (_table is not null)
+            await _table.ReloadServerData();
 
-            StateHasChanged();
-        });
+        StateHasChanged();
     }
 
     // ── Page title ──

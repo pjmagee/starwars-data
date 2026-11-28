@@ -29,31 +29,9 @@
     </MudPaper>
 </div>
 
-@* Mobile fallback (< md): markdown bullet summary written by the agent *@
-<div class="d-block d-md-none">
-    @if (!string.IsNullOrWhiteSpace(Descriptor.MobileSummary))
-    {
-        <MudPaper Outlined="true" Class="pa-4 mt-4" Style="width:100%">
-            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-3">
-                <MudIcon Icon="@Icons.Material.Filled.TableChart" Color="Color.Primary" Size="Size.Small" />
-                <MudText Typo="Typo.h6">@Descriptor.Title</MudText>
-            </MudStack>
-            <MudMarkdown Value="@Descriptor.MobileSummary" />
-            <AskReferencesSection References="@Descriptor.References" />
-        </MudPaper>
-    }
-    else
-    {
-        <MudPaper Outlined="true" Class="pa-3 mt-3" Style="width:100%">
-            <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
-                <MudIcon Icon="@Icons.Material.Filled.TableChart" Color="Color.Secondary" />
-                <MudText Typo="Typo.body2" Color="Color.Secondary" Style="flex:1">
-                    <strong>@Descriptor.Title</strong> — table best viewed on desktop
-                </MudText>
-            </MudStack>
-        </MudPaper>
-    }
-</div>
+<AskMobileFallback Icon="@Icons.Material.Filled.TableChart" Title="@Descriptor.Title"
+                   MobileSummary="@Descriptor.MobileSummary" References="@Descriptor.References"
+                   FallbackHint="table" />
 
 @code {
     [Parameter, EditorRequired]

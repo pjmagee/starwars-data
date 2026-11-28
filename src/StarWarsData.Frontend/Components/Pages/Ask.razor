@@ -3,14 +3,13 @@
 @using Microsoft.Agents.AI.AGUI
 @using Microsoft.Extensions.AI
 @inject IHttpClientFactory HttpClientFactory
-@inject GlobalFilterService GlobalFilterService
 @inject ChatHistoryService ChatHistory
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
 @inject ILoggerFactory LoggerFactory
 @inject ILogger<Ask> Logger
 @inject LayoutService Layout
-@implements IDisposable
+@inherits FilterAwarePage
 
 <PageTitle>Ask AI — Star Wars Data</PageTitle>
 <HeadContent>
@@ -602,7 +601,7 @@
     protected override async Task OnInitializedAsync()
     {
         // Two chat surfaces on the same page is redundant — suppress the right
-        // copilot drawer while /ask is active. Cleared in Dispose.
+        // copilot drawer while /ask is active. Cleared in OnDisposeAsync.
         Layout.SetHideCopilot(true);
 
         // AGUIChatClient is an IChatClient over the AGUI SSE protocol. The named
@@ -624,7 +623,6 @@
             serviceProvider: null);
 
         ChatHistory.OnChange += OnChatHistoryChanged;
-        GlobalFilterService.OnChange += OnGlobalFilterChanged;
 
         if (AuthState is not null)
         {
@@ -694,23 +692,24 @@
         });
     }
 
-    private void OnGlobalFilterChanged()
+    protected override async Task OnGlobalFilterChangedAsync()
     {
         // Continuity/Realm toggle changed — reload dynamic suggestions so the empty-state
         // cards match the newly-selected filter scope.
-        _ = InvokeAsync(async () =>
-        {
-            await LoadSuggestionsAsync(_selectedMode == "auto" ? null : _selectedMode);
-            StateHasChanged();
-        });
+        await LoadSuggestionsAsync(_selectedMode == "auto" ? null : _selectedMode);
+        StateHasChanged();
     }
 
-    public void Dispose()
+    // /ask never publishes a PageContext, so its disposal must not clear the one the
+    // next page publishes during the same navigation render batch.
+    protected override bool ClearsPageContextOnDispose => false;
+
+    protected override ValueTask OnDisposeAsync()
     {
         Layout.SetHideCopilot(false);
         ChatHistory.OnChange -= OnChatHistoryChanged;
-        GlobalFilterService.OnChange -= OnGlobalFilterChanged;
         (_chatClient as IDisposable)?.Dispose();
+        return ValueTask.CompletedTask;
     }
 
 

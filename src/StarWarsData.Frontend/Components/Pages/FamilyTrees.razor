@@ -3,11 +3,9 @@
 @using StarWarsData.Frontend.Services
 @using StarWarsData.Models.Queries
 @inject IHttpClientFactory HttpClientFactory
-@inject GlobalFilterService Filter
-@inject PageContextService PageContext
 @inject PageControlService PageControl
 @inject ILogger<FamilyTrees> Logger
-@implements IDisposable
+@inherits FilterAwarePage
 
 <PageTitle>Family Trees — Star Wars Data</PageTitle>
 <HeadContent>
@@ -67,7 +65,6 @@
 @code {
     private EntitySearchDto? _selected;
     private FamilyTreeDescriptor? _descriptor;
-    private bool _subscribed;
     private IDisposable? _pageControlRegistration;
 
     // Full list of Family-type KG nodes for the active continuity/realm filter,
@@ -82,11 +79,7 @@
 
     protected override void OnInitialized()
     {
-        if (!_subscribed)
-        {
-            Filter.OnChange += OnFilterChanged;
-            _subscribed = true;
-        }
+        base.OnInitialized();
         // SP-4 page-context publish — tells the copilot sidebar the user is
         // on /family-trees with nothing selected yet, so it surfaces the
         // page-level suggestion prompts. Subject is republished on selection.
@@ -113,8 +106,8 @@
 
         try
         {
-            var continuity = Filter.GetContinuityQueryParam();
-            var realm = Filter.GetRealmQueryParam();
+            var continuity = GlobalFilterService.GetContinuityQueryParam();
+            var realm = GlobalFilterService.GetRealmQueryParam();
             var acc = new List<EntitySearchDto>();
             const int pageSize = 100; // matches the server cap
             for (var page = 1; page < 50; page++) // safety cap @ 5000 entries
@@ -167,10 +160,10 @@
         try
         {
             var qs = new List<string> { $"q={Uri.EscapeDataString(text.Trim())}" };
-            var continuity = Filter.GetContinuityQueryParam();
+            var continuity = GlobalFilterService.GetContinuityQueryParam();
             if (!string.IsNullOrEmpty(continuity))
                 qs.Add($"continuity={Uri.EscapeDataString(continuity)}");
-            var realm = Filter.GetRealmQueryParam();
+            var realm = GlobalFilterService.GetRealmQueryParam();
             if (!string.IsNullOrEmpty(realm))
                 qs.Add($"realm={Uri.EscapeDataString(realm)}");
 
@@ -238,7 +231,7 @@
     private void PublishPageContext()
     {
         var extras = new Dictionary<string, string>(StringComparer.Ordinal);
-        var filterContinuity = Filter.GetContinuityQueryParam();
+        var filterContinuity = GlobalFilterService.GetContinuityQueryParam();
         if (!string.IsNullOrEmpty(filterContinuity))
             extras["filterContinuity"] = filterContinuity;
 
@@ -269,10 +262,10 @@
                 try
                 {
                     var qs = new List<string> { $"q={Uri.EscapeDataString(query.Trim())}" };
-                    var continuity = Filter.GetContinuityQueryParam();
+                    var continuity = GlobalFilterService.GetContinuityQueryParam();
                     if (!string.IsNullOrEmpty(continuity))
                         qs.Add($"continuity={Uri.EscapeDataString(continuity)}");
-                    var realm = Filter.GetRealmQueryParam();
+                    var realm = GlobalFilterService.GetRealmQueryParam();
                     if (!string.IsNullOrEmpty(realm))
                         qs.Add($"realm={Uri.EscapeDataString(realm)}");
 
@@ -351,7 +344,7 @@
         }
     }
 
-    private void OnFilterChanged()
+    protected override async Task OnGlobalFilterChangedAsync()
     {
         // When the user flips Canon/Legends two things happen:
         //   1. The prefetched family list is now wrong — refresh it so the
@@ -360,37 +353,29 @@
         //      matches, drop the rendered tree (the tree itself also re-fetches
         //      via FamilyTreeView's own filter subscription, but the descriptor
         //      may point at a now-invisible family).
-        InvokeAsync(async () =>
+        await ReloadFamiliesAsync();
+        if (_selected is not null)
         {
-            await ReloadFamiliesAsync();
-            if (_selected is not null)
+            var continuity = GlobalFilterService.GetContinuityQueryParam();
+            if (!string.IsNullOrEmpty(continuity)
+                && !string.IsNullOrEmpty(_selected.Continuity)
+                && !string.Equals(continuity, _selected.Continuity, StringComparison.OrdinalIgnoreCase))
             {
-                var continuity = Filter.GetContinuityQueryParam();
-                if (!string.IsNullOrEmpty(continuity)
-                    && !string.IsNullOrEmpty(_selected.Continuity)
-                    && !string.Equals(continuity, _selected.Continuity, StringComparison.OrdinalIgnoreCase))
-                {
-                    _selected = null;
-                    _descriptor = null;
-                    StateHasChanged();
-                }
+                _selected = null;
+                _descriptor = null;
+                StateHasChanged();
             }
-            // Re-publish so the copilot sees the new filterContinuity facet
-            // (and the dropped subject if the selection was cleared).
-            PublishPageContext();
-        });
+        }
+        // Re-publish so the copilot sees the new filterContinuity facet
+        // (and the dropped subject if the selection was cleared).
+        PublishPageContext();
     }
 
-    public void Dispose()
+    protected override ValueTask OnDisposeAsync()
     {
-        if (_subscribed)
-        {
-            Filter.OnChange -= OnFilterChanged;
-            _subscribed = false;
-        }
         _loadCts?.Cancel();
         _loadCts?.Dispose();
         _pageControlRegistration?.Dispose();
-        PageContext.Clear();
+        return ValueTask.CompletedTask;
     }
 }
