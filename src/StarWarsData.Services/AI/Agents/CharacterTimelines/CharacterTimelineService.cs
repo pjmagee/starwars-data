@@ -308,6 +308,60 @@ public class CharacterTimelineService
         _logger.LogInformation("Stored timeline for {Title}: {EventCount} events from {SourceCount} source pages", character.Title, events.Count, sources.Count);
     }
 
+    /// <summary>
+    /// Eval-only dry run (issue #42 §C): runs the same 5-step workflow with this service's chat
+    /// client but WITHOUT checkpoints, per-batch progress persistence or the final save — nothing
+    /// is written to MongoDB. Returns the parsed events plus run diagnostics.
+    /// </summary>
+    internal async Task<TimelineDryRunResult> DryRunTimelineAsync(int characterPageId, CancellationToken ct)
+    {
+        var discoveryExecutor = new PageDiscoveryExecutor(_mongoClient, _settings, _logger, null);
+        var bundlerExecutor = new PageBundlerExecutor(_logger, null, characterPageId);
+        var extractionExecutor = new BatchExtractionExecutor(_chatClient, _logger, null, characterPageId, _mongoClient, _settings.DatabaseName, persistProgress: false);
+        var consolidatorExecutor = new EventConsolidatorExecutor(_logger, null, characterPageId);
+        var reviewExecutor = new EventReviewExecutor(_chatClient, _logger, null, characterPageId);
+
+        var workflow = new WorkflowBuilder(discoveryExecutor)
+            .AddEdge(discoveryExecutor, bundlerExecutor)
+            .AddEdge(bundlerExecutor, extractionExecutor)
+            .AddEdge(extractionExecutor, consolidatorExecutor)
+            .AddEdge(consolidatorExecutor, reviewExecutor)
+            .WithOutputFrom(reviewExecutor)
+            .WithName($"CharacterTimeline-dryrun-{characterPageId}")
+            .Build(validateOrphans: true);
+
+        string? responseText = null;
+        var failures = new List<string>();
+        var batchFailures = 0;
+        await using (var run = await InProcessExecution.RunStreamingAsync(workflow, characterPageId.ToString(), $"dryrun-{characterPageId}-{Guid.NewGuid():N}", ct))
+        {
+            await foreach (var evt in run.WatchStreamAsync(ct))
+            {
+                switch (evt)
+                {
+                    case WorkflowOutputEvent o:
+                        responseText = o.As<string>();
+                        break;
+                    case ExecutorFailedEvent f:
+                        failures.Add($"{f.ExecutorId}: {f.Data}");
+                        break;
+                    case WorkflowErrorEvent e:
+                        failures.Add(e.Data?.ToString() ?? "workflow error");
+                        break;
+                    case BatchExtractionFailedEvent:
+                        batchFailures++;
+                        break;
+                }
+            }
+        }
+
+        var title = discoveryExecutor.Character?.Title ?? characterPageId.ToString();
+        var events = string.IsNullOrWhiteSpace(responseText) ? [] : ParseTimelineResponse(responseText, title);
+        return new TimelineDryRunResult(title, discoveryExecutor.DiscoveredSources.Count, events, batchFailures, failures, responseText);
+    }
+
+    internal sealed record TimelineDryRunResult(string CharacterTitle, int SourceCount, List<CharacterEvent> Events, int BatchFailures, List<string> Failures, string? RawResponse);
+
     private async Task<StreamingRun> StartStreamingRunAsync(Workflow workflow, int characterPageId, CheckpointManager checkpointManager, string sessionId, CancellationToken ct)
     {
         _logger.LogInformation("Starting fresh timeline workflow for PageId={PageId}", characterPageId);

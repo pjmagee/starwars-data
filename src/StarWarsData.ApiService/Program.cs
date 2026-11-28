@@ -75,12 +75,17 @@ builder
         var httpAccessor = sp.GetRequiredService<IHttpContextAccessor>();
         return new GraphRAGToolkit(kgService, search, mongoClient, settings.DatabaseName, httpAccessor);
     })
-    // Default IChatClient (chat-title summarisation). Model from Settings.OpenAiModel (ADR-012).
+    // Default IChatClient (chat-title summarisation). Model, effort and tier from Settings (ADR-012):
+    // same effort as AskAI so a model whose default effort is medium (gpt-6-luna) doesn't reason here.
     .AddSingleton<IChatClient>(sp =>
-        new ChatClientBuilder(sp.GetRequiredService<OpenAIClient>().GetResponsesClient().AsIChatClient(sp.GetRequiredService<IOptions<SettingsOptions>>().Value.OpenAiModel))
+    {
+        var settings = sp.GetRequiredService<IOptions<SettingsOptions>>().Value;
+        return new ChatClientBuilder(sp.GetRequiredService<OpenAIClient>().GetResponsesClient().AsIChatClient(settings.OpenAiModel))
+            .Use(c => new ReasoningEffortChatClient(c, settings.AskReasoningEffort))
+            .Use(c => new ServiceTierChatClient(c, settings.OpenAiServiceTier))
             .UseOpenTelemetry(configure: t => t.EnableSensitiveData = true)
-            .Build()
-    )
+            .Build();
+    })
     .AddKeyedSingleton<McpClient?>("mongodb-mcp", (sp, _) =>
     {
         var logger = sp.GetRequiredService<ILogger<Program>>();

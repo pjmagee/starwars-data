@@ -31,10 +31,9 @@ public class ReasoningEffortTests
     [TestMethod]
     [DataRow(null)]
     [DataRow("")]
-    [DataRow("none")]
-    [DataRow("NONE")]
+    [DataRow("  ")]
     [DataRow("garbage")]
-    public void Apply_NoneEmptyOrUnknown_ReturnsSameInstanceUntouched(string? effort)
+    public void Apply_EmptyOrUnknown_ReturnsSameInstanceUntouched(string? effort)
     {
         var options = new ChatOptions { Instructions = "x" };
         Assert.AreSame(options, ReasoningEffortOptions.Apply(options, effort));
@@ -43,6 +42,8 @@ public class ReasoningEffortTests
     }
 
     [TestMethod]
+    [DataRow("none", ReasoningEffort.None)]
+    [DataRow("NONE", ReasoningEffort.None)]
     [DataRow("low", ReasoningEffort.Low)]
     [DataRow("Medium", ReasoningEffort.Medium)]
     [DataRow(" high ", ReasoningEffort.High)]
@@ -63,6 +64,21 @@ public class ReasoningEffortTests
     }
 
     [TestMethod]
+    public void Apply_AboveNone_DropsSamplingParameters_NoneKeepsThem()
+    {
+        var shared = new ChatOptions { Temperature = 0f, TopP = 0.5f };
+
+        var low = ReasoningEffortOptions.Apply(shared, "low")!;
+        Assert.IsNull(low.Temperature, "reasoning models reject temperature once reasoning is on");
+        Assert.IsNull(low.TopP);
+        Assert.AreEqual(0f, shared.Temperature, "shared options untouched");
+
+        var none = ReasoningEffortOptions.Apply(shared, "none")!;
+        Assert.AreEqual(0f, none.Temperature);
+        Assert.AreEqual(0.5f, none.TopP);
+    }
+
+    [TestMethod]
     public void Apply_PreservesReasoningOutput()
     {
         var applied = ReasoningEffortOptions.Apply(new ChatOptions { Reasoning = new ReasoningOptions { Output = ReasoningOutput.Summary } }, "high");
@@ -70,27 +86,43 @@ public class ReasoningEffortTests
         Assert.AreEqual(ReasoningEffort.High, applied.Reasoning.Effort);
     }
 
+    [TestMethod]
+    public void WithReasoningSummary_ClonesAndKeepsEffort()
+    {
+        var shared = ReasoningEffortOptions.Apply(new ChatOptions { Instructions = "x" }, "high")!;
+        var withSummary = ReasoningEffortOptions.WithReasoningSummary(shared);
+
+        Assert.AreNotSame(shared, withSummary);
+        Assert.IsNull(shared.Reasoning!.Output, "must not mutate the input options");
+        Assert.AreEqual(ReasoningEffort.High, withSummary.Reasoning!.Effort);
+        Assert.AreEqual(ReasoningOutput.Summary, withSummary.Reasoning.Output);
+        Assert.AreEqual("x", withSummary.Instructions);
+    }
+
     // ── Allow / clamp matrix ─────────────────────────────────────────────
 
     [TestMethod]
-    // anonymous: tag always ignored → surface default
-    [DataRow("none", null, false, "high", null)]
-    [DataRow("none", "low", false, "high", null)]
-    [DataRow("none", "high", false, "high", null)]
-    [DataRow("none", "garbage", false, "high", null)]
-    [DataRow("none", "xhigh", false, "high", null)]
+    // anonymous: tag always ignored → surface default ("none" is an explicit level and is sent)
+    [DataRow("none", null, false, "high", "none")]
+    [DataRow("none", "low", false, "high", "none")]
+    [DataRow("none", "high", false, "high", "none")]
+    [DataRow("none", "garbage", false, "high", "none")]
+    [DataRow("none", "xhigh", false, "high", "none")]
     [DataRow("low", "high", false, "high", "low")]
+    [DataRow("", "high", false, "high", null)] // empty = model default = not sent
+    [DataRow(null, null, false, "high", null)]
     // authenticated (incl. BYOK): raise up to the ceiling
-    [DataRow("none", null, true, "high", null)]
+    [DataRow("none", null, true, "high", "none")]
     [DataRow("none", "low", true, "high", "low")]
     [DataRow("none", "high", true, "high", "high")]
-    [DataRow("none", "garbage", true, "high", null)]
+    [DataRow("none", "garbage", true, "high", "none")]
     [DataRow("none", "xhigh", true, "high", "high")] // clamped to ceiling
     [DataRow("none", "high", true, "medium", "medium")] // clamped to ceiling
     [DataRow("medium", "low", true, "high", "medium")] // never lowers the default
-    [DataRow("none", "high", true, "none", null)] // ceiling "none" disables elevation
-    [DataRow("none", "high", true, "", null)] // missing ceiling disables elevation
+    [DataRow("none", "high", true, "none", "none")] // ceiling "none" disables elevation
+    [DataRow("none", "high", true, "", "none")] // missing ceiling disables elevation
     [DataRow("", "high", true, "high", "high")]
+    [DataRow("", "high", true, "", null)]
     public void Resolve_Matrix(string? surfaceDefault, string? requested, bool allowed, string? max, string? expected)
     {
         Assert.AreEqual(expected, ReasoningEffortOptions.Resolve(surfaceDefault, requested, allowed, max));
@@ -140,10 +172,10 @@ public class ReasoningEffortTests
     // ── ReasoningEffortChatClient ────────────────────────────────────────
 
     [TestMethod]
-    public async Task FixedSurface_None_PassesOptionsInstanceThrough()
+    public async Task FixedSurface_Empty_PassesOptionsInstanceThrough()
     {
         var inner = new CapturingChatClient();
-        var client = new ReasoningEffortChatClient(inner, "none");
+        var client = new ReasoningEffortChatClient(inner, "");
         var options = new ChatOptions { Instructions = "x" };
 
         await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], options, TestContext.CancellationToken);
@@ -166,7 +198,7 @@ public class ReasoningEffortTests
     }
 
     [TestMethod]
-    [DataRow(null, false, null, DisplayName = "anonymous + high tag → default")]
+    [DataRow(null, false, ReasoningEffort.None, DisplayName = "anonymous + high tag → default (none, sent)")]
     [DataRow("user-1", false, ReasoningEffort.High, DisplayName = "authenticated + high tag → high")]
     [DataRow("user-1", true, ReasoningEffort.High, DisplayName = "BYOK + high tag → high")]
     public async Task InteractiveSurface_ElevatesOnlyWhenAllowed(string? userId, bool byok, ReasoningEffort? expected)
@@ -181,6 +213,33 @@ public class ReasoningEffortTests
 
         Assert.AreEqual(expected, inner.LastOptions?.Reasoning?.Effort);
         Assert.AreEqual("[CONTINUITY: Canon] Who is Anakin?", inner.LastMessages!.Single().Text, "the model never sees the [EFFORT:] control tag");
+    }
+
+    [TestMethod]
+    [DataRow(null, null, DisplayName = "anonymous + high tag → no summary")]
+    [DataRow("user-1", ReasoningOutput.Summary, DisplayName = "authenticated + high tag (elevated) → summary")]
+    public async Task InteractiveSurface_RequestsSummaryOnlyWhenElevated(string? userId, ReasoningOutput? expected)
+    {
+        var inner = new CapturingChatClient();
+        var http = CreateHttpContext(userId, false, requestedEffort: "high");
+        var client = new ReasoningEffortChatClient(inner, "none", new HttpContextAccessor { HttpContext = http }, "high");
+
+        await client.GetResponseAsync([new ChatMessage(ChatRole.User, "[EFFORT: high] hi")], null, TestContext.CancellationToken);
+
+        Assert.AreEqual(expected, inner.LastOptions?.Reasoning?.Output);
+    }
+
+    [TestMethod]
+    public async Task InteractiveSurface_DefaultAlreadyHigh_NotElevated_NoSummary()
+    {
+        var inner = new CapturingChatClient();
+        var http = CreateHttpContext("user-1", false, requestedEffort: "high");
+        var client = new ReasoningEffortChatClient(inner, "high", new HttpContextAccessor { HttpContext = http }, "high");
+
+        await client.GetResponseAsync([new ChatMessage(ChatRole.User, "[EFFORT: high] hi")], null, TestContext.CancellationToken);
+
+        Assert.AreEqual(ReasoningEffort.High, inner.LastOptions?.Reasoning?.Effort);
+        Assert.IsNull(inner.LastOptions?.Reasoning?.Output, "surface-default effort never asks for a summary");
     }
 
     [TestMethod]
@@ -234,14 +293,116 @@ public class ReasoningEffortTests
     [TestMethod]
     [DataRow(null)]
     [DataRow("")]
-    [DataRow("none")]
-    public async Task Wire_NoneOrEmpty_RequestIdenticalToUnwrapped(string? effort)
+    [DataRow("garbage")]
+    public async Task Wire_EmptyOrUnknown_RequestIdenticalToUnwrapped(string? effort)
     {
         var baseline = await CaptureResponsesRequestAsync(c => c);
         var wrapped = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(c, effort));
 
         Assert.AreEqual(baseline, wrapped);
         Assert.IsFalse(JsonDocument.Parse(wrapped).RootElement.TryGetProperty("reasoning", out _), wrapped);
+    }
+
+    [TestMethod]
+    public async Task Wire_None_SendsReasoningEffortNone()
+    {
+        // ADR-012 amendment: "none" is an explicit level (gpt-6-luna / gpt-6.1-terra default to medium).
+        var body = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(c, "none"));
+        using var doc = JsonDocument.Parse(body);
+        Assert.AreEqual("none", doc.RootElement.GetProperty("reasoning").GetProperty("effort").GetString(), body);
+    }
+
+    [TestMethod]
+    [DataRow(null)]
+    [DataRow("")]
+    public async Task Wire_FullStack_EmptyEffortAndTier_ByteIdenticalToUnwrapped(string? value)
+    {
+        // gpt-5.4-mini + empty effort + empty tier must produce exactly the pre-#42 request.
+        var baseline = await CaptureResponsesRequestAsync(c => c);
+        var wrapped = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(new ServiceTierChatClient(c, value), value));
+
+        Assert.AreEqual(baseline, wrapped);
+        using var doc = JsonDocument.Parse(wrapped);
+        Assert.IsFalse(doc.RootElement.TryGetProperty("reasoning", out _), wrapped);
+        Assert.IsFalse(doc.RootElement.TryGetProperty("service_tier", out _), wrapped);
+    }
+
+    // ── Service tier (ADR-012 amendment) ─────────────────────────────────
+
+    [TestMethod]
+    [DataRow("default", "default")]
+    [DataRow("Flex", "flex")]
+    [DataRow(" priority ", "priority")]
+    [DataRow("auto", "auto")]
+    public async Task Wire_ServiceTier_SendsServiceTier(string tier, string expected)
+    {
+        var body = await CaptureResponsesRequestAsync(c => new ServiceTierChatClient(c, tier));
+        using var doc = JsonDocument.Parse(body);
+        Assert.AreEqual(expected, doc.RootElement.GetProperty("service_tier").GetString(), body);
+    }
+
+    [TestMethod]
+    public async Task Wire_ServiceTierAndEffort_Combined()
+    {
+        var body = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(new ServiceTierChatClient(c, "default"), "low"));
+        using var doc = JsonDocument.Parse(body);
+        Assert.AreEqual("default", doc.RootElement.GetProperty("service_tier").GetString(), body);
+        Assert.AreEqual("low", doc.RootElement.GetProperty("reasoning").GetProperty("effort").GetString(), body);
+        Assert.AreEqual("sys", doc.RootElement.GetProperty("instructions").GetString(), body);
+    }
+
+    [TestMethod]
+    public void ServiceTier_Apply_EmptyReturnsSameInstance_LevelClones()
+    {
+        var shared = new ChatOptions { Instructions = "x" };
+        Assert.AreSame(shared, ServiceTierChatClient.Apply(shared, null));
+        Assert.AreSame(shared, ServiceTierChatClient.Apply(shared, " "));
+
+        var applied = ServiceTierChatClient.Apply(shared, "flex");
+        Assert.AreNotSame(shared, applied);
+        Assert.IsNull(shared.RawRepresentationFactory, "must never mutate the shared agent-level options");
+        Assert.IsNotNull(applied!.RawRepresentationFactory);
+    }
+
+    [TestMethod]
+    public void ServiceTier_Apply_PreservesExistingRawFactory()
+    {
+        var options = new ChatOptions { RawRepresentationFactory = _ => new OpenAI.Responses.CreateResponseOptions { MaxOutputTokenCount = 42 } };
+        var raw = (OpenAI.Responses.CreateResponseOptions)ServiceTierChatClient.Apply(options, "default")!.RawRepresentationFactory!(null!)!;
+        Assert.AreEqual(42, raw.MaxOutputTokenCount);
+        Assert.AreEqual(new OpenAI.Responses.ResponseServiceTier("default"), raw.ServiceTier);
+    }
+
+    [TestMethod]
+    [DataRow(429, "Resource Unavailable")]
+    [DataRow(408, "timeout")]
+    [DataRow(400, "Unsupported value: 'service_tier' flex is not available for this model")]
+    public async Task Flex_Unavailable_FallsBackToDefaultTier(int status, string message)
+    {
+        var handler = new CaptureHandler(firstStatus: (HttpStatusCode)status, firstMessage: message);
+        await SendThroughAsync(handler, c => new ServiceTierChatClient(c, "flex"));
+
+        Assert.HasCount(2, handler.Bodies);
+        Assert.AreEqual("flex", JsonDocument.Parse(handler.Bodies[0]).RootElement.GetProperty("service_tier").GetString());
+        Assert.AreEqual("default", JsonDocument.Parse(handler.Bodies[1]).RootElement.GetProperty("service_tier").GetString());
+    }
+
+    [TestMethod]
+    public async Task Flex_Streaming_Unavailable_FallsBackToDefaultTier()
+    {
+        var handler = new CaptureHandler(firstStatus: HttpStatusCode.TooManyRequests, firstMessage: "Resource Unavailable");
+        await SendThroughAsync(handler, c => new ServiceTierChatClient(c, "flex"), streaming: true);
+
+        Assert.HasCount(2, handler.Bodies);
+        Assert.AreEqual("default", JsonDocument.Parse(handler.Bodies[1]).RootElement.GetProperty("service_tier").GetString());
+    }
+
+    [TestMethod]
+    public async Task Default_Tier_429_DoesNotRetry()
+    {
+        var handler = new CaptureHandler(firstStatus: HttpStatusCode.TooManyRequests, firstMessage: "rate limited");
+        await SendThroughAsync(handler, c => new ServiceTierChatClient(c, "default"));
+        Assert.HasCount(1, handler.Bodies);
     }
 
     [TestMethod]
@@ -252,9 +413,65 @@ public class ReasoningEffortTests
         Assert.AreEqual("high", doc.RootElement.GetProperty("reasoning").GetProperty("effort").GetString(), body);
     }
 
+    [TestMethod]
+    public async Task Wire_FixedSurfaceHigh_NoReasoningSummary()
+    {
+        var body = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(c, "high"));
+        using var doc = JsonDocument.Parse(body);
+        Assert.IsFalse(doc.RootElement.GetProperty("reasoning").TryGetProperty("summary", out var s) && s.ValueKind != JsonValueKind.Null, body);
+    }
+
+    [TestMethod]
+    public async Task Wire_ThinkHarderElevated_SendsReasoningEffortAndSummary()
+    {
+        var http = CreateHttpContext("user-1", false, requestedEffort: "high");
+        var body = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(c, "none", new HttpContextAccessor { HttpContext = http }, "high"));
+        using var doc = JsonDocument.Parse(body);
+        var reasoning = doc.RootElement.GetProperty("reasoning");
+        Assert.AreEqual("high", reasoning.GetProperty("effort").GetString(), body);
+        Assert.IsFalse(string.IsNullOrEmpty(reasoning.GetProperty("summary").GetString()), body);
+        TestContext.WriteLine(body);
+    }
+
+    [TestMethod]
+    [DataRow(null, "high", DisplayName = "anonymous + tag")]
+    [DataRow("user-1", null, DisplayName = "authenticated, no tag")]
+    public async Task Wire_InteractiveNotElevated_RequestIdenticalToUnwrapped(string? userId, string? requested)
+    {
+        // Empty surface default = "model default" (ADR-012 amendment): nothing is sent, so a
+        // non-elevated request must be byte-identical to an unwrapped client (no summary either).
+        var http = CreateHttpContext(userId, false, requestedEffort: requested);
+        var baseline = await CaptureResponsesRequestAsync(c => c);
+        var wrapped = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(c, "", new HttpContextAccessor { HttpContext = http }, "high"));
+
+        Assert.AreEqual(baseline, wrapped);
+    }
+
+    [TestMethod]
+    [DataRow(null, "high", DisplayName = "anonymous + tag")]
+    [DataRow("user-1", null, DisplayName = "authenticated, no tag")]
+    public async Task Wire_InteractiveNotElevated_ExplicitNone_SendsNoneWithoutSummary(string? userId, string? requested)
+    {
+        // Explicit "none" surface default is now sent (gpt-6.x defaults to medium), but a
+        // non-elevated request must never ask for a reasoning summary.
+        var http = CreateHttpContext(userId, false, requestedEffort: requested);
+        var body = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(c, "none", new HttpContextAccessor { HttpContext = http }, "high"));
+        using var doc = JsonDocument.Parse(body);
+        var reasoning = doc.RootElement.GetProperty("reasoning");
+        Assert.AreEqual("none", reasoning.GetProperty("effort").GetString(), body);
+        Assert.IsFalse(reasoning.TryGetProperty("summary", out _), body);
+    }
+
     async Task<string> CaptureResponsesRequestAsync(Func<IChatClient, IChatClient> wrap)
     {
         var handler = new CaptureHandler();
+        await SendThroughAsync(handler, wrap);
+        Assert.IsNotNull(handler.Body, "no request was sent");
+        return handler.Body;
+    }
+
+    async Task SendThroughAsync(CaptureHandler handler, Func<IChatClient, IChatClient> wrap, bool streaming = false)
+    {
         var openAi = new OpenAIClient(
             new ApiKeyCredential("sk-test"),
             new OpenAIClientOptions { Transport = new HttpClientPipelineTransport(new HttpClient(handler)), RetryPolicy = new ClientRetryPolicy(0) }
@@ -262,26 +479,35 @@ public class ReasoningEffortTests
         var client = wrap(openAi.GetResponsesClient().AsIChatClient("gpt-5.4-mini"));
         try
         {
-            await client.GetResponseAsync([new ChatMessage(ChatRole.User, "hi")], new ChatOptions { Instructions = "sys" }, TestContext.CancellationToken);
+            ChatMessage[] messages = [new ChatMessage(ChatRole.User, "hi")];
+            var options = new ChatOptions { Instructions = "sys" };
+            if (streaming)
+                await client.GetStreamingResponseAsync(messages, options, TestContext.CancellationToken).ToChatResponseAsync(TestContext.CancellationToken);
+            else
+                await client.GetResponseAsync(messages, options, TestContext.CancellationToken);
         }
         catch (ClientResultException)
         {
             // Expected — the handler answers 400 after capturing the body.
         }
-        Assert.IsNotNull(handler.Body, "no request was sent");
-        return handler.Body;
     }
 
-    sealed class CaptureHandler : HttpMessageHandler
+    /// <summary>
+    /// Captures every request body. Answers <paramref name="firstStatus"/> to the first request (when
+    /// set) and a plain 400 "captured" to the rest.
+    /// </summary>
+    sealed class CaptureHandler(HttpStatusCode? firstStatus = null, string? firstMessage = null) : HttpMessageHandler
     {
-        public string? Body { get; private set; }
+        public List<string> Bodies { get; } = [];
+        public string? Body => Bodies.LastOrDefault();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            Body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken);
-            return new HttpResponseMessage(HttpStatusCode.BadRequest)
+            Bodies.Add(request.Content is null ? "" : await request.Content.ReadAsStringAsync(cancellationToken));
+            var (status, message) = Bodies.Count == 1 && firstStatus is { } s ? (s, firstMessage ?? "first") : (HttpStatusCode.BadRequest, "captured");
+            return new HttpResponseMessage(status)
             {
-                Content = new StringContent("""{"error":{"message":"captured","type":"invalid_request_error"}}""", Encoding.UTF8, "application/json"),
+                Content = new StringContent(JsonSerializer.Serialize(new { error = new { message, type = "invalid_request_error" } }), Encoding.UTF8, "application/json"),
             };
         }
     }

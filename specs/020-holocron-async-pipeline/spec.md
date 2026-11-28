@@ -63,7 +63,7 @@ Records each enhance request and its lifecycle.
   status: "Queued|Discovering|Bundling|Extracting|Consolidating|Applying|Completed|Failed",
   triggeredBy: "manual|scheduled|admin",
   agentVersion: "holocron-v2.0.0",
-  modelId: "gpt-5.4",
+  modelId: "gpt-5.4-mini",         // Settings.HolocronModel; see "Provenance correction" below
   createdAt: ISODate,
   startedAt: ISODate?,
   completedAt: ISODate?,
@@ -291,6 +291,10 @@ Phase A unblocks the rest. Each phase ships as one commit on the branch.
 - `Program.cs` — dev-only middleware that injects a synthetic `dev` admin principal in `IsDevelopment()` so localhost doesn't need a Keycloak round-trip.
 
 **Tests** ([src/StarWarsData.Tests/Integration/HolocronJobIdUniqueIndexTests.cs](../../src/StarWarsData.Tests/Integration/HolocronJobIdUniqueIndexTests.cs)) — 5 Integration-tier tests covering migration 0014's partial-unique-index behaviour.
+
+## Provenance correction (2026-11-28)
+
+Until #45, every Holocron run (enhancement and verifier) called gpt-5.4-mini through the host's default `IChatClient`, but stamped `modelId = Settings.HolocronModel` (`"gpt-5.4"`). No build ever sent Holocron traffic to gpt-5.4, so every stored `"gpt-5.4"` value is wrong. [ADR-012](../../eng/adr/012-per-surface-openai-model-and-reasoning-effort-policy.md) fixed the code. Migration [`0019-correct-holocron-model-provenance`](../../src/StarWarsData.MongoDbMigrations/migrations/0019-correct-holocron-model-provenance.js) rewrites `modelId` `"gpt-5.4"` → `"gpt-5.4-mini"` in `kg.enrichments`, `kg.edge_enrichments` and `kg.enrichment_jobs`. Each corrected row gets `modelIdCorrectedFrom: "gpt-5.4"` and `modelIdCorrectedAt`. Both fields are declared on `NodeEnrichment`, `EdgeEnrichment` and `HolocronJob`. `kg.events`, `kg.holocron_audits` and `genai.holocron_*` carry no model field.
 
 ## Lessons learned (load-bearing — bake into future Holocron-shaped work)
 

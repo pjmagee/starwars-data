@@ -42,7 +42,31 @@ public class EvaluatorAgent(IChatClient client)
         ResponseFormat = ChatResponseFormat.ForJsonSchema<EvalSchema>(schemaName: "evaluation_result", schemaDescription: "QA evaluation of an AI agent conversation"),
     };
 
-    public async Task<EvaluationResult> EvaluateAsync(string userPrompt, List<ConversationCapture.ToolCallRecord> toolCalls, string? finalResponse, string rubric)
+    public async Task<EvaluationResult> EvaluateAsync(
+        string userPrompt,
+        List<ConversationCapture.ToolCallRecord> toolCalls,
+        string? finalResponse,
+        string rubric,
+        [System.Runtime.CompilerServices.CallerMemberName] string testName = ""
+    )
+    {
+        var result = await EvaluateCoreAsync(userPrompt, toolCalls, finalResponse, rubric);
+        EvalMetrics.Record(
+            new
+            {
+                kind = "eval",
+                test = testName,
+                model = EvalMetrics.Model,
+                effort = EvalMetrics.ReasoningEffort ?? "",
+                score = result.Score,
+                pass = result.Pass,
+                reasoning = result.Reasoning,
+            }
+        );
+        return result;
+    }
+
+    async Task<EvaluationResult> EvaluateCoreAsync(string userPrompt, List<ConversationCapture.ToolCallRecord> toolCalls, string? finalResponse, string rubric)
     {
         var toolCallSummary = string.Join("\n", toolCalls.Select((t, i) => $"  {i + 1}. {t.Name}({TruncateArgs(t.Arguments, 200)})"));
 

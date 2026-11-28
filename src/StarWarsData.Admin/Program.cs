@@ -11,6 +11,7 @@ using StarWarsData.Admin.Components;
 using StarWarsData.Models;
 using StarWarsData.ServiceDefaults;
 using StarWarsData.Services;
+using StarWarsData.Services.AI;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -32,8 +33,10 @@ builder
     {
         var settings = sp.GetRequiredService<IOptions<SettingsOptions>>().Value;
         var openAiClient = sp.GetRequiredService<OpenAIClient>();
+        // Weekly Ask-suggestions job (SuggestionAgent): offline, so SuggestionServiceTier (flex) — ADR-012.
         return new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient(settings.OpenAiModel))
             .UseFunctionInvocation()
+            .Use(c => new ServiceTierChatClient(c, settings.SuggestionServiceTier))
             .UseOpenTelemetry(configure: t => t.EnableSensitiveData = true)
             .Build();
     })

@@ -98,7 +98,7 @@ public sealed class StarWarsTopicGuardrail
     private const int HistoryTurnsForContext = 4;
     private const int HistoryCharBudgetPerTurn = 400;
 
-    private async Task<bool> IsOffTopicAsync(IEnumerable<ChatMessage> messages, CancellationToken cancellationToken)
+    internal async Task<bool> IsOffTopicAsync(IEnumerable<ChatMessage> messages, CancellationToken cancellationToken)
     {
         var messageList = messages as IList<ChatMessage> ?? messages.ToList();
 

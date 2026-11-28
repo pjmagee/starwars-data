@@ -49,6 +49,7 @@ public static class HostingExtensions
                 var openAiClient = sp.GetRequiredService<OpenAIClient>();
                 var inner = new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient(settings.CharacterTimelineModel))
                     .Use(c => new ReasoningEffortChatClient(c, settings.CharacterTimelineReasoningEffort))
+                    .Use(c => new ServiceTierChatClient(c, settings.CharacterTimelineServiceTier))
                     .UseOpenTelemetry(configure: t => t.EnableSensitiveData = true)
                     .Build();
                 return new CharacterTimelineChatClient(inner);
@@ -66,6 +67,7 @@ public static class HostingExtensions
                 var openAiClient = sp.GetRequiredService<OpenAIClient>();
                 return new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient(settings.HolocronModel))
                     .Use(c => new ReasoningEffortChatClient(c, settings.HolocronReasoningEffort))
+                    .Use(c => new ServiceTierChatClient(c, settings.HolocronServiceTier))
                     .UseOpenTelemetry(configure: t => t.EnableSensitiveData = true)
                     .Build();
             })

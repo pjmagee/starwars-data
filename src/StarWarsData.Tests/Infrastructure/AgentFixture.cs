@@ -105,7 +105,12 @@ public static class AgentFixture
             _components = components;
             _graphRag = graphRag;
             _tools = tools;
-            _evaluatorClient = new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient(settings.Value.OpenAiModel)).Build();
+            // The LLM judge is held constant across eval runs (EVAL_EVALUATOR_MODEL) so scores are
+            // comparable when EVAL_MODEL changes; it always runs on the Standard tier.
+            _evaluatorClient = new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient(EvalMetrics.EvaluatorModel))
+                .Use(c => new ServiceTierChatClient(c, EvalMetrics.ServiceTier))
+                .Build();
+            _openAiClientForEvals = openAiClient;
             DatabaseName = databaseName;
         }
         finally
@@ -115,6 +120,11 @@ public static class AgentFixture
     }
 
     public static string DatabaseName { get; private set; } = DefaultDatabaseName;
+
+    private static OpenAIClient? _openAiClientForEvals;
+
+    /// <summary>The shared real OpenAI client (for eval tests that build their own surface client).</summary>
+    public static OpenAIClient OpenAiClient => _openAiClientForEvals ?? throw new InvalidOperationException("AgentFixture not initialized — call EnsureInitializedAsync from [ClassInitialize]");
 
     public static Task DisposeAsync()
     {
@@ -133,17 +143,29 @@ public static class AgentFixture
     /// Run a prompt through the agent with function invocation and capture tool calls.
     /// Creates a fresh chat client per call (captures are per-invocation) but reuses the shared OpenAI client.
     /// </summary>
-    public static async Task<ChatResponse> RunPrompt(string userMessage, ConversationCapture capture, string? continuityPrefix = null)
+    public static async Task<ChatResponse> RunPrompt(
+        string userMessage,
+        ConversationCapture capture,
+        string? continuityPrefix = null,
+        [System.Runtime.CompilerServices.CallerMemberName] string testName = ""
+    )
     {
         await EnsureInitializedAsync();
 
-        var chatClient = new ChatClientBuilder(_openAiClient!.GetResponsesClient().AsIChatClient(new SettingsOptions().OpenAiModel))
+        // Model / effort / tier under test come from EVAL_* env vars (EvalMetrics); the defaults
+        // mirror production (Settings.OpenAiModel, model-default effort, Standard tier). Same
+        // layering as AskAIAgent: FIC → effort → tier → model.
+        var usage = new EvalMetrics.UsageAccumulator();
+        var chatClient = new ChatClientBuilder(_openAiClient!.GetResponsesClient().AsIChatClient(EvalMetrics.Model))
             .UseFunctionInvocation(configure: c =>
             {
                 c.MaximumIterationsPerRequest = 12;
                 c.AllowConcurrentInvocation = true;
             })
             .Use(capture.CreateMiddleware())
+            .Use(inner => new ReasoningEffortChatClient(inner, EvalMetrics.ReasoningEffort))
+            .Use(inner => new ServiceTierChatClient(inner, EvalMetrics.ServiceTier))
+            .Use(usage.Middleware)
             .Build();
 
         var agentOptions = new ChatClientAgentOptions
@@ -161,7 +183,27 @@ public static class AgentFixture
         var agent = chatClient.AsAIAgent(agentOptions).AsBuilder().UseToolCallBudget(softWarnAt: 10, hardLimit: 15, logger: budgetLogger).Build();
 
         var prefix = continuityPrefix ?? "[CONTINUITY: Both] [PREFER: auto] ";
-        await agent.RunAsync([new ChatMessage(ChatRole.User, prefix + userMessage)]);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        try
+        {
+            await agent.RunAsync([new ChatMessage(ChatRole.User, prefix + userMessage)]);
+        }
+        finally
+        {
+            EvalMetrics.Record(
+                new
+                {
+                    kind = "agent",
+                    test = testName,
+                    model = EvalMetrics.Model,
+                    effort = EvalMetrics.ReasoningEffort ?? "",
+                    tier = EvalMetrics.ServiceTier,
+                    ms = sw.ElapsedMilliseconds,
+                    usage = usage.ToRecord(),
+                    tools = capture.ToolCalls.Select(t => t.Name).ToArray(),
+                }
+            );
+        }
 
         if (!capture.HasToolCallStartingWith("render_"))
         {

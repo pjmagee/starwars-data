@@ -9,9 +9,11 @@ namespace StarWarsData.Services.AI;
 /// Responses adapter (<c>Microsoft.Extensions.AI.OpenAI</c>, <c>AsIChatClient</c> over
 /// <c>ResponsesClient</c>) translates that to <c>reasoning.effort</c> on the wire.
 ///
-/// Policy (ADR-012): <c>"none"</c> and empty/null both mean <b>do not send</b> — the request is
-/// byte-identical to the pre-#42 behaviour and the model default applies (<c>none</c> for the
-/// gpt-5.4 family). Unknown values are ignored (also "do not send").
+/// Policy (ADR-012, amended 2026-11-28): an explicit level — including <c>"none"</c> — is always
+/// sent as <c>reasoning.effort</c>. Empty/null means <b>model default</b>: nothing is sent and the
+/// request is byte-identical to an unwrapped client (the default is <c>none</c> for the gpt-5.4
+/// family but <c>medium</c> for gpt-6-luna / gpt-6.1-terra / gpt-5.6). Unknown values are ignored
+/// (also "not sent"). Note that some models reject <c>none</c> (gpt-6.2-sol).
 /// </summary>
 public static class ReasoningEffortOptions
 {
@@ -37,12 +39,13 @@ public static class ReasoningEffortOptions
     public static int Rank(string? value) => Normalize(value) is { } v ? Array.IndexOf(Levels, v) : -1;
 
     /// <summary>
-    /// Maps a level to the M.E.AI enum. Returns null for "none"/empty/unknown, meaning
-    /// "leave <see cref="ChatOptions.Reasoning"/> unset".
+    /// Maps a level to the M.E.AI enum. Returns null for empty/unknown, meaning
+    /// "leave <see cref="ChatOptions.Reasoning"/> unset" (model default).
     /// </summary>
     public static ReasoningEffort? ToReasoningEffort(string? value) =>
         Normalize(value) switch
         {
+            "none" => ReasoningEffort.None,
             "low" => ReasoningEffort.Low,
             "medium" => ReasoningEffort.Medium,
             "high" => ReasoningEffort.High,
@@ -52,10 +55,12 @@ public static class ReasoningEffortOptions
 
     /// <summary>
     /// Returns <paramref name="options"/> with <see cref="ChatOptions.Reasoning"/> set to
-    /// <paramref name="effort"/>. When the effort is "none"/empty/unknown the SAME instance is
-    /// returned untouched (possibly null) so the request is identical to today. Otherwise the
+    /// <paramref name="effort"/>. When the effort is empty/unknown the SAME instance is
+    /// returned untouched (possibly null) so the model default applies. Otherwise the
     /// options are cloned (never mutates a shared agent-level <see cref="ChatOptions"/>) and any
-    /// existing <see cref="ReasoningOptions.Output"/> is preserved.
+    /// existing <see cref="ReasoningOptions.Output"/> is preserved. Above <c>none</c>,
+    /// <see cref="ChatOptions.Temperature"/> / <see cref="ChatOptions.TopP"/> are cleared because
+    /// reasoning models reject them.
     /// </summary>
     public static ChatOptions? Apply(ChatOptions? options, string? effort)
     {
@@ -64,6 +69,29 @@ public static class ReasoningEffortOptions
 
         var clone = options?.Clone() ?? new ChatOptions();
         clone.Reasoning = new ReasoningOptions { Effort = level, Output = clone.Reasoning?.Output };
+        if (level != ReasoningEffort.None)
+        {
+            // Reasoning models reject sampling parameters once reasoning is on (gpt-6-luna:
+            // "Unsupported parameter: 'temperature' is not supported with this model"). The topic
+            // guardrail sets Temperature = 0 and fails OPEN on errors, so without this a raised
+            // classifier effort would silently disable the guardrail (eval, 2026-11-28).
+            clone.Temperature = null;
+            clone.TopP = null;
+        }
+        return clone;
+    }
+
+    /// <summary>
+    /// Returns <paramref name="options"/> with <see cref="ReasoningOptions.Output"/> set to
+    /// <see cref="ReasoningOutput.Summary"/> (OpenAI Responses <c>reasoning.summary</c>), keeping any
+    /// effort already applied. Clones; never mutates a shared <see cref="ChatOptions"/>. Used only for
+    /// elevated ("Think harder") requests so the UI can show the model's reasoning summary — never
+    /// raw chain of thought (issue #42).
+    /// </summary>
+    public static ChatOptions WithReasoningSummary(ChatOptions? options)
+    {
+        var clone = options?.Clone() ?? new ChatOptions();
+        clone.Reasoning = new ReasoningOptions { Effort = clone.Reasoning?.Effort, Output = ReasoningOutput.Summary };
         return clone;
     }
 
@@ -76,7 +104,8 @@ public static class ReasoningEffortOptions
     /// HIGHER than the default (a request can raise effort, never lower it).</item>
     /// <item>Anonymous (not allowed) requests and garbage values always get the default.</item>
     /// </list>
-    /// Returns the canonical level, or null when nothing should be sent.
+    /// Returns the canonical level (<c>"none"</c> included — it is sent), or null when nothing
+    /// should be sent (model default).
     /// </summary>
     public static string? Resolve(string? surfaceDefault, string? requested, bool elevationAllowed, string? max)
     {
@@ -88,8 +117,7 @@ public static class ReasoningEffortOptions
                 effective = Levels[reqRank];
         }
 
-        // "none" is "not sent" — see the class remarks.
-        return effective is "none" ? null : effective;
+        return effective;
     }
 
     /// <summary>True when <see cref="Resolve"/> would raise the effort above the surface default.</summary>

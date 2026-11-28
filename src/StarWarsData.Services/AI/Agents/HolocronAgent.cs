@@ -1085,7 +1085,24 @@ public sealed class HolocronAgent
 
     // ── Pre-flight + apply ────────────────────────────────────────────────
 
-    async Task<(int Created, int EvidenceFailures)> ApplyProposalsAsync(HolocronContext context, HolocronProposalsBatch batch, string triggeredBy, CancellationToken ct)
+    /// <summary>
+    /// Eval-only dry run (issue #42 §C): builds the same context and makes the same structured-output
+    /// call as <see cref="EnhanceNodeAsync"/>, then runs the full pre-flight (evidence + edge rules)
+    /// WITHOUT inserting anything. Returns the raw batch and how many proposals would be applied.
+    /// </summary>
+    internal async Task<(HolocronProposalsBatch? Batch, int WouldApply, int EvidenceFailures)> DryRunNodeAsync(int pageId, CancellationToken ct = default)
+    {
+        var context = await BuildContextAsync(pageId, ct);
+        if (context is null)
+            return (null, 0, 0);
+        var batch = await CallLlmForProposalsAsync(context, ct);
+        if (batch is null)
+            return (null, 0, 0);
+        var (wouldApply, evidenceFailures) = await ApplyProposalsAsync(context, batch, "eval-dry-run", ct, persist: false);
+        return (batch, wouldApply, evidenceFailures);
+    }
+
+    async Task<(int Created, int EvidenceFailures)> ApplyProposalsAsync(HolocronContext context, HolocronProposalsBatch batch, string triggeredBy, CancellationToken ct, bool persist = true)
     {
         // Snapshot the universe once: existing edges (for Annotate/FillGap target lookup)
         // and Active edge enrichments (for Add pair-already-connected detection).
@@ -1316,6 +1333,9 @@ public sealed class HolocronAgent
             edgeInserts.Add(doc);
             events.Add(HolocronPreflight.BuildEdgeEvent(doc, EnrichmentOperation.Add, AgentVersion, triggeredBy));
         }
+
+        if (!persist)
+            return (nodeInserts.Count + edgeInserts.Count, evidenceFailures);
 
         if (nodeInserts.Count > 0)
             await _enrichments.InsertManyAsync(nodeInserts, cancellationToken: ct);

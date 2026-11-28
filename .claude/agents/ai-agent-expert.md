@@ -110,8 +110,7 @@ Mixed server + client (page-control) tool calls in one model iteration are handl
 # Settings
 
 [src/StarWarsData.Models/Settings.cs](src/StarWarsData.Models/Settings.cs):
-- Lines 38–105: per-surface model + reasoning-effort policy ([ADR-012](eng/adr/012-per-surface-openai-model-and-reasoning-effort-policy.md)) — `OpenAiModel`, `ClassifierModel`, `EmbeddingModel`, `EmbeddingDimensions`, `*ReasoningEffort` per surface (default `"none"` = not sent), `ThinkHarderReasoningEffort`, `MaxRequestReasoningEffort`, `ThinkHarderRateLimitWeight`. Never hardcode a model id or set `ChatOptions.Reasoning` directly — go through `ReasoningEffortOptions` / `ReasoningEffortChatClient`.
-- Line 110: `CharacterTimelineModel` (gpt-5.4).
+- Per-surface model + reasoning-effort + service-tier policy ([ADR-012](eng/adr/012-per-surface-openai-model-and-reasoning-effort-policy.md), amended 2026-11-28) — `OpenAiModel`, `ClassifierModel`, `HolocronModel`, `CharacterTimelineModel` (all `gpt-6-luna`), `EmbeddingModel`, `EmbeddingDimensions`, `*ReasoningEffort` per surface (an explicit value incl. `"none"` is sent; empty = model default, not sent), `OpenAiServiceTier` / `HolocronServiceTier` / `CharacterTimelineServiceTier` / `SuggestionServiceTier`, `ThinkHarderReasoningEffort`, `MaxRequestReasoningEffort`, `ThinkHarderRateLimitWeight`. Never hardcode a model id or set `ChatOptions.Reasoning` / a service tier directly — go through `ReasoningEffortChatClient` and `ServiceTierChatClient`. Agent-tier evals take `EVAL_MODEL` / `EVAL_REASONING_EFFORT` / `EVAL_SERVICE_TIER` (`EvalMetrics`).
 - Lines 112–166: Holocron settings incl. `HolocronModel` (now the model actually called via the keyed `"holocron"` `IChatClient`) — read-only from your perspective, owned by kg-expert.
 - Lines 172–181: Rate limit knobs.
 

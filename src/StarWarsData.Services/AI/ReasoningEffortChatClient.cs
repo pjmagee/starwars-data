@@ -12,7 +12,7 @@ namespace StarWarsData.Services.AI;
 /// Applies the reasoning-effort policy (ADR-012) to every model call that flows through it.
 ///
 /// <para><b>Fixed surfaces</b> (classifier, Holocron, character timelines) construct it with only a
-/// <c>surfaceDefault</c> — every call gets that effort ("none"/empty = nothing sent, request
+/// <c>surfaceDefault</c> — every call gets that effort (empty = nothing sent, model default, request
 /// unchanged).</para>
 ///
 /// <para><b>Interactive surfaces</b> (AskAI, Copilot) also pass an <see cref="IHttpContextAccessor"/>
@@ -72,7 +72,14 @@ public sealed partial class ReasoningEffortChatClient : DelegatingChatClient
         if (_httpContextAccessor is not null)
             messages = StripEffortTags(messages);
 
-        return (messages, ReasoningEffortOptions.Apply(options, effort));
+        var applied = ReasoningEffortOptions.Apply(options, effort);
+
+        // Elevated ("Think harder") requests also ask for a reasoning summary so the UI can show it
+        // (issue #42). Surface-default requests stay byte-identical to before.
+        if (effort is not null && ReasoningEffortOptions.Rank(effort) > Math.Max(ReasoningEffortOptions.Rank(_surfaceDefault), 0))
+            applied = ReasoningEffortOptions.WithReasoningSummary(applied);
+
+        return (messages, applied);
     }
 
     string? ResolveEffort()

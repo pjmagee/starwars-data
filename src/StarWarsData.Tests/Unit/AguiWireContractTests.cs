@@ -348,7 +348,8 @@ public class AguiWireContractTests
         if (authenticated)
             Assert.AreEqual(ReasoningEffort.High, opts?.Reasoning?.Effort);
         else
-            Assert.IsNull(opts?.Reasoning, "anonymous request must not raise effort");
+            // Surface default (Settings.AskReasoningEffort = "none") is sent explicitly — ADR-012 amendment.
+            Assert.AreEqual(ReasoningEffort.None, opts?.Reasoning?.Effort, "anonymous request must not raise effort");
 
         // The control tag never reaches the model; the rest of the envelope does.
         var seen = model.Calls.Single().Last(m => m.Role == ChatRole.User).Text;
@@ -382,8 +383,40 @@ public class AguiWireContractTests
         history.Add(new ChatMessage(ChatRole.User, "[CONTINUITY: Canon] And his species?"));
         await CollectAsync(client, history, null, Ct);
 
-        Assert.IsNull(model.Options[^1]?.Reasoning);
+        Assert.AreEqual(ReasoningEffort.None, model.Options[^1]?.Reasoning?.Effort, "falls back to the surface default (none, sent)");
         Assert.IsFalse(model.Calls[^1].Any(m => m.Text.Contains("[EFFORT:")), "tag stripped from replayed history too");
+    }
+
+    [TestMethod]
+    public async Task ThinkHarder_ReasoningSummary_StreamsToClientAsTextReasoningContent()
+    {
+        var serverTool = AIFunctionFactory.Create(() => "pageId 1", "keyword_search", "Search.");
+        var model = new ScriptedChatClient(
+            (call, _, opts) =>
+                call switch
+                {
+                    // Only emit a summary when the server asked for one (elevated request).
+                    0 =>
+                    [
+                        .. opts?.Reasoning?.Output == ReasoningOutput.Summary ? [Update(new TextReasoningContent("**Planning** I will search for Yoda first."))] : Array.Empty<ChatResponseUpdate>(),
+                        .. Call("call_1", "keyword_search"),
+                    ],
+                    _ => [Update(new TextReasoningContent("**Answering** Combining the search results.")), .. Text("Yoda is a Jedi Master.")],
+                }
+        );
+        await using var host = await AguiTestHost.StartAsync(model, serverTools: [serverTool]);
+        var client = host.CreateAguiClient(new UserIdHandler("user-42"));
+
+        var updates = new List<ChatResponseUpdate>();
+        await foreach (var u in client.GetStreamingResponseAsync([new ChatMessage(ChatRole.User, "[CONTINUITY: Canon] [EFFORT: high] Who is Yoda?")], null, Ct))
+            updates.Add(u);
+
+        Assert.IsTrue(model.Options.All(o => o?.Reasoning?.Output == ReasoningOutput.Summary), "every FIC iteration asks for a reasoning summary");
+        var reasoning = string.Concat(updates.SelectMany(u => u.Contents).OfType<TextReasoningContent>().Select(r => r.Text));
+        StringAssert.Contains(reasoning, "I will search for Yoda first.");
+        StringAssert.Contains(reasoning, "Combining the search results.");
+        Assert.Contains("Yoda is a Jedi Master.", updates.ToChatResponse().Text);
+        Assert.DoesNotContain("Combining", updates.ToChatResponse().Text, "summary must not leak into the answer text");
     }
 
     sealed class UserIdHandler(string userId) : DelegatingHandler
