@@ -296,3 +296,40 @@ div.f3 .ft-continuity-chip[data-continuity="Unknown"] {
     color: var(--mud-palette-text-secondary, #757575);
     border-color: var(--mud-palette-divider, rgba(0,0,0,0.12));
 }
+
+/* ── Reasoning summary panel (issue #42) — ReasoningSummaryPanel.razor ── */
+.reasoning-summary {
+    border-left: 2px solid var(--mud-palette-tertiary);
+    padding-left: 8px;
+    min-width: 0;
+}
+.reasoning-summary .reasoning-summary-toggle {
+    text-transform: none;
+    justify-content: flex-start;
+}
+.reasoning-summary .reasoning-summary-body {
+    padding: 4px 8px 8px 8px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.875rem;
+    overflow-wrap: anywhere;
+    max-height: 40vh;
+    overflow-y: auto;
+}
+.reasoning-summary-dense {
+    padding-left: 6px;
+}
+.reasoning-summary-dense .reasoning-summary-toggle {
+    font-size: 0.75rem;
+    padding: 0 6px;
+    min-height: 24px;
+}
+.reasoning-summary-dense .reasoning-summary-body {
+    padding: 2px 6px 6px 6px;
+    font-size: 0.75rem;
+}
+/* MudMarkdown renders paragraphs as body1 typography; inherit the panel's smaller size. */
+.reasoning-summary .reasoning-summary-body .mud-typography {
+    font-size: inherit;
+    line-height: 1.45;
+    margin-bottom: 0.4em;
+}

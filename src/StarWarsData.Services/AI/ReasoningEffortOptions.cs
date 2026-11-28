@@ -68,6 +68,20 @@ public static class ReasoningEffortOptions
     }
 
     /// <summary>
+    /// Returns <paramref name="options"/> with <see cref="ReasoningOptions.Output"/> set to
+    /// <see cref="ReasoningOutput.Summary"/> (OpenAI Responses <c>reasoning.summary</c>), keeping any
+    /// effort already applied. Clones; never mutates a shared <see cref="ChatOptions"/>. Used only for
+    /// elevated ("Think harder") requests so the UI can show the model's reasoning summary — never
+    /// raw chain of thought (issue #42).
+    /// </summary>
+    public static ChatOptions WithReasoningSummary(ChatOptions? options)
+    {
+        var clone = options?.Clone() ?? new ChatOptions();
+        clone.Reasoning = new ReasoningOptions { Effort = clone.Reasoning?.Effort, Output = ReasoningOutput.Summary };
+        return clone;
+    }
+
+    /// <summary>
     /// Resolves the effective effort for one request.
     /// <list type="bullet">
     /// <item>Starts at <paramref name="surfaceDefault"/>.</item>

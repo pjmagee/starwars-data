@@ -70,6 +70,19 @@ public class ReasoningEffortTests
         Assert.AreEqual(ReasoningEffort.High, applied.Reasoning.Effort);
     }
 
+    [TestMethod]
+    public void WithReasoningSummary_ClonesAndKeepsEffort()
+    {
+        var shared = ReasoningEffortOptions.Apply(new ChatOptions { Instructions = "x" }, "high")!;
+        var withSummary = ReasoningEffortOptions.WithReasoningSummary(shared);
+
+        Assert.AreNotSame(shared, withSummary);
+        Assert.IsNull(shared.Reasoning!.Output, "must not mutate the input options");
+        Assert.AreEqual(ReasoningEffort.High, withSummary.Reasoning!.Effort);
+        Assert.AreEqual(ReasoningOutput.Summary, withSummary.Reasoning.Output);
+        Assert.AreEqual("x", withSummary.Instructions);
+    }
+
     // ── Allow / clamp matrix ─────────────────────────────────────────────
 
     [TestMethod]
@@ -184,6 +197,33 @@ public class ReasoningEffortTests
     }
 
     [TestMethod]
+    [DataRow(null, null, DisplayName = "anonymous + high tag → no summary")]
+    [DataRow("user-1", ReasoningOutput.Summary, DisplayName = "authenticated + high tag (elevated) → summary")]
+    public async Task InteractiveSurface_RequestsSummaryOnlyWhenElevated(string? userId, ReasoningOutput? expected)
+    {
+        var inner = new CapturingChatClient();
+        var http = CreateHttpContext(userId, false, requestedEffort: "high");
+        var client = new ReasoningEffortChatClient(inner, "none", new HttpContextAccessor { HttpContext = http }, "high");
+
+        await client.GetResponseAsync([new ChatMessage(ChatRole.User, "[EFFORT: high] hi")], null, TestContext.CancellationToken);
+
+        Assert.AreEqual(expected, inner.LastOptions?.Reasoning?.Output);
+    }
+
+    [TestMethod]
+    public async Task InteractiveSurface_DefaultAlreadyHigh_NotElevated_NoSummary()
+    {
+        var inner = new CapturingChatClient();
+        var http = CreateHttpContext("user-1", false, requestedEffort: "high");
+        var client = new ReasoningEffortChatClient(inner, "high", new HttpContextAccessor { HttpContext = http }, "high");
+
+        await client.GetResponseAsync([new ChatMessage(ChatRole.User, "[EFFORT: high] hi")], null, TestContext.CancellationToken);
+
+        Assert.AreEqual(ReasoningEffort.High, inner.LastOptions?.Reasoning?.Effort);
+        Assert.IsNull(inner.LastOptions?.Reasoning?.Output, "surface-default effort never asks for a summary");
+    }
+
+    [TestMethod]
     public void StripEffortTags_UntaggedMessages_ReturnsSameList()
     {
         var msgs = new List<ChatMessage> { new(ChatRole.User, "[CONTINUITY: Canon] hi"), new(ChatRole.Assistant, "hello") };
@@ -250,6 +290,38 @@ public class ReasoningEffortTests
         var body = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(c, "high"));
         using var doc = JsonDocument.Parse(body);
         Assert.AreEqual("high", doc.RootElement.GetProperty("reasoning").GetProperty("effort").GetString(), body);
+    }
+
+    [TestMethod]
+    public async Task Wire_FixedSurfaceHigh_NoReasoningSummary()
+    {
+        var body = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(c, "high"));
+        using var doc = JsonDocument.Parse(body);
+        Assert.IsFalse(doc.RootElement.GetProperty("reasoning").TryGetProperty("summary", out var s) && s.ValueKind != JsonValueKind.Null, body);
+    }
+
+    [TestMethod]
+    public async Task Wire_ThinkHarderElevated_SendsReasoningEffortAndSummary()
+    {
+        var http = CreateHttpContext("user-1", false, requestedEffort: "high");
+        var body = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(c, "none", new HttpContextAccessor { HttpContext = http }, "high"));
+        using var doc = JsonDocument.Parse(body);
+        var reasoning = doc.RootElement.GetProperty("reasoning");
+        Assert.AreEqual("high", reasoning.GetProperty("effort").GetString(), body);
+        Assert.IsFalse(string.IsNullOrEmpty(reasoning.GetProperty("summary").GetString()), body);
+        TestContext.WriteLine(body);
+    }
+
+    [TestMethod]
+    [DataRow(null, "high", DisplayName = "anonymous + tag")]
+    [DataRow("user-1", null, DisplayName = "authenticated, no tag")]
+    public async Task Wire_InteractiveNotElevated_RequestIdenticalToUnwrapped(string? userId, string? requested)
+    {
+        var http = CreateHttpContext(userId, false, requestedEffort: requested);
+        var baseline = await CaptureResponsesRequestAsync(c => c);
+        var wrapped = await CaptureResponsesRequestAsync(c => new ReasoningEffortChatClient(c, "none", new HttpContextAccessor { HttpContext = http }, "high"));
+
+        Assert.AreEqual(baseline, wrapped);
     }
 
     async Task<string> CaptureResponsesRequestAsync(Func<IChatClient, IChatClient> wrap)

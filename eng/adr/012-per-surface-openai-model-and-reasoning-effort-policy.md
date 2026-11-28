@@ -58,6 +58,12 @@ The issue recommends `low` for the tool-calling agents, but issue #42 section C 
 6. **OTel.** The rate-limit middleware tags the request activity with `starwars.reasoning_effort` (effective level, or `default` when nothing is sent) and `starwars.reasoning_effort.requested`. `ReasoningEffortChatClient` tags `starwars.reasoning_effort` on the per-model-call activity.
 7. **Discovery.** `GET /api/ai/status` returns `thinkHarderAvailable` (authenticated and the ceiling allows elevation), `thinkHarderEffort` and `thinkHarderRateLimitWeight`.
 
+### Reasoning summaries (follow-up, 2026-11-28)
+
+Elevated requests (effective effort above the surface default, i.e. "Think harder" was honoured) also set `ReasoningOptions.Output = ReasoningOutput.Summary` via `ReasoningEffortOptions.WithReasoningSummary`, applied in `ReasoningEffortChatClient`. The OpenAI Responses adapter sends `reasoning: { effort, summary: "concise" }`. Surface-default requests are unchanged, so fixed surfaces never request a summary.
+
+The summary streams through AGUI as `TextReasoningContent`. `/ask` and the SP-4 sidebar collect it per turn (`ReasoningSummaryAccumulator`) and render it in `ReasoningSummaryPanel`: a collapsed-by-default `MudButton` + `MudCollapse` titled "Reasoning", Tertiary accent, with `aria-expanded`/`aria-controls`. Only the API's summary is shown, never raw chain of thought. `/ask` persists it with the saved session as a display-only `"reasoning"` message that is not replayed to the model. The sidebar has no saved sessions, so it shows summaries live only.
+
 ### Holocron provenance
 
 Holocron and `HolocronVerifierService` now resolve the keyed `"holocron"` `IChatClient`, which is built from `Settings.HolocronModel` in both ApiService and Admin. So the model called and the model recorded are the same value. The default changed to `gpt-5.4-mini`, so the model actually called is unchanged. **Existing records are not rewritten:** historical `kg.enrichments` / `kg.edge_enrichments` / `kg.enrichment_jobs` rows with `ModelId = "gpt-5.4"` were in fact produced by **gpt-5.4-mini**. Treat that value as a known mislabel when auditing enrichments created before this change.
@@ -91,5 +97,5 @@ If a batch hits a token-limit error, that batch falls back to the original one-i
 - Agent-tier evals for issue #42 section C complete. Set the per-surface defaults from the results (for example `AskReasoningEffort=low`).
 - Any surface switches to a model whose default effort is not `none` (gpt-6-luna, gpt-5.6-luna). `none` must then be sent explicitly, so revisit the "none means don't send" rule.
 - OpenAI spend data (`OpenAiSpendDay`) shows "Think harder" traffic dominating spend, or the weight-2 rule being abused. Adjust `ThinkHarderRateLimitWeight` or add a separate quota.
-- The UI wants to stream reasoning summaries. Set `ReasoningOptions.Output` alongside `Effort` in `ReasoningEffortOptions.Apply`.
+- Reasoning summaries are too terse. M.E.AI's `ReasoningOutput.Summary` maps to OpenAI `concise`, which often yields titles only. Consider `auto`/`detailed` via `RawRepresentationFactory`, or `ReasoningOutput.Full`, if the provider maps it to a summary.
 - Embeddings become a material line item. Move Phase 4 deltas to the Batch API.
