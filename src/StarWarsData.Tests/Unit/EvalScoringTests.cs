@@ -359,6 +359,17 @@ public class EvalScoringTests
     [DataRow("""{"entities":[{"pageId":1,"name":"A","properties":{},"timeline":[]}]}""", false)] // details found; an empty sub-list is not an empty result
     [DataRow("""{"entities":[],"note":"None of the pageIds exist."}""", true)]
     [DataRow("""{"entityId":1,"mode":"direct","total":0,"labelCounts":{}}""", true)] // get_relationships
+    // A tool that recovered by itself (ADR-013 section 4) returned data: its note reads like a miss, the result is not one.
+    [DataRow(
+        """{"entityId":452741,"mode":"direct","total":12,"relationships":{"affiliated_with":[{"pageId":1}]},"labelCounts":{"affiliated_with":12},"note":"No relationships labelled 'member_of' found on this entity; returned every relationship instead."}""",
+        false
+    )]
+    [DataRow(
+        """{"results":[{"name":"Jedi Order","matches":[{"pageId":452741,"name":"Jedi Order","type":"Religion"}],"note":"No Organization matching that name; the Jedi Order is a Religion."}]}""",
+        false
+    )]
+    [DataRow("""{"query":"x","results":[{"pageId":1,"title":"T","text":"…"}],"totalResults":1,"note":"No passages from War articles found; searched all article types instead."}""", false)]
+    [DataRow("""{"entityId":1,"mode":"path","total":0,"connected":false,"note":"No connection found within 3 hops."}""", true)]
     // Repeated-call wrapper (ADR-014): judged by the cached result it repeats.
     [DataRow("""{"note":"This exact call was already made earlier in this turn; its result is repeated below.","result":{"results":[{"name":"Zzz","matches":[]}]}}""", true)]
     [DataRow("""{"note":"This exact call was already made earlier in this turn; its result is repeated below.","result":{"results":[{"name":"Yoda","matches":[{"pageId":452890}]}]}}""", false)]
@@ -497,6 +508,7 @@ public class EvalScoringTests
         );
 
         Assert.AreEqual(1, score.RepeatedCalls);
+        CollectionAssert.AreEqual(new[] { "search_pages", "search_pages" }, score.EmptyResultTools);
         Assert.IsTrue(score.BudgetExceeded);
         Assert.AreEqual("raw", score.FirstToolFamily);
         Assert.AreEqual(24_000, score.InputTokens);

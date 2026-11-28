@@ -348,6 +348,18 @@ public static class EvalReportWriter
             sb.AppendLine();
         }
 
+        var emptyByTool = allTurns.SelectMany(t => t.EmptyResultTools).GroupBy(n => n).OrderByDescending(g => g.Count()).ThenBy(g => g.Key, StringComparer.Ordinal).ToList();
+        if (emptyByTool.Count > 0)
+        {
+            sb.AppendLine("## Empty results by tool");
+            sb.AppendLine();
+            sb.AppendLine("| Tool | Empty results | Turns affected |");
+            sb.AppendLine("| --- | --- | --- |");
+            foreach (var g in emptyByTool)
+                sb.AppendLine($"| `{g.Key}` | {g.Count()} | {allTurns.Count(t => t.EmptyResultTools.Contains(g.Key))} |");
+            sb.AppendLine();
+        }
+
         sb.AppendLine("## By category");
         sb.AppendLine();
         sb.AppendLine("| Category | Cases | Pass | Median calls | p90 calls | Empty-result turns | First-lookup correct | Render ok | Judge |");

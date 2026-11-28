@@ -142,11 +142,14 @@ Scoring is pure and unit-tested ([`EvalScoring`](../../src/StarWarsData.Tests/In
 | Mislabeled links (heuristic) | In-app links whose label does not match the entity that pageId belongs to in the tool results. |
 | Continuity | With a Canon or Legends filter, counted in turns. **Cited**: the visible output cites a pageId whose `kg.nodes` continuity is the opposite (target 0). **Returned by tools**: a data tool returned such a pageId, whether or not the model used it, which is the direct measure of FR-3. Also recorded per turn: the id counts, and calls that explicitly overrode the filter. |
 | Follow-up turns passing | Pass rate of turns after the first. |
+| Empty results by tool | Which data tools returned the empty results (`emptyResultTools` per turn, a table in `summary.md`). |
 | Guardrail interventions | Per turn, the server-side hook events (`guardrail:outcome` from the `starwars.guardrail.events` counter, ADR-014): render follow-ups, suppressed repeat calls, stripped links and references, blocked renders, disclaimers, leak retries, budget stops. Listed in `summary.md` and stored per turn in `results.json` (`guardrailEvents`). Not a pass/fail input: it shows how often the model needed correcting to reach the outcome metrics. |
 | Judge | The existing `EvaluatorAgent` (model per ADR-012, `EVAL_EVALUATOR_MODEL`), once per conversation, with the case rubric. |
 | Tokens, latency, cost | From telemetry. "Prompt + tool-schema tokens / call" is the median input size of a conversation's first agent call. Cost uses Standard list prices, cached input at the cached rate, classifier included. |
 
 Known limits: answer checks are substring matches, so they catch a missing fact but not a wrong one; that is what the judge is for. The mislabeled-link check is a heuristic. Scripted page tools return the page's success strings, not real page state.
+
+**Environment limit: no vector index on `starwars-dev`.** `search.chunks` holds the article chunks (about 808k) but the dev database has no `chunks_vector_index` (checked 2026-11-28: `getSearchIndexes()` is empty), so `semantic_search` returns "No matching passages" for almost every query. That is true for the baseline and for every run since, so comparisons stay fair, but it inflates the absolute empty-result rate and the call count on why/how questions (the model retries, then falls back to `keyword_search`). `summary.md` lists empty results by tool so this share can be read off; build the index on dev (ETL phase 4) and re-baseline to get a true number.
 
 ## Copilot trace persistence
 

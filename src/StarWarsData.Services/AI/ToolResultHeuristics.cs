@@ -62,10 +62,11 @@ public static partial class ToolResultHeuristics
                 var items = el.EnumerateArray().ToList();
                 return items.Count == 0 || items.All(i => i.ValueKind == JsonValueKind.Object && IsNothingFoundObject(i));
             case JsonValueKind.Object:
-                if (IsNothingFoundObject(el))
-                    return true;
                 if (RepeatedCallResult(el) is { } cached)
                     return IsEmptyElement(cached);
+                // Data decides before prose does. The consolidated tools recover from an over-narrow
+                // argument and say so in `note` ("No relationships labelled x; returned all of them"):
+                // such a result carries rows and is NOT empty, although its note reads like a miss.
                 foreach (var p in el.EnumerateObject())
                     if (p.Value.ValueKind == JsonValueKind.Array && s_rowListNames.Contains(p.Name))
                         return IsEmptyRowList(p.Value);
@@ -73,24 +74,41 @@ public static partial class ToolResultHeuristics
                 if (arrays.Count > 0 && arrays.All(p => p.Value.GetArrayLength() == 0))
                     return true;
                 foreach (var p in el.EnumerateObject())
-                    if (p.Value.ValueKind == JsonValueKind.Number && p.Name.ToLowerInvariant() is "total" or "totalresults" or "totalcount" or "count" && p.Value.TryGetInt64(out var n) && n == 0)
-                        return true;
-                return false;
+                    if (
+                        p.Value.ValueKind == JsonValueKind.Number
+                        && p.Name.ToLowerInvariant() is "total" or "totalresults" or "totalcount" or "totalmatches" or "count"
+                        && p.Value.TryGetInt64(out var n)
+                    )
+                        return n == 0;
+                return IsNothingFoundObject(el);
             default:
                 return false;
         }
     }
 
-    /// <summary>An empty row list, or one whose every item is a per-name lookup that matched nothing (<c>{ name, matches: [] }</c>).</summary>
+    /// <summary>
+    /// An empty row list, or one whose every item found nothing: a per-name lookup with no matches
+    /// (<c>{ name, matches: [] }</c>) or a "nothing found" object. A lookup group WITH matches counts
+    /// as data even when its note explains a fallback ("No Organization of that name; it is a Religion").
+    /// </summary>
     static bool IsEmptyRowList(JsonElement list)
     {
         foreach (var item in list.EnumerateArray())
         {
             if (item.ValueKind != JsonValueKind.Object)
                 return false;
-            if (IsNothingFoundObject(item))
-                continue;
-            if (!item.EnumerateObject().Any(p => p.Value.ValueKind == JsonValueKind.Array && p.Value.GetArrayLength() == 0 && s_rowListNames.Contains(p.Name)))
+            var hasRowList = false;
+            var hasRows = false;
+            foreach (var p in item.EnumerateObject())
+            {
+                if (p.Value.ValueKind != JsonValueKind.Array || !s_rowListNames.Contains(p.Name))
+                    continue;
+                hasRowList = true;
+                hasRows |= p.Value.GetArrayLength() > 0;
+            }
+            if (hasRows)
+                return false;
+            if (!hasRowList && !IsNothingFoundObject(item))
                 return false;
         }
         return true;

@@ -51,6 +51,9 @@ public sealed record TurnScore
     public List<string> ToolSequence { get; init; } = [];
     public string FirstToolFamily { get; init; } = "none";
     public int EmptyResults { get; init; }
+
+    /// <summary>The data tools whose result was empty, one entry per empty result — tells an environment gap (e.g. no vector index behind <c>semantic_search</c>) from agent behaviour.</summary>
+    public List<string> EmptyResultTools { get; init; } = [];
     public int ErrorResults { get; init; }
     public int RepeatedCalls { get; init; }
     public bool BudgetExceeded { get; init; }
@@ -310,6 +313,7 @@ public static partial class EvalScoring
                     ToolSequence = [.. trace.ToolCalls.Select(c => c.Name)],
                     FirstToolFamily = trace.ToolCalls.FirstOrDefault() is { } first ? Family(first) : "none",
                     EmptyResults = data.Count(c => IsEmptyResult(c.Result)),
+                    EmptyResultTools = [.. data.Where(c => IsEmptyResult(c.Result)).Select(c => c.Name)],
                     ErrorResults = server.Count(c => IsErrorResult(c.Result)),
                     RepeatedCalls = repeated,
                     BudgetExceeded = server.Any(c => c.Result?.Contains(BudgetExceededMarker, StringComparison.OrdinalIgnoreCase) == true),
