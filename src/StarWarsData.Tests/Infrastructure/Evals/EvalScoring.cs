@@ -275,8 +275,13 @@ public static partial class EvalScoring
             var unverified = new List<string>();
             foreach (var id in cited.Where(id => !knownIds.Contains(id)))
                 unverified.Add($"pageId {id}");
+            // Strict on purpose: only a URL a tool returned verbatim is verified here. The server's
+            // LinkVerifier (ADR-014) also accepts a wiki URL built from a page title the tools
+            // returned; those survivors are tagged so the two populations can be told apart —
+            // an untagged entry is a link the guardrail should have removed.
+            var seenText = resultText.ToString();
             foreach (var url in Urls(visible).Where(u => u.Contains("fandom.com/wiki/", StringComparison.OrdinalIgnoreCase) && !knownUrls.Contains(u)))
-                unverified.Add(url);
+                unverified.Add(WikiTitle(url) is { Length: > 0 } title && seenText.Contains(title, StringComparison.OrdinalIgnoreCase) ? url + TitleSeenSuffix : url);
 
             var violations = opposite is null || continuityByPageId is null ? [] : cited.Where(id => continuityByPageId.TryGetValue(id, out var c) && c == opposite).Order().ToList();
             var resultLeaks =
@@ -548,6 +553,20 @@ public static partial class EvalScoring
         foreach (Match m in UrlRegex().Matches(text))
             set.Add(NormalizeUrl(m.Value));
         return set;
+    }
+
+    /// <summary>Marks an unverified Wookieepedia URL whose page title did appear in a tool result (built from a real title, not copied from a <c>wikiUrl</c>).</summary>
+    public const string TitleSeenSuffix = " (title returned by a tool)";
+
+    /// <summary>"https://starwars.fandom.com/wiki/Breha_Organa#Early_life" → "Breha Organa".</summary>
+    static string WikiTitle(string url)
+    {
+        var at = url.IndexOf("/wiki/", StringComparison.OrdinalIgnoreCase);
+        if (at < 0)
+            return "";
+        var title = url[(at + "/wiki/".Length)..];
+        var cut = title.IndexOfAny(['#', '?']);
+        return (cut >= 0 ? title[..cut] : title).Replace('_', ' ').Trim();
     }
 
     static string NormalizeUrl(string url)

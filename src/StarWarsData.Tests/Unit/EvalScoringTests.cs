@@ -299,6 +299,29 @@ public class EvalScoringTests
     }
 
     [TestMethod]
+    public void UnverifiedWikiLink_BuiltFromATitleTheToolsReturned_IsTagged()
+    {
+        var details = Call(
+            "get_entity_details",
+            """{"entityIds":[452893]}""",
+            """{"entities":[{"pageId":452893,"name":"Dooku","properties":{"Born":["102 BBY, Serenno"]},"wikiUrl":"https://starwars.fandom.com/wiki/Dooku"}]}"""
+        );
+        var score = One(
+            Case(new EvalTurn { Prompt = "q" }),
+            Trace(
+                "[Dooku](https://starwars.fandom.com/wiki/Dooku) was born on [Serenno](https://starwars.fandom.com/wiki/Serenno), says [Thrawn](https://starwars.fandom.com/wiki/Grand_Admiral_Thrawn).",
+                details
+            )
+        );
+
+        CollectionAssert.AreEquivalent(
+            new[] { "https://starwars.fandom.com/wiki/Serenno" + EvalScoring.TitleSeenSuffix, "https://starwars.fandom.com/wiki/Grand_Admiral_Thrawn" },
+            score.UnverifiedLinks,
+            "the returned wikiUrl is verified; a URL built from a returned title is tagged; an invented one is not"
+        );
+    }
+
+    [TestMethod]
     public void GuardrailEvents_AreCarriedOntoTheTurnScore()
     {
         var trace = Trace("a") with
