@@ -13,7 +13,9 @@ namespace StarWarsData.Services;
 /// The framework already enforces <see cref="FunctionInvokingChatClient.MaximumIterationsPerRequest"/>
 /// at the iteration (round-trip) level. This middleware adds a finer-grained cap at the
 /// individual tool-call level, plus structured logging of every call so OTel-backed
-/// dashboards can spot fan-out regressions.
+/// dashboards can spot fan-out regressions. Past the hard limit data calls are refused but
+/// the turn is still allowed to answer (one more model iteration; render tools keep working) —
+/// a budget stop must never leave the user with an empty reply.
 ///
 /// Also exposes an agent-run wrapper (<see cref="RunStreamingAsync"/> / <see cref="RunAsync"/>)
 /// that resets the per-run counter at the start of each agent invocation and logs an
@@ -137,12 +139,28 @@ public sealed class ToolCallBudgetMiddleware
             }
         }
 
-        if (count > _hardLimit)
+        // Hard limit: no more DATA calls run this turn. The loop is not terminated on the spot —
+        // FunctionInvokingChatClient makes no further model call after Terminate, so the turn
+        // would end with tool results and no answer at all (a blank reply on the page). Instead
+        // the over-limit calls of this iteration are refused and the model gets exactly one more
+        // iteration to answer from what it has. Render tools stay available past the limit: they
+        // are the Ask page's answer channel and read no data (the duplicate-render guard above
+        // still bounds them). A data call in a LATER iteration means the model ignored the
+        // refusal, and only then is the loop terminated.
+        if (count > _hardLimit && !name.StartsWith("render_", StringComparison.Ordinal))
         {
-            _logger.LogWarning("ToolCallBudget: hard limit {Limit} exceeded by call to {ToolName}. Terminating function loop. Calls so far: {Calls}", _hardLimit, name, turn.BudgetSnapshot().Calls);
-            GuardrailTelemetry.Record(null, GuardrailTelemetry.Names.ToolBudget, "hard_limit", name, turn: turn);
-            context.Terminate = true;
-            return new BlockedResult($"Tool call budget exceeded ({_hardLimit}). The agent must answer with what it already has.");
+            var ignoredRefusal = context.Iteration > turn.MarkBudgetStop(context.Iteration);
+            _logger.LogWarning(
+                "ToolCallBudget: hard limit {Limit} exceeded by call to {ToolName}. {Action}. Calls so far: {Calls}",
+                _hardLimit,
+                name,
+                ignoredRefusal ? "Refusal ignored — terminating function loop" : "Refusing data calls; one more iteration to answer",
+                turn.BudgetSnapshot().Calls
+            );
+            GuardrailTelemetry.Record(null, GuardrailTelemetry.Names.ToolBudget, ignoredRefusal ? "hard_limit_terminated" : "hard_limit", name, turn: turn);
+            if (ignoredRefusal)
+                context.Terminate = true;
+            return new BlockedResult($"Tool call budget exceeded ({_hardLimit}). No further data tool calls will run this turn. Answer now with what you already have.");
         }
 
         if (count == _softWarnAt)

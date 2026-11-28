@@ -603,11 +603,14 @@ public class AguiWireContractTests
         Assert.Contains("already made", repeat.RootElement.GetProperty("note").GetString()!);
         Assert.AreEqual("plain string result (not JSON)", repeat.RootElement.GetProperty("result").GetString());
 
-        // Host budget is hardLimit 10: calls #11.. are answered by the budget and end the loop.
+        // Host budget is hardLimit 10: call #11 is refused by the budget and the model gets one
+        // more iteration to answer; it asks for data again (#12), which ends the loop.
         using var blocked = JsonDocument.Parse(results["call_10"]);
         Assert.IsTrue(blocked.RootElement.GetProperty("blocked").GetBoolean());
+        using var blockedAgain = JsonDocument.Parse(results["call_11"]);
+        Assert.IsTrue(blockedAgain.RootElement.GetProperty("blocked").GetBoolean());
         Assert.AreEqual(9, invoked, "10 counted calls, one of them served from the repeat cache");
-        Assert.AreEqual(11, model.Calls.Count, "the budget terminates the streaming tool loop");
+        Assert.AreEqual(12, model.Calls.Count, "the budget terminates the streaming tool loop once its refusal is ignored");
     }
 
     sealed class UserIdHandler(string userId) : DelegatingHandler

@@ -133,6 +133,19 @@ public sealed class AgentTurnState
         }
     }
 
+    int _budgetStopIteration = -1;
+
+    /// <summary>
+    /// Records the tool-loop iteration in which the hard tool-call budget was first exceeded and
+    /// returns it. Later calls return the first value, so the budget can tell "the model was just
+    /// told to stop" (same iteration) from "it was told and asked for data again" (a later one).
+    /// </summary>
+    public int MarkBudgetStop(int iteration)
+    {
+        Interlocked.CompareExchange(ref _budgetStopIteration, iteration, -1);
+        return Volatile.Read(ref _budgetStopIteration);
+    }
+
     /// <summary>True when the budget still has room for at least one more tool call.</summary>
     public bool HasToolBudget => ToolCallHardLimit is not { } limit || ToolCallCount < limit;
 

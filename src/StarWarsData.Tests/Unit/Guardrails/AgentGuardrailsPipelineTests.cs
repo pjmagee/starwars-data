@@ -50,8 +50,70 @@ public class AgentGuardrailsPipelineTests
         var run = await RunAsync(agent, "go", streaming);
 
         Assert.AreEqual(3, invoked, "exactly hardLimit calls may execute");
-        Assert.AreEqual(4, run.Results.Count, "the 4th call is answered by the budget, not the tool");
+        Assert.AreEqual(5, run.Results.Count, "the 4th call is refused and the model gets one more iteration; asking for data again (5th) ends the loop");
+        Assert.Contains("budget exceeded", Raw(run.Results[3].Result));
+        Assert.Contains("budget exceeded", Raw(run.Results[4].Result));
+        Assert.AreEqual(5, model.Calls.Count, "no model call after the loop was terminated");
+    }
+
+    /// <summary>
+    /// Found by the spec 046 golden set: once the hard limit really fired on streaming runs, a
+    /// turn that hit it ended with tool results and NO answer (the loop was terminated before the
+    /// model could reply). The model must get one iteration to answer from what it has.
+    /// </summary>
+    [TestMethod]
+    [DataRow(true, DisplayName = "streaming")]
+    [DataRow(false, DisplayName = "non-streaming")]
+    public async Task Budget_HardLimit_StillLetsTheModelAnswer(bool streaming)
+    {
+        var invoked = 0;
+        var tool = AIFunctionFactory.Create(
+            (int n) =>
+            {
+                Interlocked.Increment(ref invoked);
+                return $"r{n}";
+            },
+            "lookup",
+            "Lookup."
+        );
+        // Four data calls (limit 3), then — told the budget is spent — a text answer.
+        var model = new ScriptedModel((call, _, _) => call < 4 ? Call($"c{call}", "lookup", new() { ["n"] = call }) : Text("Here is what I found."));
+        var agent = BuildAgent(model, Options(), [tool], softWarnAt: 2, hardLimit: 3);
+
+        var run = await RunAsync(agent, "go", streaming);
+
+        Assert.AreEqual(3, invoked);
         Assert.Contains("budget exceeded", Raw(run.Results[^1].Result));
+        Assert.AreEqual("Here is what I found.", run.Text, "the answer reaches the user");
+    }
+
+    [TestMethod]
+    public async Task Budget_HardLimit_DoesNotBlockTheAnswerRender()
+    {
+        var rendered = 0;
+        var lookup = AIFunctionFactory.Create((int n) => $"r{n}", "lookup", "Lookup.");
+        var render = AIFunctionFactory.Create(
+            (string title) =>
+            {
+                Interlocked.Increment(ref rendered);
+                return new { title };
+            },
+            "render_markdown",
+            "Render."
+        );
+        // Ask-style turn: data calls past the limit, then the answer through a render tool.
+        var model = new ScriptedModel(
+            (call, _, _) =>
+                call < 4 ? Call($"c{call}", "lookup", new() { ["n"] = call })
+                : call == 4 ? Call("r", "render_markdown", new() { ["title"] = "Answer" })
+                : Text("")
+        );
+        var agent = BuildAgent(model, Options(AssistantTextMode.Buffered, expectRender: true), [lookup, render], softWarnAt: 2, hardLimit: 3);
+
+        var run = await RunAsync(agent, "go");
+
+        Assert.AreEqual(1, rendered, "a render is the answer channel: it runs even though the data budget is spent");
+        Assert.DoesNotContain("budget exceeded", Raw(run.Results[^1].Result));
     }
 
     [TestMethod]

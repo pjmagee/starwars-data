@@ -101,6 +101,7 @@ Every hook reports through `GuardrailTelemetry.Record`: the counter `starwars.gu
 ## Consequences
 
 - The tool-call budget and duplicate-render guard now actually fire in production. Turns that previously ran past 15 tool calls or rendered the same tool twice are cut short; the Ask page handles the resulting `blocked` results.
+- A budget stop must still leave the user with an answer (found by the golden set on the integrated branch: a turn that hit the limit ended with tool results and no reply, because `FunctionInvokingChatClient` makes no model call after `Terminate`). Past the hard limit, data calls are refused with a `blocked` result, the model gets one more iteration to answer, and render tools keep working (they are the Ask answer channel and read no data). Only a data call in a later iteration — the refusal was ignored — terminates the loop (`tool_budget:hard_limit_terminated`).
 - Ask plain-text answers no longer stream token by token: they appear when the iteration ends, or are replaced by a render. Render-path turns are unchanged.
 - Corrective calls add cost on the failure path only: at most one leak retry and one render follow-up per turn. The follow-up changes the tool list for that one call, so it misses the prompt cache.
 - Evidence matching is lenient by design: a fabricated id survives if it collides with a number a tool returned. The verifier is built to never strip a real link.
