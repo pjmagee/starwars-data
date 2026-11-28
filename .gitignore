@@ -15,3 +15,6 @@ node_modules/
 # Local validation artifacts (screenshots etc.)
 .artifacts/
 TestResults/
+
+# Playwright MCP session artefacts (snapshots, screenshots, downloads)
+.playwright-mcp/

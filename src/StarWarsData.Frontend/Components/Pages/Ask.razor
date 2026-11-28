@@ -438,7 +438,7 @@
     // no answer text / tool call has arrived since — drives the "Thinking…" hint.
     private bool _reasoning;
     // Single switch point — swap in the server's thinkHarderAvailable field here when it exists.
-    private bool ThinkHarderAvailable => ThinkHarder.IsAvailable(_isAuthenticated);
+    private bool ThinkHarderAvailable => ThinkHarder.IsAvailable(_isAuthenticated, _serverThinkHarderAvailable);
 
     // ── Mode selection ──
 
@@ -674,6 +674,8 @@
         {
             var response = await Http.GetFromJsonAsync<AiStatusResponse>("api/ai/status");
             _aiUnavailable = response?.Status is "QuotaExceeded" or "RateLimited";
+            // Server is authoritative for "Think harder" availability (it also clamps the tag).
+            _serverThinkHarderAvailable = response?.ThinkHarderAvailable;
         }
         catch
         {
@@ -681,7 +683,9 @@
         }
     }
 
-    private record AiStatusResponse(string Status, int ErrorsLastHour);
+    private record AiStatusResponse(string Status, int ErrorsLastHour, bool? ThinkHarderAvailable = null, string? ThinkHarderEffort = null);
+
+    private bool? _serverThinkHarderAvailable;
 
     private void OnChatHistoryChanged()
     {
