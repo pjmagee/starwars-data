@@ -22,8 +22,6 @@ namespace StarWarsData.ApiService.Features.Holocron;
 ///         the per-stage activity log streamed from the workflow.</item>
 ///   <item><c>GET /api/holocron/jobs/active</c> — list of nodes currently being enhanced.</item>
 ///   <item><c>GET /api/holocron/jobs</c> — paginated history from <c>kg.enrichment_jobs</c>.</item>
-///   <item><c>GET /api/holocron/jobs/last-completed/{pageId}</c> — most recent completed
-///         job for a node (powers the "last processed: X minutes ago" caption).</item>
 ///   <item><c>GET /api/holocron/events</c> — paginated audit log (Holocron Log page).</item>
 ///   <item><c>GET /api/holocron/enrichments/{id}</c> — full enrichment detail.</item>
 /// </list>
@@ -36,7 +34,6 @@ namespace StarWarsData.ApiService.Features.Holocron;
 [Produces("application/json")]
 public class HolocronController : ControllerBase
 {
-    readonly HolocronAgent _agent;
     readonly HolocronJobService _jobService;
     readonly HolocronEnhancementTracker _tracker;
     readonly IServiceScopeFactory _scopeFactory;
@@ -45,7 +42,6 @@ public class HolocronController : ControllerBase
     readonly IMongoDatabase _db;
 
     public HolocronController(
-        HolocronAgent agent,
         HolocronJobService jobService,
         HolocronEnhancementTracker tracker,
         IServiceScopeFactory scopeFactory,
@@ -54,7 +50,6 @@ public class HolocronController : ControllerBase
         IOptions<SettingsOptions> settings
     )
     {
-        _agent = agent;
         _jobService = jobService;
         _tracker = tracker;
         _scopeFactory = scopeFactory;
@@ -219,16 +214,6 @@ public class HolocronController : ControllerBase
         var query = new HolocronJobQuery(Statuses: status.HasValue ? [status.Value] : null, PageId: pageId, Page: page, PageSize: pageSize);
         var result = await _jobService.ListAsync(query, ct);
         return Ok(result);
-    }
-
-    /// <summary>Most recent completed job for a node — drives the "last processed N ago" caption.</summary>
-    [HttpGet("jobs/last-completed/{pageId:int}")]
-    public async Task<ActionResult<HolocronJob>> GetLastCompleted(int pageId, CancellationToken ct)
-    {
-        var job = await _jobService.GetLastCompletedForNodeAsync(pageId, ct);
-        if (job is null)
-            return NotFound();
-        return Ok(job);
     }
 
     /// <summary>

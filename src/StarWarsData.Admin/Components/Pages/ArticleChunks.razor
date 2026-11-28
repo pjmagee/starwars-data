@@ -1,4 +1,5 @@
 @page "/article-chunks"
+@using StarWarsData.Models.Queries
 @inject ISnackbar Snackbar
 @inject NavigationManager Navigation
 @implements IDisposable
@@ -31,24 +32,24 @@
                 <MudStack Row="true" Spacing="2">
                     <MudButton Variant="Variant.Filled" Color="Color.Primary"
                                StartIcon="@Icons.Material.Filled.PlayArrow"
-                               OnClick="StartChunking" Disabled="_jobRunning">
+                               OnClick="@(() => RunJob("api/admin/mongo/create-embeddings", "Article chunking batch started!"))" Disabled="_jobRunning">
                         Run Chunking Batch
                     </MudButton>
                     <MudButton Variant="Variant.Outlined" Color="Color.Secondary"
                                StartIcon="@Icons.Material.Filled.Storage"
-                               OnClick="EnsureIndexes" Disabled="_jobRunning">
+                               OnClick="@(() => RunJob("api/admin/mongo/ensure-chunk-indexes", "Chunk index creation started!"))" Disabled="_jobRunning">
                         Ensure Indexes
                     </MudButton>
                     <MudButton Variant="Variant.Outlined" Color="Color.Info"
                                StartIcon="@Icons.Material.Filled.TravelExplore"
-                               OnClick="CreateVectorIndex" Disabled="_jobRunning">
+                               OnClick="@(() => RunJob("api/admin/mongo/create-index-embeddings", "Vector index creation started!"))" Disabled="_jobRunning">
                         Create Vector Index
                     </MudButton>
                     @if (_progress?.OrphanedChunkPages > 0)
                     {
                         <MudButton Variant="Variant.Filled" Color="Color.Error"
                                    StartIcon="@Icons.Material.Filled.CleaningServices"
-                                   OnClick="ReconcileOrphans" Disabled="_jobRunning">
+                                   OnClick="@(() => RunJob("api/ArticleChunks/reconcile-orphans", "Orphaned chunks reconciled.", LoadProgress))" Disabled="_jobRunning">
                             Reconcile Orphans (@_progress.OrphanedChunkPages.ToString("N0"))
                         </MudButton>
                     }
@@ -184,17 +185,7 @@
     private string _typeSearchString = "";
 
     private HttpClient? _http;
-    private HttpClient Api
-    {
-        get
-        {
-            if (_http == null)
-            {
-                _http = new HttpClient { BaseAddress = new Uri(Navigation.BaseUri) };
-            }
-            return _http;
-        }
-    }
+    private HttpClient Api => _http ??= new HttpClient { BaseAddress = new Uri(Navigation.BaseUri) };
 
     private Func<ChunkingTypeProgress, bool> _typeQuickFilter => t =>
         string.IsNullOrWhiteSpace(_typeSearchString)
@@ -226,48 +217,7 @@
         }
     }
 
-    private async Task StartChunking()
-    {
-        await RunJob("api/admin/mongo/create-embeddings", "Article chunking batch started!");
-    }
-
-    private async Task EnsureIndexes()
-    {
-        await RunJob("api/admin/mongo/ensure-chunk-indexes", "Chunk index creation started!");
-    }
-
-    private async Task CreateVectorIndex()
-    {
-        await RunJob("api/admin/mongo/create-index-embeddings", "Vector index creation started!");
-    }
-
-    private async Task ReconcileOrphans()
-    {
-        try
-        {
-            _jobRunning = true;
-            var response = await Api.PostAsync("api/ArticleChunks/reconcile-orphans", null);
-            if (response.IsSuccessStatusCode)
-            {
-                Snackbar.Add("Orphaned chunks reconciled.", Severity.Success);
-                await LoadProgress();
-            }
-            else
-            {
-                Snackbar.Add($"Reconcile failed: {await response.Content.ReadAsStringAsync()}", Severity.Error);
-            }
-        }
-        catch (Exception ex)
-        {
-            Snackbar.Add($"Error: {ex.Message}", Severity.Error);
-        }
-        finally
-        {
-            _jobRunning = false;
-        }
-    }
-
-    private async Task RunJob(string endpoint, string successMessage)
+    private async Task RunJob(string endpoint, string successMessage, Func<Task>? onSuccess = null)
     {
         try
         {
@@ -276,6 +226,8 @@
             if (response.IsSuccessStatusCode)
             {
                 Snackbar.Add(successMessage, Severity.Success);
+                if (onSuccess is not null)
+                    await onSuccess();
             }
             else if ((int)response.StatusCode == 409)
             {
@@ -301,26 +253,5 @@
     public void Dispose()
     {
         _pollTimer?.Dispose();
-    }
-
-    private class ChunkingProgress
-    {
-        public int TotalEligiblePages { get; set; }
-        public int ChunkedPages { get; set; }
-        public int PendingPages { get; set; }
-        public int OrphanedChunkPages { get; set; }
-        public long TotalChunks { get; set; }
-        public double AvgChunksPerPage { get; set; }
-        public double PagesPerHour { get; set; }
-        public double? EstimatedHoursRemaining { get; set; }
-        public List<ChunkingTypeProgress> ByType { get; set; } = [];
-    }
-
-    private class ChunkingTypeProgress
-    {
-        public string Type { get; set; } = "";
-        public int Pages { get; set; }
-        public long Chunks { get; set; }
-        public double AvgChunksPerPage { get; set; }
     }
 }

@@ -217,8 +217,8 @@ GET /api/holocron/jobs/active
 GET /api/holocron/jobs?status=Completed&pageId=…&page=…
   → paginated history from kg.enrichment_jobs
 
-GET /api/holocron/jobs/last-completed/{pageId}
-  → most recent Completed job for this node (drives "last processed N ago" caption)
+GET /api/holocron/jobs/last-completed/{pageId}   [removed 2026-11 — #22]
+  → (was) most recent Completed job for this node; never wired to a UI caller
 ```
 
 ### UI: `/holocron/jobs`
@@ -272,7 +272,7 @@ Phase A unblocks the rest. Each phase ships as one commit on the branch.
 - `GET /api/holocron/jobs/{pageId}/status` — live status (tracker first, falls back to most recent job-doc).
 - `GET /api/holocron/jobs/active` — list of all non-terminal runs from the tracker singleton.
 - `GET /api/holocron/jobs?status=&pageId=&page=&pageSize=` — paginated history from `kg.enrichment_jobs`.
-- `GET /api/holocron/jobs/last-completed/{pageId}` — drives "last processed N ago" caption.
+- ~~`GET /api/holocron/jobs/last-completed/{pageId}`~~ — **removed (2026-11, #22)**: the "last processed N ago" caption was never built, so the endpoint and `HolocronJobService.GetLastCompletedForNodeAsync` had no callers.
 - `GET /api/holocron/jobs/{pageId}/enrichments` — unified list of node + edge enrichments touching this node.
 
 **Models / migrations**:
@@ -626,7 +626,7 @@ resume-on-failure semantics, which is what the Workflows framework provides.
 | `src/StarWarsData.Services/AI/Agents/Holocron/Workflows/HolocronProposalExtractorExecutor.cs` | Stage 3 — LLM per-batch via `HolocronAgent.CallLlmForBatchAsync`; per-LLM-call Mongo progress in `genai.holocron_progress` |
 | `src/StarWarsData.Services/AI/Agents/Holocron/Workflows/HolocronConsolidatorExecutor.cs` | Stage 4 — cross-batch dedupe + pre-flight (canonical labels, no parallel pairs, evidence required) |
 | `src/StarWarsData.Services/AI/Agents/Holocron/Workflows/HolocronApplyExecutor.cs` | Stage 5 — writes enrichments + events + ProcessedChunk ledger records |
-| `src/StarWarsData.ApiService/Features/Holocron/HolocronController.cs` | Updated — `POST /jobs/enhance/{pageId}`, `GET /jobs/{pageId}/status`, `GET /jobs/active`, `GET /jobs`, `GET /jobs/last-completed/{pageId}` |
+| `src/StarWarsData.ApiService/Features/Holocron/HolocronController.cs` | Updated — `POST /jobs/enhance/{pageId}`, `GET /jobs/{pageId}/status`, `GET /jobs/active`, `GET /jobs` (`GET /jobs/last-completed/{pageId}` later removed — #22) |
 | `src/StarWarsData.Models/Settings.cs` | Added `Collections.GenaiHolocronCheckpoints` + `Collections.GenaiHolocronProgress` |
 | `src/StarWarsData.Services/Shared/MongoCheckpointStore.cs` | Constructor parameterised to accept a collection name (Holocron uses its own) |
 
@@ -641,7 +641,8 @@ small client-side rewire to use the new endpoint shape. That, plus the
   paginated table). Polls every 5s while any non-terminal jobs are visible.
 - Knowledge Graph + Graph Explorer "Enhance with Holocron" buttons gain a
   caption underneath: "Last processed: 2 hours ago" pulled from
-  `GET /api/holocron/jobs/last-completed/{pageId}`.
+  `GET /api/holocron/jobs/last-completed/{pageId}` *(endpoint removed in #22 as
+  uncalled; reintroduce alongside the caption if this is ever built)*.
 - Optional: live progress bar on the row in the Knowledge Graph node-detail
   panel while a job is running for that node.
 
