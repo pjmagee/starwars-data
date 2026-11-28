@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk.Web">
   <ItemGroup>
-    <PackageReference Include="Aspire.MongoDB.Driver" Version="13.6.5" />
+    <PackageReference Include="Aspire.MongoDB.Driver" Version="17.0.0" />
     <PackageReference Include="MudBlazor" Version="9.14.0" />
     <PackageReference Include="Hangfire.AspNetCore" Version="1.8.25" />
     <!-- Direct override: Hangfire.Core pulls Newtonsoft.Json 11.0.1 transitively, inside GHSA-5crp-9r3c-p9vr (fixed 13.0.1). Nothing in our code uses Newtonsoft directly — remove once Hangfire depends on >= 13.0.1. -->

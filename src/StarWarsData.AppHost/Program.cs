@@ -18,9 +18,11 @@ var openApi = builder.AddParameter("openapi", secret: true);
 // Org-scoped OpenAI Admin API key (sk-admin-…) for the Admin app's nightly billing sync.
 // Read-only billing scope — never goes to apiservice or frontend. Resolves from user-secrets:
 //   dotnet user-secrets set "Parameters:openai-admin-key" sk-admin-... --project src/StarWarsData.AppHost
-// If unset, Aspire prompts at AppHost startup. The Admin sync silently no-ops when the value
-// is empty, so leaving it blank is safe in dev environments without a billing key.
-var openApiAdmin = builder.AddParameter("openai-admin-key", secret: true);
+// Optional: the Admin sync silently no-ops when the value is empty/absent, so leaving it unset is
+// safe in dev environments without a billing key. Aspire 17 rejects empty values for *required*
+// parameters and stops prompting for unset optional ones (unset → env var omitted), see
+// https://aspire.dev/whats-new/aspire-17/#required-parameters-reject-empty-values
+var openApiAdmin = builder.AddParameter("openai-admin-key", secret: true).AsOptional();
 var mongoUser = builder.AddParameter("mongo-user");
 var mongoPassword = builder.AddParameter("mongo-password", secret: true);
 var mongoHost = builder.AddParameter("mongo-host");
@@ -32,10 +34,13 @@ var starwarsDb = builder.AddParameter("starwars-db");
 // Keycloak service-account credentials for GDPR user deletion.
 // Default is empty — the real value is injected at deploy time via the host's
 // KEYCLOAK_ADMIN_SECRET env var (see ConfigureComposeFile below).
-var keycloakAdminSecret = builder.AddParameter("keycloak-admin-secret", value: "", secret: true);
+// AsOptional: Aspire 17 rejects an empty value for a *required* parameter
+// (https://aspire.dev/whats-new/aspire-17/#required-parameters-reject-empty-values);
+// an explicitly configured empty optional value stays "".
+var keycloakAdminSecret = builder.AddParameter("keycloak-admin-secret", value: "", secret: true).AsOptional();
 
 var apiService = builder
-    .AddProject<StarWarsData_ApiService>("apiservice")
+    .AddLegacyProject<StarWarsData_ApiService>("apiservice")
     .WithExternalHttpEndpoints()
     .WithEnvironment("Settings__OpenAiKey", openApi)
     .WithEnvironment("Settings__DatabaseName", starwarsDb)
@@ -138,7 +143,7 @@ var mongoMcp = builder
 apiService.WithEnvironment("MCP_MONGODB_URL", mongoMcp.GetEndpoint("mcp")).WaitFor(mongoMcp);
 
 var admin = builder
-    .AddProject<StarWarsData_Admin>("admin")
+    .AddLegacyProject<StarWarsData_Admin>("admin")
     .WithExternalHttpEndpoints()
     .WithEnvironment("Settings__OpenAiKey", openApi)
     .WithEnvironment("Settings__OpenAiAdminKey", openApiAdmin)
@@ -148,11 +153,7 @@ var admin = builder
     .WaitFor(mongo)
     .WithReference(apiService)
     // ── Phase 1: Download raw data ──
-    .WithHttpCommand(
-        path: "/api/admin/download/pages",
-        displayName: "1a. Download Pages",
-        commandOptions: Etl("Downloads raw wiki pages into raw.pages collection.", "ArrowDownload")
-    )
+    .WithHttpCommand(path: "/api/admin/download/pages", displayName: "1a. Download Pages", commandOptions: Etl("Downloads raw wiki pages into raw.pages collection.", "ArrowDownload"))
     .WithHttpCommand(
         path: "/api/admin/download/pages/incremental",
         displayName: "1b. Incremental Sync",
@@ -191,11 +192,7 @@ var admin = builder
         displayName: "4a. Run Article Chunking",
         commandOptions: Etl("Chunks articles and generates OpenAI embeddings. Requires OpenAI key and Phase 1.", "Sparkle")
     )
-    .WithHttpCommand(
-        path: "/api/admin/mongo/ensure-chunk-indexes",
-        displayName: "4b. Ensure Chunk Indexes",
-        commandOptions: Etl("Creates indexes on article chunk collections.", "DatabaseSearch")
-    )
+    .WithHttpCommand(path: "/api/admin/mongo/ensure-chunk-indexes", displayName: "4b. Ensure Chunk Indexes", commandOptions: Etl("Creates indexes on article chunk collections.", "DatabaseSearch"))
     .WithHttpCommand(
         path: "/api/admin/mongo/create-index-embeddings",
         displayName: "4c. Create Vector Indexes",
@@ -248,20 +245,21 @@ var admin = builder
     );
 
 var frontend = builder
-    .AddProject<StarWarsData_Frontend>("frontend")
+    .AddLegacyProject<StarWarsData_Frontend>("frontend")
     .WithExternalHttpEndpoints()
     .WithEnvironment("services__keycloak__https__0", "https://auth.magaoidh.pro")
     .WithReference(apiService)
     .WaitFor(apiService);
 
-#pragma warning disable ASPIREPIPELINES003
+// Container registry + remote tag APIs are still experimental in Aspire 17 (ASPIRECOMPUTE003, ASPIREPIPELINES003).
+#pragma warning disable ASPIRECOMPUTE003, ASPIREPIPELINES003
 var registry = builder.AddContainerRegistry("ghcr", "ghcr.io", "pjmagee/starwars-data");
 var imageTag = Environment.GetEnvironmentVariable("CONTAINER_IMAGE_TAG") ?? "latest";
 apiService.WithContainerRegistry(registry).WithRemoteImageTag(imageTag);
 admin.WithContainerRegistry(registry).WithRemoteImageTag(imageTag);
 frontend.WithContainerRegistry(registry).WithRemoteImageTag(imageTag);
 mongoDbMigrations.WithContainerRegistry(registry).WithRemoteImageTag(imageTag);
-#pragma warning restore ASPIREPIPELINES003
+#pragma warning restore ASPIRECOMPUTE003, ASPIREPIPELINES003
 
 builder
     .AddDockerComposeEnvironment("starwars")
@@ -337,9 +335,29 @@ if (mongoLocal is not null)
 
 builder.Build().Run();
 
-static HttpCommandOptions Etl(string description, string icon, bool highlighted = false) => new()
+static HttpCommandOptions Etl(string description, string icon, bool highlighted = false) =>
+    new()
+    {
+        Description = description,
+        IconName = icon,
+        IsHighlighted = highlighted,
+    };
+
+static class LegacyProjectExtensions
 {
-    Description = description,
-    IconName = icon,
-    IsHighlighted = highlighted,
-};
+    // Aspire 17 marks AddProject<T> [Obsolete] (CS0618) in favour of AddDotnetProject(name, path)
+    // from Aspire.Hosting.Dotnet. We stay on the legacy ProjectResource model on purpose: the new
+    // DotnetProjectResource does not support the service watcher / `aspire run --watch` yet, and
+    // aspire.config.json enables watch by default (features.defaultWatchEnabled). The suppression is
+    // scoped to this one call site so any other obsolete API still fails the build.
+    // https://aspire.dev/integrations/dotnet/migrate-dotnet-project-resource/#why-migrate
+    // Revisit when: DotnetProjectResource supports watch — then switch to AddDotnetProject, drop the
+    // IsAspireProjectResource ProjectReferences and this helper.
+    public static IResourceBuilder<ProjectResource> AddLegacyProject<TProject>(this IDistributedApplicationBuilder builder, string name)
+        where TProject : IProjectMetadata, new()
+    {
+#pragma warning disable CS0618
+        return builder.AddProject<TProject>(name);
+#pragma warning restore CS0618
+    }
+}

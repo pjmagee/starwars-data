@@ -34,7 +34,7 @@ For any `builder.AddParameter("name")` call, Aspire resolves the value at publis
 3. **AppHost configuration** — `appsettings.json`, `appsettings.{Environment}.json`, **user-secrets** (the AppHost project's own user-secrets store, *but see caveat below*), or any other `IConfiguration` source under the `Parameters:<name>` key.
 4. **Interactive prompt** — Aspire dashboard at run time, or CLI prompt at publish/prepare/deploy time. Fails with a hard error in `--non-interactive` mode.
 
-**Empty string is not "having a value."** A user-secret or env var of `""` does *not* satisfy `AddParameter("name", secret: true)` — Aspire treats it as missing and the prepare step fails with `Parameter resource could not be used because configuration key 'Parameters:<name>' is missing and the Parameter has no default value`. If the parameter genuinely should default to empty, use `AddParameter("name", value: "", secret: true)` so the inline default kicks in.
+**Empty string is not "having a value."** A user-secret or env var of `""` does *not* satisfy `AddParameter("name", secret: true)` — Aspire treats it as missing and the prepare step fails with `Parameter resource could not be used because configuration key 'Parameters:<name>' is missing and the Parameter has no default value`. Since **Aspire 17** this also applies to an inline `value: ""` on a *required* parameter ([Required parameters reject empty values](https://aspire.dev/whats-new/aspire-17/#required-parameters-reject-empty-values)). If the parameter genuinely may be empty or absent, mark it `.AsOptional()`: an explicitly configured empty optional value stays `""`, an unset optional value resolves to `null` (env var omitted) and is never prompted for. Don't make required credentials optional just to dodge the check.
 
 **User-secrets are loaded only in `Development` by default.** Standard .NET behavior: `AddUserSecrets()` registers itself only when `DOTNET_ENVIRONMENT=Development`. The AppHost's [Program.cs](../../src/StarWarsData.AppHost/Program.cs) explicitly calls `builder.Configuration.AddUserSecrets(typeof(Program).Assembly, optional: true)` so secrets resolve in *all* environments — including `aspire do prepare-starwars -e Production` runs from a developer machine. Without this line, local Production prepares fail unless every secret is supplied via `Parameters__*` env vars.
 
@@ -53,9 +53,13 @@ The AppHost project's user-secrets store (`dotnet user-secrets set "Parameters:<
 
 ### `keycloak-admin-secret` keeps an inline empty default
 
-`AddParameter("keycloak-admin-secret", value: "", secret: true)` — the parameter exists in the model so the AppHost dependency wiring stays valid, but the *real* value is injected into the running container at `docker compose up` time via the host's `KEYCLOAK_ADMIN_SECRET` env var. This is wired through `ConfigureComposeFile` which writes `Settings__KeycloakAdminClientSecret = "${KEYCLOAK_ADMIN_SECRET:-}"` directly into the apiservice service definition.
+`AddParameter("keycloak-admin-secret", value: "", secret: true).AsOptional()` (`.AsOptional()` added for Aspire 17, which otherwise rejects the empty inline value) — the parameter exists in the model so the AppHost dependency wiring stays valid, but the *real* value is injected into the running container at `docker compose up` time via the host's `KEYCLOAK_ADMIN_SECRET` env var. This is wired through `ConfigureComposeFile` which writes `Settings__KeycloakAdminClientSecret = "${KEYCLOAK_ADMIN_SECRET:-}"` directly into the apiservice service definition.
 
 This split keeps the secret out of the deployable artifact (`.env.Production`) entirely — only the deploy host ever sees it.
+
+### `openai-admin-key` is optional
+
+`AddParameter("openai-admin-key", secret: true).AsOptional()` — the Admin billing sync no-ops when the key is empty or absent, so dev machines without an org admin key are neither prompted nor blocked. The published `.env.Production` template still carries the `OPENAI_ADMIN_KEY=` placeholder (verified against Aspire 17.0 `aspire publish` output), so prod fills it as before.
 
 ### Output: `aspire-output/` is gitignored, treated as ephemeral
 
@@ -85,7 +89,12 @@ On the deploy host, set `KEYCLOAK_ADMIN_SECRET` in the shell, then `docker compo
 
 ## Aspire CLI version notes
 
-This workflow targets **Aspire 13.2** (current as of 2026-04-25). The `aspire publish` / `aspire do prepare-<env>` / `aspire deploy` commands are all marked **Preview** in the CLI help. Behavior may shift in future versions — always check `aspire <command> --help` before relying on a flag, and use `mcp__aspire__search_docs` / `get_doc` to verify against current Aspire docs.
+This workflow was designed on **Aspire 13.2** (2026-04-25) and re-verified on **Aspire 17.0** (2026-11-28): `aspire publish` (`--apphost`, `-e`, `--non-interactive`, `--output-path`), `aspire do push` and `aspire do prepare-starwars` keep the same flags and step graph, and the published `docker-compose.yaml` / `.env` keys are unchanged apart from the dashboard image moving to `mcr.microsoft.com/aspire/nightly/dashboard:17.0` with `ASPIRE_DASHBOARD_TELEMETRY_OPTOUT=true` ([Aspire 17 what's new](https://aspire.dev/whats-new/aspire-17/)). Behavior may shift in future versions — always check `aspire <command> --help` before relying on a flag, and use `mcp__aspire__search_docs` / `get_doc` to verify against current Aspire docs.
+
+Aspire 17 specifics:
+
+- **The Aspire CLI is the only publish entry point.** C# AppHosts require the CLI bundle ([ASPIRE013](https://aspire.dev/diagnostics/aspire013/)) and `dotnet run` hands the AppHost to `aspire run`, so `dotnet run --project src/StarWarsData.AppHost -- --operation publish` fails in publish mode — use `aspire publish` / `aspire do …` ([Aspire SDK: running with dotnet run](https://aspire.dev/get-started/aspire-sdk/#running-with-dotnet-run)).
+- **The AppHost is a plain `Microsoft.NET.Sdk` project** with `Aspire.Hosting.AppHost` + `Aspire.Hosting.Docker`; `Aspire.AppHost.Sdk` is obsolete ([ASPIRE012](https://aspire.dev/diagnostics/aspire012/)). Projects are still registered with the legacy `AddProject<Projects.X>` model (watch support), see the comment on `AddLegacyProject` in [Program.cs](../../src/StarWarsData.AppHost/Program.cs).
 
 ## CI publishing pipeline
 
