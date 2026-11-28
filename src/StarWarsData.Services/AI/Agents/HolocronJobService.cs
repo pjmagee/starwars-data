@@ -27,22 +27,18 @@ public sealed class HolocronJobService
         _processed = db.GetCollection<ProcessedChunk>(Collections.KgNodeProcessedChunks);
 
         // Idempotent — Mongo's CreateMany ignores duplicates by name.
-        _jobs.Indexes.CreateMany(
-            [
-                new CreateIndexModel<HolocronJob>(Builders<HolocronJob>.IndexKeys.Ascending(j => j.PageId).Ascending(j => j.Status), new CreateIndexOptions { Name = "pageId_1_status_1" }),
-                new CreateIndexModel<HolocronJob>(Builders<HolocronJob>.IndexKeys.Ascending(j => j.Status).Descending(j => j.CreatedAt), new CreateIndexOptions { Name = "status_1_createdAt_-1" }),
-            ]
-        );
+        _jobs.Indexes.CreateMany([
+            new CreateIndexModel<HolocronJob>(Builders<HolocronJob>.IndexKeys.Ascending(j => j.PageId).Ascending(j => j.Status), new CreateIndexOptions { Name = "pageId_1_status_1" }),
+            new CreateIndexModel<HolocronJob>(Builders<HolocronJob>.IndexKeys.Ascending(j => j.Status).Descending(j => j.CreatedAt), new CreateIndexOptions { Name = "status_1_createdAt_-1" }),
+        ]);
 
-        _processed.Indexes.CreateMany(
-            [
-                new CreateIndexModel<ProcessedChunk>(
-                    Builders<ProcessedChunk>.IndexKeys.Ascending(p => p.NodeId).Ascending(p => p.ChunkId),
-                    new CreateIndexOptions { Name = "node_chunk_unique", Unique = true }
-                ),
-                new CreateIndexModel<ProcessedChunk>(Builders<ProcessedChunk>.IndexKeys.Ascending(p => p.NodeId), new CreateIndexOptions { Name = "nodeId_1" }),
-            ]
-        );
+        _processed.Indexes.CreateMany([
+            new CreateIndexModel<ProcessedChunk>(
+                Builders<ProcessedChunk>.IndexKeys.Ascending(p => p.NodeId).Ascending(p => p.ChunkId),
+                new CreateIndexOptions { Name = "node_chunk_unique", Unique = true }
+            ),
+            new CreateIndexModel<ProcessedChunk>(Builders<ProcessedChunk>.IndexKeys.Ascending(p => p.NodeId), new CreateIndexOptions { Name = "nodeId_1" }),
+        ]);
     }
 
     /// <summary>

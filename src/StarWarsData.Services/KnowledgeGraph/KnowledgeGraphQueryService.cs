@@ -1981,8 +1981,8 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
 
         var results = await _edges.Database.GetCollection<BsonDocument>(Collections.KgEdges).Aggregate<BsonDocument>(pipeline).ToListAsync(ct);
 
-       return results.Select(d => (name: d[MongoFields.Id]["name"].AsString, id: d[MongoFields.Id]["id"].AsInt32, count: d["count"].AsInt32)).ToList();
-   }
+        return results.Select(d => (name: d[MongoFields.Id]["name"].AsString, id: d[MongoFields.Id]["id"].AsInt32, count: d["count"].AsInt32)).ToList();
+    }
 
     public async Task<List<(string value, int count, List<NodeRefDto> sources)>> CountNodesByPropertyAsync(
         string entityType,
@@ -2177,23 +2177,21 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
         if (match.ElementCount > 0)
             pipeline.Add(new BsonDocument("$match", match));
 
-        pipeline.AddRange(
-            [
-                new BsonDocument(
-                    "$group",
-                    new BsonDocument
+        pipeline.AddRange([
+            new BsonDocument(
+                "$group",
+                new BsonDocument
+                {
                     {
-                        {
-                            MongoFields.Id,
-                            new BsonDocument { { "name", "$" + RelationshipEdgeBsonFields.FromName }, { "id", "$" + RelationshipEdgeBsonFields.FromId } }
-                        },
-                        { "degree", new BsonDocument("$sum", 1) },
-                    }
-                ),
-                new BsonDocument("$sort", new BsonDocument("degree", -1)),
-                new BsonDocument("$limit", limit),
-            ]
-        );
+                        MongoFields.Id,
+                        new BsonDocument { { "name", "$" + RelationshipEdgeBsonFields.FromName }, { "id", "$" + RelationshipEdgeBsonFields.FromId } }
+                    },
+                    { "degree", new BsonDocument("$sum", 1) },
+                }
+            ),
+            new BsonDocument("$sort", new BsonDocument("degree", -1)),
+            new BsonDocument("$limit", limit),
+        ]);
 
         var results = await _edges.Database.GetCollection<BsonDocument>(Collections.KgEdges).Aggregate<BsonDocument>(pipeline).ToListAsync(ct);
 

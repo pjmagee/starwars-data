@@ -56,20 +56,20 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            Count entities of one type connected to each entity of another type via a relationship label.
-            Example: 'Deadliest wars by battles' → entityType='War', relatedType='Battle', label='battle_in'.
+        Count entities of one type connected to each entity of another type via a relationship label.
+        Example: 'Deadliest wars by battles' → entityType='War', relatedType='Battle', label='battle_in'.
 
-            LABEL VALIDATION: An empty result almost always means the label doesn't connect this
-            type pair, NOT that data is missing. Before calling, if you haven't confirmed the
-            label connects (entityType, relatedType) this session, call
-            describe_relationship_labels(labels=[<candidate>]) and check fromTypes/toTypes.
-            Common gotchas: Organization↔Character uses affiliated_with (not member_of for most
-            orgs); Battle↔War uses battle_in (not part_of); CelestialBody↔Government uses
-            governed_by (not ruled_by). If your first call returns [], call
-            describe_relationship_labels next — never just guess another label.
+        LABEL VALIDATION: An empty result almost always means the label doesn't connect this
+        type pair, NOT that data is missing. Before calling, if you haven't confirmed the
+        label connects (entityType, relatedType) this session, call
+        describe_relationship_labels(labels=[<candidate>]) and check fromTypes/toTypes.
+        Common gotchas: Organization↔Character uses affiliated_with (not member_of for most
+        orgs); Battle↔War uses battle_in (not part_of); CelestialBody↔Government uses
+        governed_by (not ruled_by). If your first call returns [], call
+        describe_relationship_labels next — never just guess another label.
 
-            Best for: Bar, Pie, Donut, Rose, StackedBar charts.
-            """
+        Best for: Bar, Pie, Donut, Rose, StackedBar charts.
+        """
     )]
     public async Task<List<NamedCountDto>> CountRelatedEntities(
         [Description("Entity type to group by (e.g. War, Organization, Planet)")] string entityType,
@@ -91,41 +91,41 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            PRIMARY TOOL for property aggregation on the KG. Call this for ANY property you want
-            to group entities by — it's safe to call even if you're not sure whether the field
-            is a true scalar or a link-bearing field that's been promoted to an edge. The
-            response is SELF-CORRECTING: if the property aggregation comes back sparse and a
-            stronger edge label exists for that source type, the response carries a Note plus
-            RecommendedEdgeLabels pointing you to group_entities_by_connection.
+        PRIMARY TOOL for property aggregation on the KG. Call this for ANY property you want
+        to group entities by — it's safe to call even if you're not sure whether the field
+        is a true scalar or a link-bearing field that's been promoted to an edge. The
+        response is SELF-CORRECTING: if the property aggregation comes back sparse and a
+        stronger edge label exists for that source type, the response carries a Note plus
+        RecommendedEdgeLabels pointing you to group_entities_by_connection.
 
-            Read the response in this order:
-              1. If `note` is populated → the property data is sparse. Switch to
-                 group_entities_by_connection(sourceType=<entityType>, label=<top recommended
-                 edge label>) and discard `results`. Do NOT chart the sparse residual.
-              2. If `note` is null → `results` is the canonical answer. Each row has
-                 up to `maxSources` contributing nodes (pageId + title + wikiUrl) for citations.
+        Read the response in this order:
+          1. If `note` is populated → the property data is sparse. Switch to
+             group_entities_by_connection(sourceType=<entityType>, label=<top recommended
+             edge label>) and discard `results`. Do NOT chart the sparse residual.
+          2. If `note` is null → `results` is the canonical answer. Each row has
+             up to `maxSources` contributing nodes (pageId + title + wikiUrl) for citations.
 
-            Examples that work directly (no redirect):
-              'ForcePower by Alignment' → entityType='ForcePower', property='Alignment' (170 rows)
-              'Character by Gender'     → entityType='Character', property='Gender' (33k+ rows)
-              'Battle by Outcome'       → entityType='Battle', property='Outcome' (3500+ rows)
+        Examples that work directly (no redirect):
+          'ForcePower by Alignment' → entityType='ForcePower', property='Alignment' (170 rows)
+          'Character by Gender'     → entityType='Character', property='Gender' (33k+ rows)
+          'Battle by Outcome'       → entityType='Battle', property='Outcome' (3500+ rows)
 
-            Examples that will trigger a redirect (sparse property → edge label hint):
-              'Character by Species'    → property aggregation has 48 residuals; note will say
-                                          "use group_entities_by_connection with label=species"
-              'Food by Place of origin' → property aggregation is empty; note will redirect
-                                          to label=originates_from / found_at
+        Examples that will trigger a redirect (sparse property → edge label hint):
+          'Character by Species'    → property aggregation has 48 residuals; note will say
+                                      "use group_entities_by_connection with label=species"
+          'Food by Place of origin' → property aggregation is empty; note will redirect
+                                      to label=originates_from / found_at
 
-            AFTER THIS TOOL RETURNS → call render_chart (when a chart was requested) or
-            render_data_table (for tabular output). Do NOT write the counts as plain text.
+        AFTER THIS TOOL RETURNS → call render_chart (when a chart was requested) or
+        render_data_table (for tabular output). Do NOT write the counts as plain text.
 
-            EXCEPTION — categorical properties (Era, Period, Epoch, Phase, Alignment, Gender):
-            These naturally have few values (< 20). If the sparse-redirect note fires for one
-            of these, IGNORE IT — chart the results directly. The redirect is wrong here because
-            the property is genuinely categorical, not a mis-modeled edge.
+        EXCEPTION — categorical properties (Era, Period, Epoch, Phase, Alignment, Gender):
+        These naturally have few values (< 20). If the sparse-redirect note fires for one
+        of these, IGNORE IT — chart the results directly. The redirect is wrong here because
+        the property is genuinely categorical, not a mis-modeled edge.
 
-            Best for: Pie, Donut, Rose, Bar charts. Trust the note for non-categorical fields.
-            """
+        Best for: Pie, Donut, Rose, Bar charts. Trust the note for non-categorical fields.
+        """
     )]
     public async Task<CountNodesByPropertyResult> CountNodesByProperty(
         [Description("Entity type to aggregate (e.g. Character, Starship, CelestialBody, ForcePower)")] string entityType,
@@ -183,24 +183,24 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            Count nodes or events bucketed by year ranges for temporal charts.
-            Without 'semantic': counts by the entity's startYear (when it came into existence).
-            With 'semantic': counts by a specific temporal facet for precise lifecycle queries.
+        Count nodes or events bucketed by year ranges for temporal charts.
+        Without 'semantic': counts by the entity's startYear (when it came into existence).
+        With 'semantic': counts by a specific temporal facet for precise lifecycle queries.
 
-            Semantic dimensions:
-              lifespan.start (born), lifespan.end (died)
-              conflict.start (war/battle began), conflict.end (war/battle ended)
-              institutional.start (founded), institutional.end (dissolved), institutional.reorganized
-              construction.start (built), construction.end (destroyed)
-              creation.start (created), publication.start (released)
+        Semantic dimensions:
+          lifespan.start (born), lifespan.end (died)
+          conflict.start (war/battle began), conflict.end (war/battle ended)
+          institutional.start (founded), institutional.end (dissolved), institutional.reorganized
+          construction.start (built), construction.end (destroyed)
+          creation.start (created), publication.start (released)
 
-            Examples:
-              'Characters who died per year in Clone Wars' → entityType='Character', startYear=-22, endYear=-19, semantic='lifespan.end'
-              'Battles started per year' → entityType='Battle', semantic='conflict.start'
-              'Ships built per decade' → entityType='Starship', bucket=10, semantic='construction.start'
+        Examples:
+          'Characters who died per year in Clone Wars' → entityType='Character', startYear=-22, endYear=-19, semantic='lifespan.end'
+          'Battles started per year' → entityType='Battle', semantic='conflict.start'
+          'Ships built per decade' → entityType='Starship', bucket=10, semantic='construction.start'
 
-            Best for: TimeSeries, Line, Pie, Bar charts. When the user asked for a Pie/Bar chart and this returns data, ALWAYS follow with render_chart — year-range buckets are valid chart categories.
-            """
+        Best for: TimeSeries, Line, Pie, Bar charts. When the user asked for a Pie/Bar chart and this returns data, ALWAYS follow with render_chart — year-range buckets are valid chart categories.
+        """
     )]
     public async Task<List<YearCountDto>> CountByYearRange(
         [Description("Entity type to count (e.g. Battle, Character, Starship)")] string entityType,
@@ -217,11 +217,11 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            Count edges between two entity types, grouped by relationship label.
-            Use to discover HOW two types are connected before drilling deeper with count_related_entities.
-            Example: 'How are Wars and Characters connected?' → fromType='War', toType='Character'.
-            Best for: Bar, StackedBar charts.
-            """
+        Count edges between two entity types, grouped by relationship label.
+        Use to discover HOW two types are connected before drilling deeper with count_related_entities.
+        Example: 'How are Wars and Characters connected?' → fromType='War', toType='Character'.
+        Best for: Bar, StackedBar charts.
+        """
     )]
     public async Task<List<LabelCountDto>> CountEdgesBetweenTypes(
         [Description("Source entity type (e.g. War, Organization)")] string fromType,
@@ -236,11 +236,11 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            Rank entities by total number of relationships (edge degree).
-            Example: 'Most connected characters' → entityType='Character'.
-            'Most referenced planets in battles' → entityType='Planet', label='fought_on'.
-            Best for: Bar, Donut charts.
-            """
+        Rank entities by total number of relationships (edge degree).
+        Example: 'Most connected characters' → entityType='Character'.
+        'Most referenced planets in battles' → entityType='Planet', label='fought_on'.
+        Best for: Bar, Donut charts.
+        """
     )]
     public async Task<List<NamedDegreeDto>> TopConnectedEntities(
         [Description("Optional entity type filter. Omit for all types.")] string? entityType = null,
@@ -255,11 +255,11 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            Get a multi-dimensional profile of a single entity by counting edges across multiple labels.
-            Returns one count per label — perfect for Radar charts comparing entities.
-            Example: Clone Wars profile → entityId=<clone wars pageId>, labels=['battle_in','combatant_in','fought_on','fought_by'].
-            Best for: Radar charts; also useful for StackedBar when comparing multiple entities.
-            """
+        Get a multi-dimensional profile of a single entity by counting edges across multiple labels.
+        Returns one count per label — perfect for Radar charts comparing entities.
+        Example: Clone Wars profile → entityId=<clone wars pageId>, labels=['battle_in','combatant_in','fought_on','fought_by'].
+        Best for: Radar charts; also useful for StackedBar when comparing multiple entities.
+        """
     )]
     public async Task<List<DimensionCountDto>> EntityProfile(
         [Description("The PageId of the entity (from search_entities)")] int entityId,
@@ -273,10 +273,10 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            Count knowledge graph nodes grouped by entity type.
-            Returns the distribution of entity types in the KG.
-            Best for: Pie, Donut, Bar charts showing overall KG composition.
-            """
+        Count knowledge graph nodes grouped by entity type.
+        Returns the distribution of entity types in the KG.
+        Best for: Pie, Donut, Bar charts showing overall KG composition.
+        """
     )]
     public async Task<List<TypeCountDto>> CountNodesByType([Description(ContinuityParamDescription)] string? continuity = null, [Description("Max results (default 30, max 50)")] int limit = 30)
     {
@@ -286,17 +286,17 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            For a specific named entity, get the property distribution of its connected entities.
-            Each result row carries up to `maxSources` contributing nodes (pageId + title + wikiUrl)
-            so the agent can cite them in `references` on the render tool. When `count: 1`, that
-            single source IS the answer for that bucket — always cite it. Use these wikiUrls —
-            never invent citations.
+        For a specific named entity, get the property distribution of its connected entities.
+        Each result row carries up to `maxSources` contributing nodes (pageId + title + wikiUrl)
+        so the agent can cite them in `references` on the render tool. When `count: 1`, that
+        single source IS the answer for that bucket — always cite it. Use these wikiUrls —
+        never invent citations.
 
-            Example: 'Species breakdown of Jedi Order members' → rootEntityId=<Jedi Order pageId>,
-              label='member_of', property='Species', rootIsTarget=true (members point TO the Jedi Order).
-            'Homeworlds of Imperial officers' → rootEntityId=<Galactic Empire pageId>, label='member_of', property='Homeworld'.
-            Best for: Pie, Donut, Rose, Bar charts with named-entity context.
-            """
+        Example: 'Species breakdown of Jedi Order members' → rootEntityId=<Jedi Order pageId>,
+          label='member_of', property='Species', rootIsTarget=true (members point TO the Jedi Order).
+        'Homeworlds of Imperial officers' → rootEntityId=<Galactic Empire pageId>, label='member_of', property='Homeworld'.
+        Best for: Pie, Donut, Rose, Bar charts with named-entity context.
+        """
     )]
     public async Task<List<ValueCountDto>> CountPropertyForRelatedEntities(
         [Description("PageId of the root entity (e.g. the Jedi Order, Galactic Empire). Use search_entities to find it.")] int rootEntityId,
@@ -304,10 +304,10 @@ public class KGAnalyticsToolkit
         [Description("Property to group the connected entities by (e.g. 'Species', 'Homeworld', 'Gender'). Case-sensitive.")] string property,
         [Description(
             """
-                Whether the root entity is the TARGET of the edges (true) or the SOURCE (false).
-                For 'member_of' edges, members are FROM and the org is TO — so rootIsTarget=true.
-                For 'trained' edges from a master, the master is FROM — so rootIsTarget=false.
-                """
+            Whether the root entity is the TARGET of the edges (true) or the SOURCE (false).
+            For 'member_of' edges, members are FROM and the org is TO — so rootIsTarget=true.
+            For 'trained' edges from a master, the master is FROM — so rootIsTarget=false.
+            """
         )]
             bool rootIsTarget = true,
         [Description("Max results (default 20, max 50)")] int limit = 20,
@@ -321,31 +321,31 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            PRIMARY TOOL for aggregation grouped by a LINKED entity. This is the right tool
-            whenever the grouping dimension is a field that points to another entity — Species,
-            Homeworld, Affiliation, Place, Origin, Faction, War, Manufacturer, etc. If you were
-            about to call count_nodes_by_property for a field that references another entity,
-            call THIS instead. Queries kg.edges directly and returns real, canonical counts
-            grouped by the target entity's name.
+        PRIMARY TOOL for aggregation grouped by a LINKED entity. This is the right tool
+        whenever the grouping dimension is a field that points to another entity — Species,
+        Homeworld, Affiliation, Place, Origin, Faction, War, Manufacturer, etc. If you were
+        about to call count_nodes_by_property for a field that references another entity,
+        call THIS instead. Queries kg.edges directly and returns real, canonical counts
+        grouped by the target entity's name.
 
-            Examples:
-              'Characters by Species'                 → sourceType='Character', label='species'
-              'Characters by Homeworld'               → sourceType='Character', label='homeworld'
-              'Characters grouped by faction'         → sourceType='Character', label='member_of'
-              'Battles grouped by war'                → sourceType='Battle',   label='battle_in'
-              'Food by Place of origin'               → sourceType='Food',     label='originates_from'
-              'Planets grouped by governing faction'  → sourceType='CelestialBody', label='governed_by'
+        Examples:
+          'Characters by Species'                 → sourceType='Character', label='species'
+          'Characters by Homeworld'               → sourceType='Character', label='homeworld'
+          'Characters grouped by faction'         → sourceType='Character', label='member_of'
+          'Battles grouped by war'                → sourceType='Battle',   label='battle_in'
+          'Food by Place of origin'               → sourceType='Food',     label='originates_from'
+          'Planets grouped by governing faction'  → sourceType='CelestialBody', label='governed_by'
 
-            Best for: Bar, Pie, Donut charts where the X-axis is a named entity (faction, war,
-            planet, species, etc).
+        Best for: Bar, Pie, Donut charts where the X-axis is a named entity (faction, war,
+        planet, species, etc).
 
-            LABEL VALIDATION: Same rule as count_related_entities — KG label naming is
-            non-obvious (member_of vs affiliated_with, governed_by vs ruled_by). If you haven't
-            confirmed the label is the right one for this sourceType this session, call
-            describe_relationship_labels(labels=[<candidate>]) first and check fromTypes. If your
-            first call returns [], call describe_relationship_labels next — never just guess
-            another label.
-            """
+        LABEL VALIDATION: Same rule as count_related_entities — KG label naming is
+        non-obvious (member_of vs affiliated_with, governed_by vs ruled_by). If you haven't
+        confirmed the label is the right one for this sourceType this session, call
+        describe_relationship_labels(labels=[<candidate>]) first and check fromTypes. If your
+        first call returns [], call describe_relationship_labels next — never just guess
+        another label.
+        """
     )]
     public async Task<List<NamedCountDto>> GroupEntitiesByConnection(
         [Description("Type of the source entities being grouped (e.g. Character, Battle, CelestialBody)")] string sourceType,
@@ -361,12 +361,12 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            Compare multiple named entities side-by-side across relationship dimensions.
-            Returns one series per entity with counts for each label — perfect for Radar and StackedBar comparisons.
-            Example: 'Compare Yoda vs Palpatine vs Dooku' → entityIds=[yodaId, palpatineId, dookuId],
-              labels=['trained','trained_by','member_of','fought_in','allied_with'].
-            Best for: Radar (overlay profiles), StackedBar (side-by-side dimensions).
-            """
+        Compare multiple named entities side-by-side across relationship dimensions.
+        Returns one series per entity with counts for each label — perfect for Radar and StackedBar comparisons.
+        Example: 'Compare Yoda vs Palpatine vs Dooku' → entityIds=[yodaId, palpatineId, dookuId],
+          labels=['trained','trained_by','member_of','fought_in','allied_with'].
+        Best for: Radar (overlay profiles), StackedBar (side-by-side dimensions).
+        """
     )]
     public async Task<List<EntityComparisonDto>> CompareEntities(
         [Description("PageIds of the entities to compare (max 10). Use search_entities to find them.")] List<int> entityIds,
@@ -381,21 +381,21 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            CANONICAL label-discovery tool. Returns each label's fromTypes, toTypes, reverse,
-            description, and usage count — enough to confirm whether a label connects the two
-            entity types you intend to query.
+        CANONICAL label-discovery tool. Returns each label's fromTypes, toTypes, reverse,
+        description, and usage count — enough to confirm whether a label connects the two
+        entity types you intend to query.
 
-            Use this before any count_*/group_* call whose `label` parameter is a guess. The
-            response's fromTypes/toTypes fields are the source of truth — if your candidate label
-            isn't in there for the pair you care about, the count would have returned [].
+        Use this before any count_*/group_* call whose `label` parameter is a guess. The
+        response's fromTypes/toTypes fields are the source of truth — if your candidate label
+        isn't in there for the pair you care about, the count would have returned [].
 
-            Pass `labels=[<candidate>]` to validate a specific guess. Omit `labels` only when you
-            need a top-N overview of what exists — usually wasteful; prefer the targeted form.
+        Pass `labels=[<candidate>]` to validate a specific guess. Omit `labels` only when you
+        need a top-N overview of what exists — usually wasteful; prefer the targeted form.
 
-            This is strictly more informative than list_relationship_labels (GraphRAG) — that one
-            returns label + count only, with no type-pair info. Prefer this tool unless you only
-            need the global label count.
-            """
+        This is strictly more informative than list_relationship_labels (GraphRAG) — that one
+        returns label + count only, with no type-pair info. Prefer this tool unless you only
+        need the global label count.
+        """
     )]
     public async Task<List<RelationshipLabelDto>> DescribeRelationshipLabels(
         [Description("Optional list of specific label names to describe. If omitted, returns the top labels by usage count.")] List<string>? labels = null,
@@ -420,12 +420,12 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            Introspect the schema of an entity type — which infobox fields it has, classified as
-            properties/relationships/temporal facets, plus which labels are primary for that type.
-            Use this to understand what data is available for a type before writing queries.
-            Example: describe_entity_schema('Battle') shows commanders1/2, side1/2, unit1/2,
-            Date (temporal), Outcome (property), etc.
-            """
+        Introspect the schema of an entity type — which infobox fields it has, classified as
+        properties/relationships/temporal facets, plus which labels are primary for that type.
+        Use this to understand what data is available for a type before writing queries.
+        Example: describe_entity_schema('Battle') shows commanders1/2, side1/2, unit1/2,
+        Date (temporal), Outcome (property), etc.
+        """
     )]
     public EntitySchemaDto DescribeEntitySchema([Description("Entity type name, e.g. 'Battle', 'Character', 'Government'")] string type)
     {
@@ -452,22 +452,22 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            Find entities that experienced a specific lifecycle transition within a year range,
-            using temporal facet semantics.
-            Example: 'Governments reorganized between 20 BBY and 4 BBY' →
-              semantic='institutional.reorganized', startYear=-20, endYear=-4.
+        Find entities that experienced a specific lifecycle transition within a year range,
+        using temporal facet semantics.
+        Example: 'Governments reorganized between 20 BBY and 4 BBY' →
+          semantic='institutional.reorganized', startYear=-20, endYear=-4.
 
-            Semantic dimensions and roles:
-              lifespan.start/end                   (born/died)
-              conflict.start/end/point             (war began/ended/happened)
-              institutional.start/end/reorganized/restored/fragmented/suspended
-              construction.start/end/rebuilt       (built/destroyed)
-              creation.start/end/discovered        (device created/retired/discovered)
-              publication.release/start/end        (media released/first-issue/last-issue)
-              usage.start/end                      (first/last employed)
+        Semantic dimensions and roles:
+          lifespan.start/end                   (born/died)
+          conflict.start/end/point             (war began/ended/happened)
+          institutional.start/end/reorganized/restored/fragmented/suspended
+          construction.start/end/rebuilt       (built/destroyed)
+          creation.start/end/discovered        (device created/retired/discovered)
+          publication.release/start/end        (media released/first-issue/last-issue)
+          usage.start/end                      (first/last employed)
 
-            Returns entities with the facet text so you can see the transition reason.
-            """
+        Returns entities with the facet text so you can see the transition reason.
+        """
     )]
     public async Task<List<LifecycleTransitionDto>> FindByLifecycleTransition(
         [Description("Exact semantic dimension.role (e.g. 'institutional.reorganized', 'lifespan.end', 'conflict.start')")] string semantic,
@@ -487,14 +487,14 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            Count lifecycle transitions per year bucket for time-series charts.
-            Example: 'Governments reorganized per decade' → semantic='institutional.reorganized', bucket=10.
-            'Characters who died per year during the Clone Wars' → semantic='lifespan.end', startYear=-22, endYear=-19, bucket=1.
+        Count lifecycle transitions per year bucket for time-series charts.
+        Example: 'Governments reorganized per decade' → semantic='institutional.reorganized', bucket=10.
+        'Characters who died per year during the Clone Wars' → semantic='lifespan.end', startYear=-22, endYear=-19, bucket=1.
 
-            More precise than count_by_year_range for lifecycle transitions because it directly
-            counts the semantic facets rather than relying on the node's startYear envelope.
-            Best for: TimeSeries, Line charts.
-            """
+        More precise than count_by_year_range for lifecycle transitions because it directly
+        counts the semantic facets rather than relying on the node's startYear envelope.
+        Best for: TimeSeries, Line charts.
+        """
     )]
     public async Task<List<YearCountDto>> CountLifecycleTransitions(
         [Description("Semantic dimension.role, e.g. 'institutional.reorganized', 'lifespan.end', 'conflict.start'")] string semantic,
@@ -511,12 +511,12 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            List all edge labels that belong to a specific semantic category.
-            Categories declared in FieldSemantics: family, mentorship, military, political, location,
-            astronomy, biological, cultural, religion, economic, publication, creator, possession,
-            usage, sports, music, food, temporal, sequence, composition, medical, honors.
-            Example: list_labels_by_category('family') → child_of, parent_of, sibling_of, partner_of, has_relative, family.
-            """
+        List all edge labels that belong to a specific semantic category.
+        Categories declared in FieldSemantics: family, mentorship, military, political, location,
+        astronomy, biological, cultural, religion, economic, publication, creator, possession,
+        usage, sports, music, food, temporal, sequence, composition, medical, honors.
+        Example: list_labels_by_category('family') → child_of, parent_of, sibling_of, partner_of, has_relative, family.
+        """
     )]
     public LabelsByCategoryDto ListLabelsByCategory([Description("Category name (e.g. 'family', 'military', 'publication')")] string category)
     {
@@ -532,12 +532,12 @@ public class KGAnalyticsToolkit
 
     [Description(
         """
-            Get an entity's relationships narrowed to a single semantic category.
-            Returns connected entities grouped by label, scoped to one topical lens.
-            Example: Anakin's military relationships → category='military'.
-            Use instead of get_entity_relationships when you only want one topic —
-            avoids noise from unrelated relationship categories.
-            """
+        Get an entity's relationships narrowed to a single semantic category.
+        Returns connected entities grouped by label, scoped to one topical lens.
+        Example: Anakin's military relationships → category='military'.
+        Use instead of get_entity_relationships when you only want one topic —
+        avoids noise from unrelated relationship categories.
+        """
     )]
     public async Task<RelationshipsByCategoryDto> GetRelationshipsByCategory(
         [Description("The PageId of the entity (from search_entities)")] int entityId,

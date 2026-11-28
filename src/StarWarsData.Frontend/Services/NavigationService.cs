@@ -15,9 +15,7 @@ public class NavigationService
         if (_timelineCategories == null)
         {
             var httpClient = _httpClientFactory.CreateClient("StarWarsData");
-            _timelineCategories =
-                await httpClient.GetFromJsonAsync<List<string>>("Timeline/available-categories")
-                ?? [];
+            _timelineCategories = await httpClient.GetFromJsonAsync<List<string>>("Timeline/available-categories") ?? [];
         }
         return _timelineCategories;
     }

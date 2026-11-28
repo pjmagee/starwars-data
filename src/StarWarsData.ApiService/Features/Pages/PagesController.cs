@@ -25,10 +25,7 @@ public class PagesController : ControllerBase
     }
 
     [HttpPost("batch")]
-    public async Task<List<Page>> GetByIds(
-        [FromBody] int[] ids,
-        CancellationToken cancellationToken
-    )
+    public async Task<List<Page>> GetByIds([FromBody] int[] ids, CancellationToken cancellationToken)
     {
         return await _recordService.GetPagesByIds(ids, cancellationToken);
     }

@@ -53,8 +53,7 @@ internal sealed class HolocronBundlerExecutor : Executor<string, string>
     public override async ValueTask<string> HandleAsync(string message, IWorkflowContext context, CancellationToken ct = default)
     {
         var node = await context.ReadStateAsync<HolocronNodeSnapshot>(HolocronContextDiscoveryExecutor.KeyNode, HolocronContextDiscoveryExecutor.Scope, ct);
-        var newChunks =
-            await context.ReadStateAsync<List<HolocronChunkRef>>(HolocronContextDiscoveryExecutor.KeyNewChunks, HolocronContextDiscoveryExecutor.Scope, ct)
+        var newChunks = await context.ReadStateAsync<List<HolocronChunkRef>>(HolocronContextDiscoveryExecutor.KeyNewChunks, HolocronContextDiscoveryExecutor.Scope, ct)
             ?? throw new InvalidOperationException("HolocronBundler: no newChunks in Discovery state");
 
         await _jobService.TransitionAsync(_jobId, HolocronJobStatus.Bundling, null, ct);

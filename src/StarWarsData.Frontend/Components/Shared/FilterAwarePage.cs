@@ -17,9 +17,11 @@ namespace StarWarsData.Frontend.Components.Shared;
 /// </summary>
 public abstract class FilterAwarePage : ComponentBase, IAsyncDisposable
 {
-    [Inject] protected GlobalFilterService GlobalFilterService { get; set; } = null!;
+    [Inject]
+    protected GlobalFilterService GlobalFilterService { get; set; } = null!;
 
-    [Inject] protected PageContextService PageContext { get; set; } = null!;
+    [Inject]
+    protected PageContextService PageContext { get; set; } = null!;
 
     /// <summary>
     /// Whether disposal clears the copilot <see cref="PageContextService"/>. Pages that never

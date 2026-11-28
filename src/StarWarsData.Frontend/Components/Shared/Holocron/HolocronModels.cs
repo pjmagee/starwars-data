@@ -62,8 +62,7 @@ public static class HolocronUi
             _ => 0,
         };
 
-    public static int SubStepProgress(int currentStep, int totalSteps) =>
-        totalSteps <= 0 ? 0 : (int)((double)currentStep / totalSteps * 100);
+    public static int SubStepProgress(int currentStep, int totalSteps) => totalSteps <= 0 ? 0 : (int)((double)currentStep / totalSteps * 100);
 
     public static string CategoryIcon(string category) =>
         category switch

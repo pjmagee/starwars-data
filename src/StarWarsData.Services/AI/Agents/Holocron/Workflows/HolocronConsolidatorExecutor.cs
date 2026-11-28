@@ -134,11 +134,9 @@ internal sealed class HolocronConsolidatorExecutor : Executor<string, string>
 
     public override async ValueTask<string> HandleAsync(string message, IWorkflowContext context, CancellationToken ct = default)
     {
-        var raw =
-            await context.ReadStateAsync<HolocronRawProposalSet>(HolocronProposalExtractorExecutor.KeyRawProposals, HolocronProposalExtractorExecutor.Scope, ct)
+        var raw = await context.ReadStateAsync<HolocronRawProposalSet>(HolocronProposalExtractorExecutor.KeyRawProposals, HolocronProposalExtractorExecutor.Scope, ct)
             ?? new HolocronRawProposalSet([], [], [], []);
-        var node =
-            await context.ReadStateAsync<HolocronNodeSnapshot>(HolocronContextDiscoveryExecutor.KeyNode, HolocronContextDiscoveryExecutor.Scope, ct)
+        var node = await context.ReadStateAsync<HolocronNodeSnapshot>(HolocronContextDiscoveryExecutor.KeyNode, HolocronContextDiscoveryExecutor.Scope, ct)
             ?? throw new InvalidOperationException("HolocronConsolidator: no node in Discovery state");
         var outEdges = await context.ReadStateAsync<List<RelationshipEdge>>(HolocronContextDiscoveryExecutor.KeyOutEdges, HolocronContextDiscoveryExecutor.Scope, ct) ?? [];
         var inEdges = await context.ReadStateAsync<List<RelationshipEdge>>(HolocronContextDiscoveryExecutor.KeyInEdges, HolocronContextDiscoveryExecutor.Scope, ct) ?? [];

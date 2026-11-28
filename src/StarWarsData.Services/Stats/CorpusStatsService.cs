@@ -34,15 +34,11 @@ public sealed class CorpusStatsService(IMongoClient mongoClient, IOptions<Settin
 
     public sealed record Snapshot(CorpusStatsDto Corpus, IReadOnlyList<RecentArticleDto> RecentPages, IReadOnlyList<RecentChunkDto> RecentChunks);
 
-    public Task<Snapshot> GetSnapshotAsync(CancellationToken ct) =>
-        cache.GetOrCreateAsync(
-            CacheKey,
-            async entry =>
-            {
-                entry.AbsoluteExpirationRelativeToNow = CacheTtl;
-                return await BuildSnapshotAsync(ct);
-            }
-        )!;
+    public Task<Snapshot> GetSnapshotAsync(CancellationToken ct) => cache.GetOrCreateAsync(CacheKey, async entry =>
+        {
+            entry.AbsoluteExpirationRelativeToNow = CacheTtl;
+            return await BuildSnapshotAsync(ct);
+        })!;
 
     async Task<Snapshot> BuildSnapshotAsync(CancellationToken ct)
     {

@@ -61,8 +61,7 @@ public static class AgentFixture
             // canonical env var across the project. Trimmed because Windows session
             // vars sometimes carry a leading space that the MongoDB driver rejects
             // as "Invalid scheme".
-            var mongoConnectionString =
-                Environment.GetEnvironmentVariable("MDB_MCP_CONNECTION_STRING")?.Trim()
+            var mongoConnectionString = Environment.GetEnvironmentVariable("MDB_MCP_CONNECTION_STRING")?.Trim()
                 ?? throw new InvalidOperationException("MDB_MCP_CONNECTION_STRING environment variable is required (canonical MongoDB connection string, set in .mcp.json)");
 
             if (string.IsNullOrEmpty(mongoConnectionString))

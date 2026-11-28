@@ -33,26 +33,22 @@ public class CitationResolverTests
         var db = MongoContainerFixture.GetDatabase(Db);
 
         await db.GetCollection<GraphNode>(Collections.KgNodes)
-            .InsertManyAsync(
-                [
-                    MongoContainerFixture.Node(10, "Yavin 4", KgNodeTypes.CelestialBody, "https://wiki/Yavin_4"),
-                    MongoContainerFixture.Node(11, "Korriban", KgNodeTypes.CelestialBody, continuity: Continuity.Legends),
-                    MongoContainerFixture.Node(20, "Battle of Yavin", KgNodeTypes.Battle),
-                    MongoContainerFixture.Node(30, "Luke Skywalker", KgNodeTypes.Character),
-                    MongoContainerFixture.Node(40, "Han Solo", KgNodeTypes.Character),
-                    MongoContainerFixture.Node(50, "Boba Fett", KgNodeTypes.Character), // no spatial edge
-                ]
-            );
+            .InsertManyAsync([
+                MongoContainerFixture.Node(10, "Yavin 4", KgNodeTypes.CelestialBody, "https://wiki/Yavin_4"),
+                MongoContainerFixture.Node(11, "Korriban", KgNodeTypes.CelestialBody, continuity: Continuity.Legends),
+                MongoContainerFixture.Node(20, "Battle of Yavin", KgNodeTypes.Battle),
+                MongoContainerFixture.Node(30, "Luke Skywalker", KgNodeTypes.Character),
+                MongoContainerFixture.Node(40, "Han Solo", KgNodeTypes.Character),
+                MongoContainerFixture.Node(50, "Boba Fett", KgNodeTypes.Character), // no spatial edge
+            ]);
 
         await db.GetCollection<RelationshipEdge>(Collections.KgEdges)
-            .InsertManyAsync(
-                [
-                    Edge(20, 10, "took_place_at", KgNodeTypes.CelestialBody, Continuity.Canon, weight: 5),
-                    Edge(30, 10, "homeworld", KgNodeTypes.CelestialBody, Continuity.Canon, weight: 9),
-                    // Han Solo → Legends-only location; hidden when the Canon filter is on.
-                    Edge(40, 11, "homeworld", KgNodeTypes.CelestialBody, Continuity.Legends, weight: 7),
-                ]
-            );
+            .InsertManyAsync([
+                Edge(20, 10, "took_place_at", KgNodeTypes.CelestialBody, Continuity.Canon, weight: 5),
+                Edge(30, 10, "homeworld", KgNodeTypes.CelestialBody, Continuity.Canon, weight: 9),
+                // Han Solo → Legends-only location; hidden when the Canon filter is on.
+                Edge(40, 11, "homeworld", KgNodeTypes.CelestialBody, Continuity.Legends, weight: 7),
+            ]);
 
         // No timeline / holocron seed: the resolver no longer probes those
         // collections — slim citation card surfaces Node / Location / Wiki only

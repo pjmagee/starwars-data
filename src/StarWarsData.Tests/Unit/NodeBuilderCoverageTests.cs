@@ -114,10 +114,7 @@ public class NodeBuilderCoverageTests
     public void Registry_keys_match_each_builder_NodeType()
     {
         var builders = NodeBuilderRegistry.CreateBuilders();
-        var mismatches = builders
-            .Where(kv => !string.Equals(kv.Key, kv.Value.NodeType, StringComparison.Ordinal))
-            .Select(kv => $"key=\"{kv.Key}\" vs NodeType=\"{kv.Value.NodeType}\"")
-            .ToList();
+        var mismatches = builders.Where(kv => !string.Equals(kv.Key, kv.Value.NodeType, StringComparison.Ordinal)).Select(kv => $"key=\"{kv.Key}\" vs NodeType=\"{kv.Value.NodeType}\"").ToList();
 
         Assert.IsTrue(mismatches.Count == 0, $"Registry key/NodeType mismatches: {string.Join("; ", mismatches)}");
     }

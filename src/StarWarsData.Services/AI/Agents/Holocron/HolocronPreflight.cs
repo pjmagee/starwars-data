@@ -56,16 +56,7 @@ public static class HolocronPreflight
         return false;
     }
 
-    public static bool IsAnnotateValid(
-        int focalPageId,
-        int fromId,
-        int toId,
-        string? label,
-        string? role,
-        string? qualifier,
-        string? description,
-        HashSet<string> existingEdgeKeys
-    )
+    public static bool IsAnnotateValid(int focalPageId, int fromId, int toId, string? label, string? role, string? qualifier, string? description, HashSet<string> existingEdgeKeys)
     {
         if (fromId <= 0 || toId <= 0 || string.IsNullOrWhiteSpace(label))
             return false;
@@ -76,15 +67,7 @@ public static class HolocronPreflight
         return !string.IsNullOrWhiteSpace(role) || !string.IsNullOrWhiteSpace(qualifier) || !string.IsNullOrWhiteSpace(description);
     }
 
-    public static bool IsFillGapValid(
-        int focalPageId,
-        int fromId,
-        int toId,
-        string? label,
-        int? fromYear,
-        int? toYear,
-        IEnumerable<RelationshipEdge> existingEdges
-    )
+    public static bool IsFillGapValid(int focalPageId, int fromId, int toId, string? label, int? fromYear, int? toYear, IEnumerable<RelationshipEdge> existingEdges)
     {
         if (fromId <= 0 || toId <= 0 || string.IsNullOrWhiteSpace(label))
             return false;
@@ -127,9 +110,7 @@ public static class HolocronPreflight
         if (!knownLabels.Contains(label))
             return false;
 
-        if (expectedTargetsByLabel is not null
-            && expectedTargetsByLabel.TryGetValue(label, out var expected)
-            && expected.Count > 0)
+        if (expectedTargetsByLabel is not null && expectedTargetsByLabel.TryGetValue(label, out var expected) && expected.Count > 0)
         {
             var targetType = targetTypes?.GetValueOrDefault(toId, string.Empty) ?? string.Empty;
             if (string.IsNullOrEmpty(targetType) || !expected.Contains(targetType))
@@ -197,13 +178,7 @@ public static class HolocronPreflight
             JobId = jobId,
         };
 
-    public static HolocronEvent BuildEdgeEvent(
-        EdgeEnrichment doc,
-        EnrichmentOperation op,
-        string agentVersion,
-        string triggeredBy,
-        string? jobId = null
-    ) =>
+    public static HolocronEvent BuildEdgeEvent(EdgeEnrichment doc, EnrichmentOperation op, string agentVersion, string triggeredBy, string? jobId = null) =>
         new()
         {
             EventType = HolocronEventType.EdgeEnrichmentCreated,

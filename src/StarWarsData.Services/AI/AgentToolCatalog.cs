@@ -65,8 +65,6 @@ public static class AgentToolCatalog
     /// </summary>
     public static IChatClient CreateClassifier(OpenAIClient openAiClient)
     {
-        return new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient("gpt-5.4-mini"))
-            .UseOpenTelemetry(configure: t => t.EnableSensitiveData = true)
-            .Build();
+        return new ChatClientBuilder(openAiClient.GetResponsesClient().AsIChatClient("gpt-5.4-mini")).UseOpenTelemetry(configure: t => t.EnableSensitiveData = true).Build();
     }
 }

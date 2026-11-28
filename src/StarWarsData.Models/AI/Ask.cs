@@ -723,8 +723,7 @@ public sealed class ReferenceJsonConverter : JsonConverter<Reference>
                 continue;
             switch (prop)
             {
-                case "pageId"
-                or "PageId":
+                case "pageId" or "PageId":
                     r.PageId = reader.TokenType switch
                     {
                         JsonTokenType.Number => reader.GetInt32(),
@@ -732,12 +731,10 @@ public sealed class ReferenceJsonConverter : JsonConverter<Reference>
                         _ => null,
                     };
                     break;
-                case "title"
-                or "Title":
+                case "title" or "Title":
                     r.Title = reader.GetString();
                     break;
-                case "url"
-                or "Url":
+                case "url" or "Url":
                     r.Url = reader.GetString();
                     break;
                 default:

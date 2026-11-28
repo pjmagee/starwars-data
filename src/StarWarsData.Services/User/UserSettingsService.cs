@@ -13,16 +13,9 @@ public class UserSettingsService
     readonly IDataProtector _protector;
     readonly ILogger<UserSettingsService> _logger;
 
-    public UserSettingsService(
-        IMongoClient mongoClient,
-        IOptions<SettingsOptions> settings,
-        IDataProtectionProvider dataProtection,
-        ILogger<UserSettingsService> logger
-    )
+    public UserSettingsService(IMongoClient mongoClient, IOptions<SettingsOptions> settings, IDataProtectionProvider dataProtection, ILogger<UserSettingsService> logger)
     {
-        _collection = mongoClient
-            .GetDatabase(settings.Value.DatabaseName)
-            .GetCollection<UserSettings>(Collections.UserSettings);
+        _collection = mongoClient.GetDatabase(settings.Value.DatabaseName).GetCollection<UserSettings>(Collections.UserSettings);
         _protector = dataProtection.CreateProtector("UserSettings.OpenAiKey");
         _logger = logger;
     }
@@ -33,10 +26,7 @@ public class UserSettingsService
         return settings?.OpenAiKeySet == true;
     }
 
-    public async Task<string?> GetDecryptedOpenAiKeyAsync(
-        string userId,
-        CancellationToken ct = default
-    )
+    public async Task<string?> GetDecryptedOpenAiKeyAsync(string userId, CancellationToken ct = default)
     {
         var settings = await _collection.Find(s => s.UserId == userId).FirstOrDefaultAsync(ct);
 
@@ -54,11 +44,7 @@ public class UserSettingsService
         }
     }
 
-    public async Task SetOpenAiKeyAsync(
-        string userId,
-        string apiKey,
-        CancellationToken ct = default
-    )
+    public async Task SetOpenAiKeyAsync(string userId, string apiKey, CancellationToken ct = default)
     {
         var encrypted = _protector.Protect(apiKey);
         var now = DateTime.UtcNow;
@@ -80,10 +66,7 @@ public class UserSettingsService
     {
         await _collection.UpdateOneAsync(
             s => s.UserId == userId,
-            Builders<UserSettings>
-                .Update.Set(s => s.EncryptedOpenAiKey, (string?)null)
-                .Set(s => s.OpenAiKeySet, false)
-                .Set(s => s.UpdatedAt, DateTime.UtcNow),
+            Builders<UserSettings>.Update.Set(s => s.EncryptedOpenAiKey, (string?)null).Set(s => s.OpenAiKeySet, false).Set(s => s.UpdatedAt, DateTime.UtcNow),
             cancellationToken: ct
         );
     }

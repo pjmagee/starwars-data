@@ -40,10 +40,10 @@ public class ComponentToolkit
 
     [Description(
         """
-            Render a paginated table browsing pages of a given infobox type.
-            The frontend fetches row data from the API using infoboxType to filter Pages by infobox.Template.
-            Do NOT query or pass row data yourself — just configure which type and fields to show.
-            """
+        Render a paginated table browsing pages of a given infobox type.
+        The frontend fetches row data from the API using infoboxType to filter Pages by infobox.Template.
+        Do NOT query or pass row data yourself — just configure which type and fields to show.
+        """
     )]
     public TableDescriptor RenderTable(
         [Description("Descriptive title for the table")] string title,
@@ -69,11 +69,11 @@ public class ComponentToolkit
 
     [Description(
         """
-            Render an ad-hoc data table with inline row data you provide.
-            Use for custom aggregation results, cross-type queries, temporal facet comparisons,
-            or computed data that doesn't map to a single infobox type.
-            You MUST query the data first and pass the actual rows.
-            """
+        Render an ad-hoc data table with inline row data you provide.
+        Use for custom aggregation results, cross-type queries, temporal facet comparisons,
+        or computed data that doesn't map to a single infobox type.
+        You MUST query the data first and pass the actual rows.
+        """
     )]
     public DataTableDescriptor RenderDataTable(
         [Description("Descriptive title for the table")] string title,
@@ -95,19 +95,19 @@ public class ComponentToolkit
 
     [Description(
         """
-            Render a chart with pre-computed aggregated data for counts, comparisons, distributions, or trends.
-            You MUST aggregate the data first (use the KGAnalytics tools) and pass the results here.
+        Render a chart with pre-computed aggregated data for counts, comparisons, distributions, or trends.
+        You MUST aggregate the data first (use the KGAnalytics tools) and pass the results here.
 
-            CRITICAL — NEVER FABRICATE NUMBERS. Every value in `series` MUST come from a tool result
-            you received in this conversation (count_nodes_by_property, count_related_entities,
-            count_by_year_range, etc.). Do not invent plausible-looking counts. If a value is missing
-            from the tool result, label it "Unknown" or omit it.
+        CRITICAL — NEVER FABRICATE NUMBERS. Every value in `series` MUST come from a tool result
+        you received in this conversation (count_nodes_by_property, count_related_entities,
+        count_by_year_range, etc.). Do not invent plausible-looking counts. If a value is missing
+        from the tool result, label it "Unknown" or omit it.
 
-            Chart selection cheat sheet:
-              counts/rankings → Bar (top N) or Pie/Donut (distribution)
-              time series     → TimeSeries (with timeSeries param) or Line
-              comparisons     → Radar (multi-axis) or StackedBar (multi-dimension)
-            """
+        Chart selection cheat sheet:
+          counts/rankings → Bar (top N) or Pie/Donut (distribution)
+          time series     → TimeSeries (with timeSeries param) or Line
+          comparisons     → Radar (multi-axis) or StackedBar (multi-dimension)
+        """
     )]
     public ChartDescriptor RenderChart(
         [Description("Bar, Line, Pie, Donut, Rose, StackedBar, TimeSeries, or Radar")] string chartType,
@@ -138,44 +138,44 @@ public class ComponentToolkit
 
     [Description(
         """
-            Render a relationship graph powered by the knowledge graph (kg.edges).
+        Render a relationship graph powered by the knowledge graph (kg.edges).
 
-            REQUIRED PRECONDITION — CALL get_relationship_types(rootEntityId) FIRST, EVERY TIME.
-            This is not optional, not a shortcut you may skip, and not something you can satisfy
-            from memory or training data. KG edge labels are normalized from infobox field names,
-            vary by source template, and the same semantic concept may have several variants
-            (child_of vs son_of vs daughter_of, found_at vs originates_from, etc.). Passing labels
-            that don't exist on this entity silently produces an empty graph.
+        REQUIRED PRECONDITION — CALL get_relationship_types(rootEntityId) FIRST, EVERY TIME.
+        This is not optional, not a shortcut you may skip, and not something you can satisfy
+        from memory or training data. KG edge labels are normalized from infobox field names,
+        vary by source template, and the same semantic concept may have several variants
+        (child_of vs son_of vs daughter_of, found_at vs originates_from, etc.). Passing labels
+        that don't exist on this entity silently produces an empty graph.
 
-            Workflow for EVERY render_graph call:
-              1. search_entities → resolve the PageId for the root.
-              2. get_relationship_types(rootEntityId) → list the labels that actually exist.
-              3. render_graph with labels drawn ONLY from step 2's output — never from guesses,
-                 never from typical-family/political/alliance cheatsheets, never from training data.
+        Workflow for EVERY render_graph call:
+          1. search_entities → resolve the PageId for the root.
+          2. get_relationship_types(rootEntityId) → list the labels that actually exist.
+          3. render_graph with labels drawn ONLY from step 2's output — never from guesses,
+             never from typical-family/political/alliance cheatsheets, never from training data.
 
-            Pass ONLY labels semantically relevant to the question, not the full step-2 list.
-            Question-domain → label set examples (always verified against step 2):
-              "family tree / ancestry / lineage / kin"  → child_of, parent_of, sibling_of,
-                                                          partner_of, family, spouse_of, married_to
-              "political hierarchy / org chart"         → head_of_state, member_of, leads,
-                                                          subordinate_of, governs
-              "military / who fought where"             → commanded_by, fought_in, allied_with,
-                                                          enemy_of, participated_in
-            Irrelevant labels (e.g. `affiliated_with`, `fought_in` on a family-tree query) widen the
-            BFS at every hop and pull in Battles, Factions, Ships, and Planets — the graph then
-            stops being a family tree. Use `enabledLabels` for UI-default pruning, NOT to
-            compensate for an overly wide `labels`.
+        Pass ONLY labels semantically relevant to the question, not the full step-2 list.
+        Question-domain → label set examples (always verified against step 2):
+          "family tree / ancestry / lineage / kin"  → child_of, parent_of, sibling_of,
+                                                      partner_of, family, spouse_of, married_to
+          "political hierarchy / org chart"         → head_of_state, member_of, leads,
+                                                      subordinate_of, governs
+          "military / who fought where"             → commanded_by, fought_in, allied_with,
+                                                      enemy_of, participated_in
+        Irrelevant labels (e.g. `affiliated_with`, `fought_in` on a family-tree query) widen the
+        BFS at every hop and pull in Battles, Factions, Ships, and Planets — the graph then
+        stops being a family tree. Use `enabledLabels` for UI-default pruning, NOT to
+        compensate for an overly wide `labels`.
 
-            Layout modes:
-              Tree  = hierarchical top-down (works for any entity type: Characters, Governments)
-              Force = physics-based network for general exploration (default)
-            Do NOT use this for shortest-path results — use render_path instead.
+        Layout modes:
+          Tree  = hierarchical top-down (works for any entity type: Characters, Governments)
+          Force = physics-based network for general exploration (default)
+        Do NOT use this for shortest-path results — use render_path instead.
 
-            HARD ANTI-PATTERN: calling render_graph with labels=["child_of","parent_of",...] or any
-            other hand-picked list without a preceding get_relationship_types call in this
-            conversation. The tool-call budget will penalise it and the evaluator will mark it
-            as a skipped precondition.
-            """
+        HARD ANTI-PATTERN: calling render_graph with labels=["child_of","parent_of",...] or any
+        other hand-picked list without a preceding get_relationship_types call in this
+        conversation. The tool-call budget will penalise it and the evaluator will mark it
+        as a skipped precondition.
+        """
     )]
     public GraphDescriptor RenderGraph(
         [Description("The entity's PageId from the knowledge graph (from search_entities)")] int rootEntityId,
@@ -214,11 +214,11 @@ public class ComponentToolkit
 
     [Description(
         """
-            Render a focused path graph showing only the shortest connection between two entities.
-            Call find_connections() first to discover the path, then pass the path steps here.
-            The frontend renders only the specified nodes and edges — no BFS expansion.
-            Nodes are arranged left-to-right in chain order.
-            """
+        Render a focused path graph showing only the shortest connection between two entities.
+        Call find_connections() first to discover the path, then pass the path steps here.
+        The frontend renders only the specified nodes and edges — no BFS expansion.
+        Nodes are arranged left-to-right in chain order.
+        """
     )]
     public GraphDescriptor RenderPath(
         [Description("Descriptive title for the path graph")] string title,
@@ -268,32 +268,32 @@ public class ComponentToolkit
 
     [Description(
         """
-            Render a marriage-aware, generation-aligned family tree for a single
-            focal Character. USE THIS for kinship questions: "family tree", "lineage",
-            "ancestry", "genealogy", "who is X's parent/child/spouse", "trace X's
-            heritage". Spouses cluster as paired units above their kids; generations
-            align by genealogical depth, not BFS depth from the focal node.
+        Render a marriage-aware, generation-aligned family tree for a single
+        focal Character. USE THIS for kinship questions: "family tree", "lineage",
+        "ancestry", "genealogy", "who is X's parent/child/spouse", "trace X's
+        heritage". Spouses cluster as paired units above their kids; generations
+        align by genealogical depth, not BFS depth from the focal node.
 
-            REQUIRED PRECONDITION:
-              1. Call search_entities(query) FIRST to resolve the user's name to a
-                 PageId.
-              2. Verify the resolved entity's `type == "Character"`. If it is anything
-                 else (Family aggregate, Organization, Government, …), STOP and emit
-                 a markdown summary instead of calling this tool.
+        REQUIRED PRECONDITION:
+          1. Call search_entities(query) FIRST to resolve the user's name to a
+             PageId.
+          2. Verify the resolved entity's `type == "Character"`. If it is anything
+             else (Family aggregate, Organization, Government, …), STOP and emit
+             a markdown summary instead of calling this tool.
 
-            HARD ANTI-PATTERNS — do not call this tool for:
-              - A Family aggregate node (e.g. "Skywalker family"). Use search_entities
-                to disambiguate and pick the specific Character root the user named.
-              - Political hierarchies, military command chains, organization rosters,
-                or any non-kinship relationship. Use render_graph (Tree mode).
-              - Multiple roots in one tree. The tool renders ONE focal Character and
-                their genealogy. For a comparison across families, render two trees.
+        HARD ANTI-PATTERNS — do not call this tool for:
+          - A Family aggregate node (e.g. "Skywalker family"). Use search_entities
+            to disambiguate and pick the specific Character root the user named.
+          - Political hierarchies, military command chains, organization rosters,
+            or any non-kinship relationship. Use render_graph (Tree mode).
+          - Multiple roots in one tree. The tool renders ONE focal Character and
+            their genealogy. For a comparison across families, render two trees.
 
-            The tool takes NO `labels` / `enabledLabels` parameters. Family edge
-            labels are fixed server-side (parent_of, child_of, sibling_of,
-            partner_of, spouse_of, married_to, family, has_relative). Any
-            client-supplied label list is ignored.
-            """
+        The tool takes NO `labels` / `enabledLabels` parameters. Family edge
+        labels are fixed server-side (parent_of, child_of, sibling_of,
+        partner_of, spouse_of, married_to, family, has_relative). Any
+        client-supplied label list is ignored.
+        """
     )]
     public FamilyTreeDescriptor RenderFamilyTree(
         [Description("PageId of the focal Character (resolved via search_entities). Must resolve to a Character entity — Family/Organization/Government roots will be rejected.")] int rootEntityId,
@@ -328,24 +328,24 @@ public class ComponentToolkit
 
     [Description(
         """
-            Render a timeline of events. Supports two calendar modes:
+        Render a timeline of events. Supports two calendar modes:
 
-            • Galactic (default) — in-universe BBY/ABY dates, e.g. "battles during the Clone Wars"
-              or "what happened between 20 BBY and 4 ABY". Use yearFrom/yearTo as magnitudes
-              paired with yearFromDemarcation/yearToDemarcation set to "BBY" or "ABY".
-              Typical categories: Battle, War, Character, Era, Treaty, Government.
+        • Galactic (default) — in-universe BBY/ABY dates, e.g. "battles during the Clone Wars"
+          or "what happened between 20 BBY and 4 ABY". Use yearFrom/yearTo as magnitudes
+          paired with yearFromDemarcation/yearToDemarcation set to "BBY" or "ABY".
+          Typical categories: Battle, War, Character, Era, Treaty, Government.
 
-            • Real — real-world publication/release dates for Star Wars media, e.g.
-              "publication history of canonical Star Wars across all media" or
-              "films released between 1977 and 2005". Set calendar="Real" and pass yearFrom/yearTo
-              as signed CE ints (negative for BCE). The Demarcation parameters are ignored.
-              Typical categories: Book, Film, Video_game, Television_series, Comic_book.
+        • Real — real-world publication/release dates for Star Wars media, e.g.
+          "publication history of canonical Star Wars across all media" or
+          "films released between 1977 and 2005". Set calendar="Real" and pass yearFrom/yearTo
+          as signed CE ints (negative for BCE). The Demarcation parameters are ignored.
+          Typical categories: Book, Film, Video_game, Television_series, Comic_book.
 
-            The frontend fetches paginated timeline data from timeline.* collections filtered by
-            the requested calendar — you only provide the category names and range.
-            For entity-specific timelines, call get_entity_timeline first to read the entity's
-            temporal facets, then pass the resulting year range to yearFrom/yearTo.
-            """
+        The frontend fetches paginated timeline data from timeline.* collections filtered by
+        the requested calendar — you only provide the category names and range.
+        For entity-specific timelines, call get_entity_timeline first to read the entity's
+        temporal facets, then pass the resulting year range to yearFrom/yearTo.
+        """
     )]
     public TimelineDescriptor RenderTimeline(
         [Description("Descriptive title for the timeline")] string title,
@@ -393,10 +393,10 @@ public class ComponentToolkit
 
     [Description(
         """
-            Render one or more wiki-style infobox cards for specific pages.
-            Use when the user asks about a specific entity ("tell me about Mace Windu", "bring up Darth Vader").
-            Call search_pages_by_name first to resolve the PageId(s). Multiple cards render side-by-side for comparisons.
-            """
+        Render one or more wiki-style infobox cards for specific pages.
+        Use when the user asks about a specific entity ("tell me about Mace Windu", "bring up Darth Vader").
+        Call search_pages_by_name first to resolve the PageId(s). Multiple cards render side-by-side for comparisons.
+        """
     )]
     public InfoboxDescriptor RenderInfobox(
         [Description("Descriptive title, e.g. 'Mace Windu' or 'Yoda vs Count Dooku'")] string title,
@@ -416,29 +416,29 @@ public class ComponentToolkit
 
     [Description(
         """
-            Render markdown-formatted text content — articles, summaries, analysis, or RAG results.
-            The frontend renders content via MudMarkdown, so write proper markdown:
-              ## headings, **bold**, bullet lists (blank line before), [links](url), > blockquotes, `code`.
+        Render markdown-formatted text content — articles, summaries, analysis, or RAG results.
+        The frontend renders content via MudMarkdown, so write proper markdown:
+          ## headings, **bold**, bullet lists (blank line before), [links](url), > blockquotes, `code`.
 
-            ROUTING — this is the DEFAULT renderer for narrative answers:
-              "Why / how / explain / what caused / consequences" questions → semantic_search → render_markdown
-              "Tell me the story of X" → KG facts + semantic_search → render_markdown
-              When in doubt and the answer is prose, use this.
+        ROUTING — this is the DEFAULT renderer for narrative answers:
+          "Why / how / explain / what caused / consequences" questions → semantic_search → render_markdown
+          "Tell me the story of X" → KG facts + semantic_search → render_markdown
+          When in doubt and the answer is prose, use this.
 
-            STOP CONDITION: After calling this tool, the agent's job is done. Do NOT continue making
-            tool calls. Do NOT summarize what you wrote in plain text afterwards. End the turn.
+        STOP CONDITION: After calling this tool, the agent's job is done. Do NOT continue making
+        tool calls. Do NOT summarize what you wrote in plain text afterwards. End the turn.
 
-            CITATION RULES (critical — the frontend already renders a dedicated Sources footer from the `references` param):
-            1. Inline every entity mention as a markdown link on the entity's own name, using its wikiUrl from tool results.
-               GOOD:  "Masters [Shaak Ti](https://starwars.fandom.com/wiki/Shaak_Ti) and [Ahsoka Tano](https://starwars.fandom.com/wiki/Ahsoka_Tano) appear throughout Clone-era sources."
-               BAD:   "Masters Shaak Ti and Ahsoka Tano appear throughout Clone-era sources. (Ahsoka Tano [link], Shaak Ti [link])"
-               BAD:   "Masters Shaak Ti (link) and Ahsoka Tano (link)"   — name and link must be the SAME clickable text, never duplicated.
-            2. NEVER write a plain-text "Sources:" / "Key examples:" / "Refs:" footer inside section content. No PageIds, no bare page titles, no parenthetical source lists. Pass attribution via the top-level `references` parameter — the frontend renders it as a clickable Sources chip row automatically.
-            3. Every external URL must be a markdown link `[label](url)`. Never emit a bare URL.
-            4. `sourcePageTitle` on a section is ONLY for when the whole section is a near-verbatim excerpt from one page. Otherwise leave it null and rely on inline links + the `references` list.
+        CITATION RULES (critical — the frontend already renders a dedicated Sources footer from the `references` param):
+        1. Inline every entity mention as a markdown link on the entity's own name, using its wikiUrl from tool results.
+           GOOD:  "Masters [Shaak Ti](https://starwars.fandom.com/wiki/Shaak_Ti) and [Ahsoka Tano](https://starwars.fandom.com/wiki/Ahsoka_Tano) appear throughout Clone-era sources."
+           BAD:   "Masters Shaak Ti and Ahsoka Tano appear throughout Clone-era sources. (Ahsoka Tano [link], Shaak Ti [link])"
+           BAD:   "Masters Shaak Ti (link) and Ahsoka Tano (link)"   — name and link must be the SAME clickable text, never duplicated.
+        2. NEVER write a plain-text "Sources:" / "Key examples:" / "Refs:" footer inside section content. No PageIds, no bare page titles, no parenthetical source lists. Pass attribution via the top-level `references` parameter — the frontend renders it as a clickable Sources chip row automatically.
+        3. Every external URL must be a markdown link `[label](url)`. Never emit a bare URL.
+        4. `sourcePageTitle` on a section is ONLY for when the whole section is a near-verbatim excerpt from one page. Otherwise leave it null and rely on inline links + the `references` list.
 
-            Workflow: fetch page data first via get_page_by_id, semantic_search, or KG tools, capture each wikiUrl, then write sections with entity names already wrapped as `[Name](wikiUrl)`.
-            """
+        Workflow: fetch page data first via get_page_by_id, semantic_search, or KG tools, capture each wikiUrl, then write sections with entity names already wrapped as `[Name](wikiUrl)`.
+        """
     )]
     public TextDescriptor RenderText(
         [Description("Descriptive title for the text section")] string title,
@@ -496,10 +496,10 @@ public class ComponentToolkit
 
     [Description(
         """
-            Auto-convert English text to Aurebesh (the Star Wars alphabet).
-            Write everything in plain English — the frontend converts it to Aurebesh visually.
-            Do NOT attempt to write Aurebesh characters yourself. Supports full markdown.
-            """
+        Auto-convert English text to Aurebesh (the Star Wars alphabet).
+        Write everything in plain English — the frontend converts it to Aurebesh visually.
+        Do NOT attempt to write Aurebesh characters yourself. Supports full markdown.
+        """
     )]
     public AurebeshDescriptor RenderAurebesh(
         [Description("Title shown above the Aurebesh output (displayed in normal English font)")] string title,

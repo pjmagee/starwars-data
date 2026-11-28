@@ -134,52 +134,28 @@ if (hangfireEnabled)
     var toggleService = app.Services.GetRequiredService<JobToggleService>();
     RecurringJobDefinition[] recurringJobs =
     [
-        new(
-            "daily-incremental-sync",
-            "0 3 * * *",
-            "Daily incremental sync of changed wiki pages at 03:00 UTC",
-            true,
-            (id, cron) => RecurringJob.AddOrUpdate<PageDownloader>(id, s => s.IncrementalSyncAsync(CancellationToken.None), cron)
+        new("daily-incremental-sync", "0 3 * * *", "Daily incremental sync of changed wiki pages at 03:00 UTC", true, (id, cron) =>
+            RecurringJob.AddOrUpdate<PageDownloader>(id, s => s.IncrementalSyncAsync(CancellationToken.None), cron)
         ),
-        new(
-            "daily-infobox-graph",
-            "0 4 * * *",
-            "Daily infobox knowledge graph rebuild at 04:00 UTC",
-            false,
-            (id, cron) => RecurringJob.AddOrUpdate<InfoboxGraphService>(id, s => s.BuildGraphAsync(CancellationToken.None), cron)
+        new("daily-infobox-graph", "0 4 * * *", "Daily infobox knowledge graph rebuild at 04:00 UTC", false, (id, cron) =>
+            RecurringJob.AddOrUpdate<InfoboxGraphService>(id, s => s.BuildGraphAsync(CancellationToken.None), cron)
         ),
         // OpenAI organisation spend sync (powers the public /costs page). Skips silently
         // when Settings.OpenAiAdminKey is unset, so dev environments don't error nightly.
-        new(
-            "daily-openai-spend-sync",
-            "30 4 * * *",
-            "Daily OpenAI billing/spend sync at 04:30 UTC",
-            true,
-            (id, cron) => RecurringJob.AddOrUpdate<OpenAiSpendSyncService>(id, s => s.SyncAsync(CancellationToken.None), cron)
+        new("daily-openai-spend-sync", "30 4 * * *", "Daily OpenAI billing/spend sync at 04:30 UTC", true, (id, cron) =>
+            RecurringJob.AddOrUpdate<OpenAiSpendSyncService>(id, s => s.SyncAsync(CancellationToken.None), cron)
         ),
-        new(
-            "daily-article-chunking",
-            "0 5 * * *",
-            "Daily article chunking at 05:00 UTC",
-            true,
-            (id, cron) => RecurringJob.AddOrUpdate<ArticleChunkingService>(id, s => s.ProcessAllAsync(CancellationToken.None), cron)
+        new("daily-article-chunking", "0 5 * * *", "Daily article chunking at 05:00 UTC", true, (id, cron) =>
+            RecurringJob.AddOrUpdate<ArticleChunkingService>(id, s => s.ProcessAllAsync(CancellationToken.None), cron)
         ),
         // Phase 2 Holocron daily pass — runs after Phase 1 (4am infobox-graph) and ArticleChunking (5am)
         // so it sees the freshest hashes for staleness detection and the freshest chunks for context.
         // The agent itself short-circuits when SettingsOptions.HolocronEnabled is false.
-        new(
-            "daily-holocron-pass",
-            "0 6 * * *",
-            "Daily Holocron KG enrichment pass at 06:00 UTC (no-op unless HolocronEnabled)",
-            true,
-            (id, cron) => RecurringJob.AddOrUpdate<StarWarsData.Services.AI.Agents.HolocronAgent>(id, a => a.RunDailyPassAsync(CancellationToken.None), cron)
+        new("daily-holocron-pass", "0 6 * * *", "Daily Holocron KG enrichment pass at 06:00 UTC (no-op unless HolocronEnabled)", true, (id, cron) =>
+            RecurringJob.AddOrUpdate<StarWarsData.Services.AI.Agents.HolocronAgent>(id, a => a.RunDailyPassAsync(CancellationToken.None), cron)
         ),
-        new(
-            "refresh-ask-suggestions",
-            "0 3 * * 0",
-            "Weekly AI-generated Ask page example questions (Sundays 03:00 UTC)",
-            true,
-            (id, cron) => RecurringJob.AddOrUpdate<StarWarsData.Services.AI.Agents.SuggestionAgent>(id, s => s.GenerateAsync(CancellationToken.None), cron)
+        new("refresh-ask-suggestions", "0 3 * * 0", "Weekly AI-generated Ask page example questions (Sundays 03:00 UTC)", true, (id, cron) =>
+            RecurringJob.AddOrUpdate<StarWarsData.Services.AI.Agents.SuggestionAgent>(id, s => s.GenerateAsync(CancellationToken.None), cron)
         ),
     ];
 
