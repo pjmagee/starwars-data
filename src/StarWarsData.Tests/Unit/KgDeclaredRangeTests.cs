@@ -23,6 +23,10 @@ public class KgDeclaredRangeTests
     [DataRow("used_by", "Species")]
     [DataRow("concurrent_with", "Event")]
     [DataRow("built_by", "Species")]
+    [DataRow("manufactured_by", "Species")]
+    [DataRow("belligerent", "CelestialBody")]
+    [DataRow("has_participant", "Organization")]
+    [DataRow("has_participant", "Species")]
     public void Range_covers_the_correct_data(string label, string targetType) => Assert.IsTrue(DeclaredRange(label).Contains(targetType), $"{label} should accept {targetType}.");
 
     [TestMethod]
