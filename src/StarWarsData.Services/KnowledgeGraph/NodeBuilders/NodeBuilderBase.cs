@@ -103,6 +103,7 @@ public abstract partial class NodeBuilderBase : INodeBuilder
             ProcessedAt = DateTime.UtcNow,
         };
 
+        VesselTargetRelabel.Apply(ctx, edges);
         OnFinalize(ctx, node, edges);
 
         return new NodeBuilderResult(node, edges);
