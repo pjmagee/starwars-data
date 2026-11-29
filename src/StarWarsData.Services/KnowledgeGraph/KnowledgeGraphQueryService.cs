@@ -1303,6 +1303,11 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
             )>();
         var frontier = new HashSet<int> { pageId };
 
+        // Edges fetched per direction per hop. It must exceed the node budget, or a hub whose
+        // first few labels alone fill the fetch never shows the rest (an unordered Limit(200)
+        // hid all 110 of Coruscant's hosted battles behind its homeworld/headquarters edges).
+        var edgeFetchLimit = Math.Clamp(maxNodes * 3, 200, 2000);
+
         var truncated = false;
         for (var depth = 0; depth < maxDepth && frontier.Count > 0 && !truncated; depth++)
         {
@@ -1317,7 +1322,8 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
             if (outRealmFilter is not null)
                 outFilter &= outRealmFilter;
 
-            var outEdges = await edgesRaw.Find(outFilter).Limit(200).ToListAsync(ct);
+            // Spend the node budget round-robin across labels (see LabelInterleave).
+            var outEdges = LabelInterleave.RoundRobin(await edgesRaw.Find(outFilter).Limit(edgeFetchLimit).ToListAsync(ct), e => e[RelationshipEdgeBsonFields.Label].AsString);
 
             // ── Inbound edges (frontier node is the target) ──
             // Rewritten at read time: we flip from/to and map the label to its reverse,
@@ -1332,7 +1338,7 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
             if (inRealmFilter is not null)
                 inFilter &= inRealmFilter;
 
-            var inEdges = await edgesRaw.Find(inFilter).Limit(200).ToListAsync(ct);
+            var inEdges = LabelInterleave.RoundRobin(await edgesRaw.Find(inFilter).Limit(edgeFetchLimit).ToListAsync(ct), e => e[RelationshipEdgeBsonFields.Label].AsString);
 
             var nextFrontier = new HashSet<int>();
 
