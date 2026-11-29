@@ -6,7 +6,7 @@
     <MudPaper Outlined="true" Class="pa-4 mt-4" Style="width:100%">
         <MudText Typo="Typo.h6" Class="mb-2">@Descriptor.Title</MudText>
 
-        @if (_loading)
+        @if (_loading && _graphData is null)
         {
             <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="pa-4">
                 <MudProgressCircular Size="Size.Small" Indeterminate="true" Color="Color.Primary" />
@@ -19,6 +19,10 @@
         }
         else if (_graphData is not null)
         {
+            @* Reloads (label chip, depth) keep the viewer mounted so its Max nodes choice,
+               zoom and panel state survive; a thin bar shows the refetch instead. *@
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" Size="Size.Small"
+                               Style="@(_loading ? "" : "visibility:hidden")" Class="mb-1" />
             @if (_isPathMode)
             {
                 @* Path mode: no depth/label controls — the graph is fixed *@
@@ -74,7 +78,6 @@
         var generation = ++_loadGeneration;
         _loading = true;
         _error = null;
-        _graphData = null;
         StateHasChanged();
 
         try
@@ -103,12 +106,16 @@
                 if (result?.Nodes is { Count: > 0 })
                     _graphData = result;
                 else
+                {
+                    _graphData = null;
                     _error = $"No relationship data found for \"{Descriptor.RootEntityName}\".";
+                }
             }
         }
         catch (Exception ex)
         {
             if (generation != _loadGeneration) return;
+            _graphData = null;
             _error = $"Failed to load graph: {ex.Message}";
         }
         finally

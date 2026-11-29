@@ -229,7 +229,7 @@ Inbound edges (where `toId = root`) are flipped and relabelled via `forwardToRev
 
 ### 2.4 UI display: snake_case → Title Case is the entire transform
 
-The UI rendering is intentionally minimal. `GraphViewer.razor` ([GraphViewer.razor:523–524](../../src/StarWarsData.Frontend/Components/Shared/GraphViewer.razor)):
+The UI rendering is intentionally minimal. `GraphViewer.razor` ([GraphViewer.razor:609–610](../../src/StarWarsData.Frontend/Components/Shared/GraphViewer.razor#L609-L610)):
 
 ```csharp
 static string FormatLabel(string label) =>

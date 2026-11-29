@@ -43,7 +43,9 @@
         @if (MaxNodeLimit.HasValue)
         {
             <div style="display:flex; align-items:center; gap:6px; padding:2px 0;">
-                <MudText Typo="Typo.caption" Style="color:rgba(255,255,255,0.5); width:40px;">Nodes</MudText>
+                <MudTooltip Text="How many nodes to load from the knowledge graph">
+                    <MudText Typo="Typo.caption" Style="color:rgba(255,255,255,0.5); width:40px;">Fetch</MudText>
+                </MudTooltip>
                 <MudSlider T="int" Value="MaxNodeLimit.Value" ValueChanged="@(v => OnMaxNodeLimitChanged.InvokeAsync(v))"
                            Min="10" Max="500" Step="10" TickMarks="true" Immediate="false"
                            Style="flex:1;" Color="Color.Secondary" />
@@ -61,6 +63,25 @@
                 }
                 <MudText Typo="Typo.caption" Style="@($"color:{(IsTruncated ? "#ffa726" : "rgba(255,255,255,0.5)")}")">
                     @Stats.Value.nodes nodes · @Stats.Value.edges edges@(IsTruncated ? " (capped)" : "")
+                </MudText>
+            </div>
+        }
+
+        @* Display cap: big hubs (Coruscant has ~150 hosted battles) render as an unreadable
+           hairball, so large graphs open showing the best-connected nodes around the root. *@
+        @if (_fullNodeCount > GraphNodeCap.Options[0])
+        {
+            <div style="display:flex; align-items:center; gap:6px; padding:2px 0; flex-wrap:wrap;" data-testid="graph-node-cap">
+                <MudText Typo="Typo.caption" Style="color:rgba(255,255,255,0.5);">Max nodes</MudText>
+                <MudToggleGroup T="int" Value="_nodeCap" ValueChanged="OnNodeCapChanged"
+                                Color="Color.Secondary" Size="Size.Small" Outlined="true" Delimiters="true">
+                    @foreach (var option in GraphNodeCap.Options)
+                    {
+                        <MudToggleItem T="int" Value="@option" Text="@(option == 0 ? "All" : option.ToString())" />
+                    }
+                </MudToggleGroup>
+                <MudText Typo="Typo.caption" Style="@($"color:{(_shownNodeCount < _fullNodeCount ? "#ce93d8" : "rgba(255,255,255,0.5)")}; font-size:11px;")">
+                    showing @_shownNodeCount of @_fullNodeCount
                 </MudText>
             </div>
         }
@@ -350,6 +371,13 @@
     private int _nodeSearchCount;
 
     private RelationshipGraphResult? _lastRenderedData;
+
+    // Display cap (0 = all). Starts capped for large graphs; once the user picks a value it
+    // sticks across reloads (label toggles, depth changes) of this viewer.
+    private int _nodeCap;
+    private bool _nodeCapUserSet;
+    private int _fullNodeCount;
+    private int _shownNodeCount;
     private bool _pendingRender;
     private bool _scriptLoadFailed;
 
@@ -369,6 +397,9 @@
         if (GraphData?.Nodes is { Count: > 0 } && !ReferenceEquals(GraphData, _lastRenderedData))
         {
             _lastRenderedData = GraphData;
+            _fullNodeCount = GraphData.Nodes.Count;
+            if (!_nodeCapUserSet)
+                _nodeCap = GraphNodeCap.InitialCap(_fullNodeCount);
             _pendingRender = true;
         }
     }
@@ -380,6 +411,14 @@
             _pendingRender = false;
             await RenderGraph();
         }
+    }
+
+    async Task OnNodeCapChanged(int cap)
+    {
+        _nodeCap = cap;
+        _nodeCapUserSet = true;
+        if (GraphData?.Nodes is { Count: > 0 })
+            await RenderGraph();
     }
 
     async Task RenderGraph()
@@ -404,12 +443,17 @@
         }
         _scriptLoadFailed = false;
 
-        var nodes = GraphData.Nodes.Select(n => new
+        // Edges whose endpoint was cut are dropped with it, so the label chips, the year
+        // slider and the stats all describe what is actually drawn.
+        var shown = GraphNodeCap.Apply(GraphData, _nodeCap);
+        _shownNodeCount = shown.Nodes.Count;
+
+        var nodes = shown.Nodes.Select(n => new
         {
             id = n.Id, name = n.Name, type = n.Type, imageUrl = n.ImageUrl ?? "",
         }).ToArray();
 
-        var edges = GraphData.Edges.Select(e => new
+        var edges = shown.Edges.Select(e => new
         {
             fromId = e.FromId, toId = e.ToId, label = e.Label,
             weight = e.Weight > 0 ? e.Weight : 0.7,
@@ -417,7 +461,7 @@
         }).ToArray();
 
         var yearSet = new SortedSet<int>();
-        foreach (var e in GraphData.Edges)
+        foreach (var e in shown.Edges)
         {
             if (e.FromYear.HasValue) yearSet.Add(e.FromYear.Value);
             if (e.ToYear.HasValue) yearSet.Add(e.ToYear.Value);
@@ -427,7 +471,8 @@
         if (_hasTemporalData)
             _selectedTickIndex = 0;
 
-        var data = new { nodes, edges, rootId = GraphData.RootId, layoutMode = LayoutMode.ToString().ToLowerInvariant() };
+        // insetLeft: the settings panel (8px margin + 320px) covers the canvas's left edge.
+        var data = new { nodes, edges, rootId = GraphData.RootId, layoutMode = LayoutMode.ToString().ToLowerInvariant(), insetLeft = 336 };
 
         _dotnetRef?.Dispose();
         _dotnetRef = DotNetObjectReference.Create(this);
@@ -435,7 +480,7 @@
             return; // circuit torn down mid-render
 
         if (EnableKeyboardShortcuts)
-            await _jsModule.TryInvokeVoidAsync("registerKeyboardShortcuts", _dotnetRef);
+            await _jsModule.TryInvokeVoidAsync("registerKeyboardShortcuts", _containerId, _dotnetRef);
 
         // RenderGraph runs from OnAfterRenderAsync, outside the normal parameter-driven
         // render cycle. The temporal slider and other overlay controls depend on
@@ -462,13 +507,14 @@
             {
                 fromId = e.FromId, toId = e.ToId,
                 label = e.Label, weight = e.Weight > 0 ? e.Weight : 0.5,
+                fromYear = e.FromYear, toYear = e.ToYear,
             }).ToArray(),
             rootId = newRootId,
         };
 
-        if (!await _jsModule.TryInvokeVoidAsync("expandNode", payload))
+        if (!await _jsModule.TryInvokeVoidAsync("expandNode", _containerId, payload))
             return (0, 0);
-        var stats = await _jsModule.TryInvokeAsync<GraphStatsDto>("getStats");
+        var stats = await _jsModule.TryInvokeAsync<GraphStatsDto>("getStats", _containerId);
         return stats is { Succeeded: true, Value: { } s } ? (s.Nodes, s.Edges) : (0, 0);
     }
 
@@ -517,20 +563,20 @@
     }
 
     void ToggleFullscreen() => _fullscreen = !_fullscreen;
-    async Task ZoomIn() { if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("zoomIn"); }
-    async Task ZoomOut() { if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("zoomOut"); }
-    async Task FitToScreen() { if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("fitToScreen"); }
+    async Task ZoomIn() { if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("zoomIn", _containerId); }
+    async Task ZoomOut() { if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("zoomOut", _containerId); }
+    async Task FitToScreen() { if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("fitToScreen", _containerId); }
 
     async Task OnTickChanged(int tickIndex)
     {
         _selectedTickIndex = tickIndex;
         var year = _temporalTicks[tickIndex];
-        if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("filterByYear", year);
+        if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("filterByYear", _containerId, year);
     }
 
     async Task ClearYearFilter()
     {
-        if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("filterByYear", (int?)null);
+        if (_jsModule is not null) await _jsModule.TryInvokeVoidAsync("filterByYear", _containerId, (int?)null);
     }
 
     async Task OnNodeSearchChanged()
@@ -539,11 +585,11 @@
         if (string.IsNullOrWhiteSpace(_nodeSearch))
         {
             _nodeSearchCount = 0;
-            await _jsModule.TryInvokeVoidAsync("highlightNodes", "");
+            await _jsModule.TryInvokeVoidAsync("highlightNodes", _containerId, "");
         }
         else
         {
-            var matches = await _jsModule.TryInvokeAsync<int>("highlightNodes", _nodeSearch);
+            var matches = await _jsModule.TryInvokeAsync<int>("highlightNodes", _containerId, _nodeSearch);
             if (matches.Succeeded)
                 _nodeSearchCount = matches.Value;
         }
@@ -554,7 +600,7 @@
         _nodeSearch = "";
         _nodeSearchCount = 0;
         if (_jsModule is not null)
-            await _jsModule.TryInvokeVoidAsync("highlightNodes", "");
+            await _jsModule.TryInvokeVoidAsync("highlightNodes", _containerId, "");
     }
 
     void CloseNodePanel() { _selectedNodePage = null; _selectedNodeId = 0; _loadingNodeDetails = false; }
@@ -579,7 +625,7 @@
             try
             {
                 if (EnableKeyboardShortcuts)
-                    await _jsModule.InvokeVoidAsync("unregisterKeyboardShortcuts");
+                    await _jsModule.InvokeVoidAsync("unregisterKeyboardShortcuts", _containerId);
                 await _jsModule.InvokeVoidAsync("destroyGraph", _containerId);
                 await _jsModule.DisposeAsync();
             }

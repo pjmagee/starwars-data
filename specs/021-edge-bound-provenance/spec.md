@@ -42,7 +42,7 @@ Anakin was 0 years old in 41 BBY. The Sith apprenticeship begins at Mustafar
 lifecycle-intersection upper bound — correct as "the relationship can't exist
 before Anakin existed," wrong as "the relationship started in 41 BBY." The
 year-slider on the D3 graph (`filterByYear` in
-[d3-graph.js:601-632](../../src/StarWarsData.Frontend/wwwroot/js/d3-graph.js#L601-L632))
+[d3-graph.js:648-674](../../src/StarWarsData.Frontend/wwwroot/js/d3-graph.js#L648-L674))
 treats this as a hard bound and shows the apprentice edge active when
 Anakin is 5 years old.
 
