@@ -151,6 +151,8 @@ public static class OntologyCuration
         ["works_for"] = (["employer", "employed by"], ["employees", "staff"]),
         ["armed_with"] = (["weapons", "armament"], ["mounted on"]),
         ["participants"] = (["participant", "involved", "took part"], ["participated in"]),
+        ["forces_involved"] = (["forces", "ships involved", "troops involved", "forces deployed"], ["deployed", "missions deployed in"]),
+        ["component_made_by"] = (["component maker", "parts supplier", "engine maker", "weapon maker"], ["supplied parts", "components made"]),
         ["headquartered_at"] = (["headquarters", "based at", "base"], ["headquarters of"]),
         ["based_at"] = (["works at", "stationed at", "attends", "workplace"], ["staff", "regulars", "people based there"]),
         ["served_at"] = (["on the menu at", "where to drink", "where to eat"], ["menu", "dishes", "drinks served"]),

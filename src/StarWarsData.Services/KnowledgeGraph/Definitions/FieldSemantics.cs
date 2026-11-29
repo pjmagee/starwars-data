@@ -553,6 +553,25 @@ internal static class FieldSemantics
             "location"
         ),
 
+        // ── Issue #76: Mission forces and equipment makers ──
+        // ppl1..4 targets that are not people (ConflictSideEncoder): ship classes, vehicles,
+        // droid models, troop types and species. One type per ontology class it covers.
+        ["__forces_involved"] = new(
+            "forces_involved",
+            "deployed_in",
+            "Forces on one side of a mission: ships, vehicles, droid models, troop types or species (Mission ppl fields)",
+            ["StarshipClass", "Organization", "DroidSeries", "Species"],
+            "military"
+        ),
+        // Equipment fields whose link is the component's manufacturer (NodeBuilders/EquipmentMakerRelabel).
+        ["__component_made_by"] = new(
+            "component_made_by",
+            "made_components_for",
+            "Company that made a ship's or vehicle's weapons, engines, shields, sensors or hyperdrive",
+            ["Company", "RealCompany"],
+            "economic"
+        ),
+
         ["__event_involves"] = new(
             "event_involves",
             "involved_in_events_of",
@@ -567,9 +586,10 @@ internal static class FieldSemantics
 
     /// <summary>
     /// Declared range of <c>belligerent</c>: groups fight, and so do species (#74: Wookiees, Gungans
-    /// as a side).
+    /// as a side) and single people (#76: duellists and lone combatants listed plainly as a side;
+    /// a possessive side such as "Revan's forces" becomes commanded_by in ConflictSideEncoder).
     /// </summary>
-    static string[] Belligerents => ["Organization", "Government", "Military_unit", "Species"];
+    static string[] Belligerents => ["Organization", "Government", "Military_unit", "Species", "Character", "Person"];
 
     /// <summary>
     /// Declared range of <c>event_involves</c> (#74): one type per ontology class the Year Events
