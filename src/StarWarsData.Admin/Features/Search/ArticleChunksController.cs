@@ -21,6 +21,14 @@ public class ArticleChunksController(ArticleChunkingService chunkingService, Chu
     }
 
     /// <summary>
+    /// Dry run of the chunking job: pages it would chunk, chunks and characters it would embed.
+    /// Reads only (streams page content in batches); embeds and writes nothing. Takes a minute or
+    /// two on a large backlog. Tokens ≈ embeddingChars / 4.
+    /// </summary>
+    [HttpGet("pending-estimate")]
+    public Task<ChunkingEstimate> GetPendingEstimate(CancellationToken ct) => chunkingService.EstimatePendingAsync(ct);
+
+    /// <summary>
     /// Purge chunks for pages that are no longer eligible (stale/orphaned),
     /// keeping distinct-chunked counts and the dashboard accurate.
     /// </summary>

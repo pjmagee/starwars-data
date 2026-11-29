@@ -136,6 +136,72 @@ public class ArticleChunkingIntegrationTests
         Assert.AreEqual(countAfterFirst, countAfterSecond);
     }
 
+    private static Task SeedHashedPage(int id, string title, string content, string contentHash) =>
+        Pages.InsertOneAsync(
+            new BsonDocument
+            {
+                { "_id", id },
+                { "title", title },
+                { "content", content },
+                { "contentHash", contentHash },
+                { "continuity", "Canon" },
+                {
+                    "infobox",
+                    new BsonDocument { { "Template", "Character" } }
+                },
+            }
+        );
+
+    [TestMethod]
+    public async Task ProcessAllAsync_StampsPageContentHash_AndRechunksStalePageWithoutDuplicates()
+    {
+        // Issue #71: chunks carry the page's contentHash; a page whose content changed but whose
+        // chunks survived (the sync's delete failed) is re-chunked, replacing the old chunks.
+        var oldBody = "## Biography\n" + new string('o', 300) + "\n\n## Legacy\n" + new string('p', 300);
+        await SeedHashedPage(150, "Mace Windu", oldBody, "hash-v1");
+
+        await _service.ProcessAllAsync();
+        var first = await Chunks.Find(Builders<ArticleChunk>.Filter.Eq(c => c.PageId, 150)).ToListAsync();
+        Assert.HasCount(2, first);
+        Assert.IsTrue(first.All(c => c.PageContentHash == "hash-v1"));
+
+        await Pages.UpdateOneAsync(new BsonDocument("_id", 150), new BsonDocument("$set", new BsonDocument { { "content", "## Biography\n" + new string('n', 300) }, { "contentHash", "hash-v2" } }));
+
+        var summary = await _service.ProcessAllAsync();
+        var second = await Chunks.Find(Builders<ArticleChunk>.Filter.Eq(c => c.PageId, 150)).ToListAsync();
+
+        Assert.AreEqual(1, summary.StalePages);
+        Assert.HasCount(1, second);
+        Assert.AreEqual("hash-v2", second[0].PageContentHash);
+        StringAssert.StartsWith(second[0].Text, "nnn");
+
+        // A third run finds nothing to do for this page.
+        await _service.ProcessAllAsync();
+        Assert.AreEqual(1, await Chunks.CountDocumentsAsync(Builders<ArticleChunk>.Filter.Eq(c => c.PageId, 150)));
+    }
+
+    [TestMethod]
+    public async Task ProcessAllAsync_TrustsLegacyUnstampedChunks()
+    {
+        await SeedHashedPage(151, "Plo Koon", "## Biography\n" + new string('k', 300), "hash-v1");
+        await Chunks.InsertOneAsync(
+            new ArticleChunk
+            {
+                PageId = 151,
+                Title = "Plo Koon",
+                Heading = "Biography",
+                Text = "legacy chunk written before pageContentHash existed",
+                Embedding = new float[FakeEmbeddingGenerator.Dimensions],
+            }
+        );
+
+        await _service.ProcessAllAsync();
+
+        var chunks = await Chunks.Find(Builders<ArticleChunk>.Filter.Eq(c => c.PageId, 151)).ToListAsync();
+        Assert.HasCount(1, chunks);
+        Assert.AreEqual("legacy chunk written before pageContentHash existed", chunks[0].Text);
+    }
+
     [TestMethod]
     public async Task ProcessAllAsync_HandlesMultiplePages()
     {

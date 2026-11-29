@@ -84,6 +84,16 @@ public class ArticleChunk
     [BsonElement("contentHash")]
     public string ContentHash { get; set; } = string.Empty;
 
+    /// <summary>
+    /// <c>raw.pages.contentHash</c> of the page when this chunk was written. The chunking job
+    /// re-chunks a page whose chunks carry a different hash, so a page whose chunks the sync
+    /// failed to delete still gets fresh chunks (issue #71). Null on chunks written before it
+    /// existed; those pages count as up to date, because the sync deletes chunks on change.
+    /// </summary>
+    [BsonElement("pageContentHash")]
+    [BsonIgnoreIfNull]
+    public string? PageContentHash { get; set; }
+
     [BsonElement("createdAt")]
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }

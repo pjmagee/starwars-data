@@ -127,6 +127,16 @@ public class SettingsOptions
     /// </summary>
     public string EmbeddingStorageFormat { get; set; } = EmbeddingStorageFormats.Float32;
 
+    /// <summary>
+    /// Pages whose content the article-chunking job (Phase 4) loads from <c>raw.pages</c> at a time.
+    /// The run plans from page ids and hashes only and never holds more than one batch of page
+    /// content, so peak memory is about this many pages times the largest page (issue #71).
+    /// </summary>
+    public int ArticleChunkingPageBatchSize { get; set; } = 32;
+
+    /// <summary>Pages of a batch the article-chunking job embeds and writes in parallel.</summary>
+    public int ArticleChunkingConcurrency { get; set; } = 4;
+
     /// <summary>Docs per batch for the Admin job that converts stored array embeddings to float32 binData.</summary>
     public int EmbeddingConversionBatchSize { get; set; } = 500;
 
