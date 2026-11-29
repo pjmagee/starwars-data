@@ -165,7 +165,7 @@
         );
 
         var setEras = Microsoft.Extensions.AI.AIFunctionFactory.Create(
-            async (string? fromEra, string? toEra) =>
+            async (string? fromEra = null, string? toEra = null) =>
             {
                 var t = ActiveTimeline;
                 if (t is null) return "No active timeline tab.";
@@ -179,7 +179,7 @@
                 }
                 var applied = await t.SetEraRangeAsync(fromEra, toEra);
                 if (applied is null || applied.Count == 0)
-                    return $"No matching eras for '{fromEra}' → '{toEra}'. Use timeline_list_eras to see valid names.";
+                    return $"No matching eras for '{fromEra}' → '{toEra}'. Valid era names: {string.Join(", ", t.AvailableEras.Select(e => e.Name))}.";
                 await t.ApplyFiltersAsync();
                 return $"Era filter set: {applied.Count} era(s) from {t.FromEraName ?? "(open)"} to {t.ToEraName ?? "(open)"}. "
                     + $"Includes: {string.Join(", ", applied)}.";
@@ -245,15 +245,23 @@
                 if (t is null) return "No active timeline tab.";
                 var match = await t.SelectEventByPageIdAsync(pageId);
                 if (match is null)
-                    return $"No timeline event with pageId {pageId} is currently loaded. Use timeline_set_categories / timeline_set_eras "
-                        + "to load the relevant slice, then retry.";
+                {
+                    // Say what IS loaded and exactly which two calls load the event, so the model
+                    // can recover in one step instead of guessing (or clearing the filters).
+                    var categories = t.SelectedCategories.Count == 0 ? "none selected, so no events are shown" : string.Join(", ", t.SelectedCategories);
+                    var eras = t.SelectedEraNames.Count == 0 ? "all eras" : string.Join(", ", t.SelectedEraNames);
+                    return $"No timeline event with pageId {pageId} is in the loaded slice ({t.LoadedEvents.Count} events; categories: {categories}; eras: {eras}). "
+                        + "Load the slice that contains it, then call timeline_select_event again: timeline_set_categories with the event's own type "
+                        + "(for a battle: ['Battle']) and timeline_set_eras with the era that covers its year (timeline_list_eras gives the year ranges).";
+                }
                 return $"Focused '{match.Title}' ({match.DisplayYear}, pageId {pageId}). The user's next question will be answered "
-                    + "with this event as the SUBJECT — you can call get_entity_properties / get_entity_relationships on the pageId directly.";
+                    + "with this event as the SUBJECT — you can call get_entity_details / get_relationships on the pageId directly.";
             },
             name: "timeline_select_event",
-            description: "Focus a specific event on the active timeline by its KG pageId. Scrolls it into view, outlines it, "
+            description: "Open (focus) a specific event on the active timeline by its KG pageId. Scrolls it into view, outlines it, "
                 + "and updates the SUBJECT envelope so follow-up questions resolve against that event. "
-                + "Arg: pageId (int). The event must already be loaded (run timeline_set_categories / timeline_set_eras first if not)."
+                + "Arg: pageId (int). Call it directly; if the event is not in the loaded slice the reply names the filters to set "
+                + "(timeline_set_categories / timeline_set_eras) before calling it again."
         );
 
         var actions = new PageAction[]

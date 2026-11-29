@@ -404,9 +404,20 @@
         if (_eras is null || _eras.Length == 0)
             return Task.FromResult<IReadOnlyList<string>?>(null);
 
-        // Resolve names case-insensitively against the era list.
-        string? Resolve(string? name) =>
-            name is null ? null : _eras.FirstOrDefault(e => e.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.Name;
+        // Resolve names against the era list, forgivingly: case-insensitive, and without a trailing
+        // "(19 BBY–5 ABY)" — timeline_list_eras prints each era with its range, and the model
+        // copies the whole line. An exact match wins; otherwise a unique prefix ("Imperial").
+        string? Resolve(string? name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return null;
+            var wanted = name.Trim().TrimStart('-', ' ');
+            var paren = wanted.IndexOf('(');
+            if (paren > 0) wanted = wanted[..paren].Trim();
+            var exact = _eras.FirstOrDefault(e => e.Name.Equals(wanted, StringComparison.OrdinalIgnoreCase));
+            if (exact is not null) return exact.Name;
+            var partial = _eras.Where(e => e.Name.StartsWith(wanted, StringComparison.OrdinalIgnoreCase) || wanted.StartsWith(e.Name, StringComparison.OrdinalIgnoreCase)).ToList();
+            return partial.Count == 1 ? partial[0].Name : null;
+        }
 
         _fromEraName = Resolve(fromEra);
         _toEraName = Resolve(toEra);
@@ -435,7 +446,18 @@
     /// </summary>
     public async Task<TimelineEvent?> SelectEventByPageIdAsync(int pageId)
     {
-        var match = _allItems.SelectMany(g => g.Events).FirstOrDefault(e => e.PageId == pageId);
+        TimelineEvent? Find() => _allItems.SelectMany(g => g.Events).FirstOrDefault(e => e.PageId == pageId);
+
+        // The timeline is paged (infinite scroll). An event that matches the current filters but
+        // sits on a later page is "loaded" as far as the user is concerned, so page forward for it
+        // — bounded, so a filter that does not contain the event cannot walk the whole corpus.
+        var match = Find();
+        for (var extraPages = 0; match is null && _hasMore && extraPages < MaxPagesSearchedForAnEvent && _allItems.Sum(g => g.Events.Count) < MaxEventsSearchedForAnEvent; extraPages++)
+        {
+            if (!await LoadNextPageAsync())
+                break;
+            match = Find();
+        }
         if (match is null) return null;
         _focusedEventPageId = pageId;
         await InvokeAsync(StateHasChanged);
@@ -538,10 +560,21 @@
         }
     }
 
+    /// <summary>
+    /// Bounds on how far <see cref="SelectEventByPageIdAsync"/> pages forward while looking for an
+    /// event: enough to walk one category within one era (the Imperial Era holds ~560 battles),
+    /// not enough to load a whole unfiltered category.
+    /// </summary>
+    private const int MaxPagesSearchedForAnEvent = 60;
+    private const int MaxEventsSearchedForAnEvent = 1000;
+
     [JSInvokable]
-    public async Task OnSentinelVisible()
+    public Task OnSentinelVisible() => LoadNextPageAsync();
+
+    /// <summary>Loads the next page of events into the timeline. Returns false when there was nothing more to load (or a load is already running).</summary>
+    private async Task<bool> LoadNextPageAsync()
     {
-        if (_loadingMore || !_hasMore) return;
+        if (_loadingMore || !_hasMore) return false;
 
         _loadingMore = true;
         await InvokeAsync(StateHasChanged);
@@ -555,11 +588,11 @@
             {
                 MergeItems(result.Items);
                 _hasMore = _currentPage < _pages;
+                return true;
             }
-            else
-            {
-                _hasMore = false;
-            }
+
+            _hasMore = false;
+            return false;
         }
         finally
         {

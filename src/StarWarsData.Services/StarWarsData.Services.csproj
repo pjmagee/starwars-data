@@ -1,5 +1,10 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <!-- Agent playbooks (spec 046 FR-6): one markdown file per skill, embedded so there is no
+         runtime file dependency. Loaded by AgentPlaybooks; see eng/docs/agent-prompts-and-playbooks.md. -->
+    <EmbeddedResource Include="AI/Agents/Skills/**/*.md" LogicalName="AgentSkills/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+  <ItemGroup>
     <InternalsVisibleTo Include="StarWarsData.Tests" />
   </ItemGroup>
   <ItemGroup>

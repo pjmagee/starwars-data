@@ -31,11 +31,7 @@ public class RelationshipQueryTests
         Assert.IsTrue(capture.HasToolCall(ToolNames.GraphRAG.SearchEntities), "Should search for Galactic Empire");
 
         Assert.IsTrue(
-            capture.HasToolCall(ToolNames.Component.RenderGraph)
-                || capture.HasToolCall(ToolNames.GraphRAG.GetEntityRelationships)
-                || capture.HasToolCall(ToolNames.GraphRAG.GetLineage)
-                || capture.HasToolCall(ToolNames.GraphRAG.TraverseGraph)
-                || capture.HasToolCall(ToolNames.GraphRAG.SemanticSearch),
+            capture.HasToolCall(ToolNames.Component.RenderGraph) || capture.HasToolCall(ToolNames.GraphRAG.GetRelationships) || capture.HasToolCall(ToolNames.GraphRAG.SemanticSearch),
             "Should visualize or fetch relationships for the hierarchy"
         );
 
@@ -46,7 +42,7 @@ public class RelationshipQueryTests
             capture.ToolCalls,
             capture.FinalResponse,
             "Should: 1) search_entities for Galactic Empire, "
-                + "2) get_relationship_types to discover labels and/or get_entity_relationships, "
+                + "2) get_entity_details (its relationshipCounts lists the labels) and/or get_relationships, "
                 + "3) render_graph with hierarchy labels OR render_markdown/render_data_table with relationship data. "
                 + "Either approach is acceptable."
         );
@@ -61,7 +57,7 @@ public class RelationshipQueryTests
         await AgentFixture.RunPrompt("How is Emperor Palpatine connected to Luke Skywalker?", capture);
 
         Assert.IsTrue(capture.HasToolCall(ToolNames.GraphRAG.SearchEntities), "Should search for both entities");
-        Assert.IsTrue(capture.HasToolCall(ToolNames.GraphRAG.FindConnections), "Should use find_connections to find the path");
+        Assert.IsTrue(capture.HasToolCallWithArg(ToolNames.GraphRAG.GetRelationships, GraphRAGToolkit.ModePath), "Should use get_relationships(mode=\"path\") to find the path");
 
         Assert.IsTrue(capture.HasToolCallStartingWith("render_") || capture.FinalResponse is not null, "Should render the connection path or provide a text response");
 
@@ -70,9 +66,9 @@ public class RelationshipQueryTests
             capture.ToolCalls,
             capture.FinalResponse,
             "Should: 1) search_entities for both Emperor Palpatine (NOT Cosinga Palpatine) and Luke Skywalker, "
-                + "2) find_connections with both PageIds, 3) render_markdown or render_data_table "
-                + "showing the path between them. Multiple search_entities calls are acceptable "
-                + "if needed to resolve both entities. Multiple find_connections attempts are acceptable "
+                + "2) get_relationships with mode=path and both PageIds, 3) render_path, render_markdown or render_data_table "
+                + "showing the path between them. One search_entities call carrying both names is the preferred shape. "
+                + "Multiple path attempts are acceptable "
                 + "if the first attempt used wrong IDs (e.g. Legends vs Canon variant)."
         );
 

@@ -28,7 +28,7 @@ public class TemporalQueryTests
             capture.ToolCalls,
             capture.FinalResponse,
             "Should call find_entities_by_year with semantic=lifespan and the Clone Wars year range (~22-19 BBY). "
-                + "May optionally call search_entities + get_entity_timeline first to look up the dates, "
+                + "May optionally call search_entities (its candidates carry start/end years) first to look up the dates, "
                 + "or use known dates directly. Must render results with actual entity names from tool output. "
                 + "Score 3+ if the correct temporal tool was used with lifespan semantic and results were rendered. "
                 + "Redundant calls are acceptable as long as the final answer uses tool-derived data, not fabrication."
@@ -75,10 +75,7 @@ public class TemporalQueryTests
 
         Assert.IsTrue(capture.HasToolCall(ToolNames.GraphRAG.SearchEntities), "Should search for Galactic Republic");
         Assert.IsTrue(
-            capture.HasToolCall(ToolNames.GraphRAG.GetEntityTimeline)
-                || capture.HasToolCall(ToolNames.GraphRAG.GetEntityProperties)
-                || capture.HasToolCall(ToolNames.GraphRAG.GetEntityRelationships)
-                || capture.HasToolCall(ToolNames.GraphRAG.SemanticSearch),
+            capture.HasToolCall(ToolNames.GraphRAG.GetEntityDetails) || capture.HasToolCall(ToolNames.GraphRAG.GetRelationships) || capture.HasToolCall(ToolNames.GraphRAG.SemanticSearch),
             "Should get timeline facets, entity properties, relationships, or semantic context about the lifecycle"
         );
 
@@ -88,9 +85,8 @@ public class TemporalQueryTests
             "Tell me about the rise and fall of the Galactic Republic",
             capture.ToolCalls,
             capture.FinalResponse,
-            "Should: 1) search_entities for Galactic Republic (which already returns temporal lifecycle facets), "
-                + "2) optionally get_entity_timeline for richer lifecycle detail, or use the temporal facets "
-                + "from search_entities directly — both approaches are valid, "
+            "Should: 1) search_entities for Galactic Republic (which returns its start/end years), "
+                + "2) get_entity_details for the dated lifecycle (`timeline` facets), "
                 + "3) render_markdown presenting the lifecycle steps in chronological order. "
                 + "Score 3+ if the final response covers the Republic's rise and fall with grounded lifecycle dates."
         );

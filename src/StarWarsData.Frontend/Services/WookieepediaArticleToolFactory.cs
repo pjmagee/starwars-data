@@ -15,8 +15,8 @@ public sealed class WookieepediaArticleToolFactory : IGlobalCopilotToolFactory
         "open", "pop up", or "pull up" a Wookieepedia article, or expresses a desire to read
         the underlying source for an entity.
 
-        Argument guidance: prefer `pageId` when you have one from a prior keyword_search or
-        search_wiki_pages result — it resolves deterministically. Otherwise pass `title` as
+        Argument guidance: prefer `pageId` when you have one from a prior search_entities
+        result — it resolves deterministically. Otherwise pass `title` as
         the canonical Wookieepedia page title (e.g. "Coruscant", "Darth Maul", "Battle of
         Yavin") — what the user would type into Wookieepedia's search box.
 
@@ -40,7 +40,7 @@ public sealed class WookieepediaArticleToolFactory : IGlobalCopilotToolFactory
         return new PageAction(tool, Label: "Open a Wookieepedia article", Example: "show me the Wookieepedia article for Coruscant");
     }
 
-    async Task<string> OpenWookieepediaArticleAsync(int? pageId, string? title, CancellationToken cancellationToken)
+    async Task<string> OpenWookieepediaArticleAsync(int? pageId = null, string? title = null, CancellationToken cancellationToken = default)
     {
         var requested = pageId is not null ? $"#{pageId}" : (title ?? "(none)");
         var resolved = await _modalService.OpenAsync(new WookieepediaArticleRequest(pageId, title?.Trim()), cancellationToken);

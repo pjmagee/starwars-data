@@ -16,14 +16,25 @@
          AGUI server in-process and drive it with the same client the Frontend uses. -->
     <PackageReference Include="AGUI.Client" Version="1.0.1" />
     <PackageReference Include="Microsoft.AspNetCore.TestHost" Version="11.0.0" />
+    <!-- Agent-tier eval host (Infrastructure/Evals/EvalHost.cs, spec 046 FR-7): boots the real
+         ApiService Program in-process so evals exercise the production agent wiring. -->
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" Version="11.0.0" />
   </ItemGroup>
   <ItemGroup>
     <!-- Frontend is a Blazor web app (not referenceable without dragging in its Program);
          link the handler source so the 429 contract test exercises the real code. -->
     <Compile Include="..\StarWarsData.Frontend\Services\RateLimitMessageHandler.cs" Link="Linked\Frontend\RateLimitMessageHandler.cs" />
+    <Compile Include="..\StarWarsData.Frontend\Services\PageToolGuard.cs" Link="Linked\Frontend\PageToolGuard.cs" />
     <!-- Pure envelope helper ([EFFORT:] tag composition/stripping, issue #42 §3). -->
     <Compile Include="..\StarWarsData.Frontend\Services\ChatEnvelope.cs" Link="Linked\Frontend\ChatEnvelope.cs" />
     <Compile Include="..\StarWarsData.Frontend\Services\ReasoningSummaryAccumulator.cs" Link="Linked\Frontend\ReasoningSummaryAccumulator.cs" />
+    <!-- Copilot [PAGE:][SUBJECT:][FACETS:] envelope builder — the eval runner (spec 046) sends the
+         exact envelope the sidebar does. -->
+    <Compile Include="..\StarWarsData.Frontend\Services\PageContextService.cs" Link="Linked\Frontend\PageContextService.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <!-- Golden eval set (spec 046 FR-7): versioned data, loaded from the output directory. -->
+    <None Update="Agent\Evals\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\StarWarsData.Services\StarWarsData.Services.csproj" />

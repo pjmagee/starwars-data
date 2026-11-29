@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging;
+using StarWarsData.Services.AI.Guardrails;
 
 namespace StarWarsData.Services;
 
@@ -11,6 +12,16 @@ namespace StarWarsData.Services;
 /// Agent Framework middleware that rejects questions not related to Star Wars.
 /// Uses a lightweight LLM classification call with structured output to determine
 /// topic relevance before forwarding requests to the inner agent.
+///
+/// <para><b>Fails OPEN, on purpose (ADR-014).</b> When the classifier errors, times out
+/// (<see cref="ClassifierTimeout"/>) or returns something unparseable, the request is allowed
+/// through. The classifier is a cost / scope filter, not a security boundary: an off-topic
+/// request that slips past still meets the agent's own instructions, a tool surface that can
+/// only read the Star Wars corpus, and the output guardrails. Failing closed would instead turn
+/// every classifier hiccup into a refusal for the ~all on-topic users. What changed in spec 046
+/// is that failing open is no longer silent: every outcome is counted and tagged
+/// (<c>starwars.guardrail.topic</c> = <c>allowed | blocked | error_fail_open |
+/// timeout_fail_open | unparseable_fail_open</c>), so a classifier outage is visible.</para>
 /// </summary>
 public sealed class StarWarsTopicGuardrail
 {
@@ -95,6 +106,9 @@ public sealed class StarWarsTopicGuardrail
         }
     }
 
+    /// <summary>Longest the turn waits for the classifier before failing open (typical latency is ~1.5 s).</summary>
+    internal static readonly TimeSpan ClassifierTimeout = TimeSpan.FromSeconds(10);
+
     private const int HistoryTurnsForContext = 4;
     private const int HistoryCharBudgetPerTurn = 400;
 
@@ -115,23 +129,41 @@ public sealed class StarWarsTopicGuardrail
             var classifierUserContent = BuildClassifierUserContent(messageList, cleanedText);
             var classificationMessages = new ChatMessage[] { new(ChatRole.System, ClassifierSystemPrompt), new(ChatRole.User, classifierUserContent) };
 
-            var response = await _classifierClient.GetResponseAsync(classificationMessages, ClassifierOptions, cancellationToken);
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(ClassifierTimeout);
+            ChatResponse response;
+            try
+            {
+                response = await _classifierClient.GetResponseAsync(classificationMessages, ClassifierOptions, timeout.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                GuardrailTelemetry.Record(_logger, GuardrailTelemetry.Names.Topic, "timeout_fail_open", $"classifier exceeded {ClassifierTimeout.TotalSeconds:0}s");
+                return false; // fail-open
+            }
 
             var json = response.Messages.LastOrDefault()?.Text;
             if (string.IsNullOrWhiteSpace(json))
-                return false;
+            {
+                GuardrailTelemetry.Record(_logger, GuardrailTelemetry.Names.Topic, "unparseable_fail_open", "classifier returned no text");
+                return false; // fail-open
+            }
 
             var result = JsonSerializer.Deserialize<TopicClassification>(json);
             _aiStatus?.RecordSuccess("guardrail");
-            return result is { IsStarWarsRelated: false };
+            var offTopic = result is { IsStarWarsRelated: false };
+            GuardrailTelemetry.Record(_logger, GuardrailTelemetry.Names.Topic, offTopic ? "blocked" : "allowed", offTopic ? result?.Reason : null, offTopic ? LogLevel.Information : LogLevel.Debug);
+            return offTopic;
         }
-        catch (JsonException)
+        catch (JsonException ex)
         {
+            GuardrailTelemetry.Record(_logger, GuardrailTelemetry.Names.Topic, "unparseable_fail_open", ex.Message);
             return false; // fail-open: allow request through if classification fails
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger?.LogWarning(ex, "Topic guardrail classification failed, allowing request through");
+            GuardrailTelemetry.Record(null, GuardrailTelemetry.Names.Topic, "error_fail_open", ex.GetType().Name);
             _aiStatus?.RecordError("guardrail", ex);
             return false; // fail-open: allow request through if OpenAI call fails
         }

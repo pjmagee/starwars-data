@@ -302,6 +302,14 @@ public class InfoboxGraphService
                 new CreateIndexModel<RelationshipEdge>(Builders<RelationshipEdge>.IndexKeys.Ascending(e => e.Label), new CreateIndexOptions { Name = "ix_label" }),
                 new CreateIndexModel<RelationshipEdge>(Builders<RelationshipEdge>.IndexKeys.Ascending(e => e.Continuity), new CreateIndexOptions { Name = "ix_continuity" }),
                 new CreateIndexModel<RelationshipEdge>(Builders<RelationshipEdge>.IndexKeys.Ascending(e => e.SourcePageId), new CreateIndexOptions { Name = "ix_sourcePageId" }),
+                // Anchor-text alias lookup for the agent's entity resolver (spec 046 FR-4): toName is the
+                // link text other pages used for the target. Collation must equal
+                // KnowledgeGraphQueryService.AnchorCollation; mirrored by migration 0020 for databases
+                // that are not rebuilt.
+                new CreateIndexModel<RelationshipEdge>(
+                    Builders<RelationshipEdge>.IndexKeys.Ascending(e => e.ToName),
+                    new CreateIndexOptions { Name = "ix_toName_ci", Collation = KnowledgeGraphQueryService.AnchorCollation }
+                ),
             ],
             ct
         );
