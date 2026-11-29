@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using MongoDB.Bson;
+using StarWarsData.Admin.Features.Search;
 using StarWarsData.Models;
 using StarWarsData.Models.Entities;
 using StarWarsData.Models.Queries;
@@ -9,7 +10,12 @@ namespace StarWarsData.Admin.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
-public class ArticleChunksController(ArticleChunkingService chunkingService, ChunkEmbeddingConversionService conversionService, VectorIndexRecallCheckService recallCheckService) : ControllerBase
+public class ArticleChunksController(
+    ArticleChunkingService chunkingService,
+    ChunkEmbeddingConversionService conversionService,
+    VectorIndexRecallCheckService recallCheckService,
+    ChunkingFreshnessService freshnessService
+) : ControllerBase
 {
     /// <summary>
     /// Get article chunking progress for the dashboard.
@@ -27,6 +33,14 @@ public class ArticleChunksController(ArticleChunkingService chunkingService, Chu
     /// </summary>
     [HttpGet("pending-estimate")]
     public Task<ChunkingEstimate> GetPendingEstimate(CancellationToken ct) => chunkingService.EstimatePendingAsync(ct);
+
+    /// <summary>
+    /// Is chunking keeping up? Newest chunk time, pending pages, the last nightly job, and whether
+    /// that adds up to stale (<c>Settings.ChunkingStaleWarningDays</c>). Cached for
+    /// <c>Settings.ChunkingFreshnessCacheMinutes</c>; <paramref name="refresh"/> recomputes.
+    /// </summary>
+    [HttpGet("freshness")]
+    public Task<ChunkingFreshness> GetFreshness([FromQuery] bool refresh, CancellationToken ct) => freshnessService.GetAsync(refresh, ct);
 
     /// <summary>
     /// Purge chunks for pages that are no longer eligible (stale/orphaned),

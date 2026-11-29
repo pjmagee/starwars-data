@@ -513,6 +513,27 @@ public partial class ArticleChunkingService
     }
 
     /// <summary>
+    /// Inputs to the chunking staleness check (issue #71): the newest chunk's <c>createdAt</c>
+    /// and the pending page counts. The newest-chunk read is a one-key covered scan of
+    /// <c>ix_createdAt</c> (migration 0024); the pending count is the same id-and-hash plan
+    /// <see cref="ProcessAllAsync"/> and <see cref="EstimatePendingAsync"/> use, without reading
+    /// page content.
+    /// </summary>
+    public async Task<(DateTime? NewestChunkAt, int PendingPages, int StalePages)> GetFreshnessInputsAsync(CancellationToken ct = default)
+    {
+        var newest = await _chunksRaw
+            .Find(FilterDefinition<BsonDocument>.Empty)
+            .Sort(Builders<BsonDocument>.Sort.Descending(ArticleChunkBsonFields.CreatedAt))
+            .Project(new BsonDocument { { MongoFields.Id, 0 }, { ArticleChunkBsonFields.CreatedAt, 1 } })
+            .Limit(1)
+            .FirstOrDefaultAsync(ct);
+        DateTime? newestAt = newest?.GetValue(ArticleChunkBsonFields.CreatedAt, BsonNull.Value) is { IsValidDateTime: true } v ? v.ToUniversalTime() : null;
+
+        var pending = await FindPendingPagesAsync(ct);
+        return (newestAt, pending.Count, pending.Count(p => p.Stale));
+    }
+
+    /// <summary>
     /// Get progress stats for the chunking dashboard.
     /// </summary>
     public async Task<ChunkingProgress> GetProgressAsync(CancellationToken ct = default)
