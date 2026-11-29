@@ -2,11 +2,14 @@ using System.Text.Json;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
+using MongoDB.Driver;
 using StarWarsData.Models;
+using StarWarsData.Models.Entities;
 using StarWarsData.Services;
 using StarWarsData.Services.AI;
 using StarWarsData.Services.AI.Agents;
 using StarWarsData.Services.AI.Agents.CharacterTimelines;
+using StarWarsData.Services.KnowledgeGraph.Definitions;
 using StarWarsData.Tests.Infrastructure;
 
 namespace StarWarsData.Tests.Agent;
@@ -27,8 +30,10 @@ namespace StarWarsData.Tests.Agent;
 [DoNotParallelize]
 public class OfflineSurfaceEvalTests
 {
-    // Rotta (Character, Canon), Ord Mantell (CelestialBody, Canon), Ghost (IndividualShip, Canon).
-    static readonly int[] DefaultHolocronPages = [455591, 455596, 424062];
+    // All Canon: Rotta (Character), Ord Mantell (CelestialBody), Ghost (IndividualShip), BD-1 and R2-D2
+    // (Droid), DL-44 heavy blaster pistol (Weapon), Chalmun's Spaceport Cantina (Structure), Cad Bane
+    // (Character). The droids, weapon and cantina exercise the specific owned_by / used_by / based_at labels.
+    static readonly int[] DefaultHolocronPages = [455591, 455596, 424062, 621217, 452923, 510065, 102777, 455192];
 
     // Rotta (Canon, 17 sources), Aach Een (Legends, 5 sources) — small enough to keep spend low.
     static readonly int[] DefaultTimelinePages = [455591, 28818];
@@ -80,6 +85,7 @@ public class OfflineSurfaceEvalTests
             var sw = System.Diagnostics.Stopwatch.StartNew();
             var (batch, wouldApply, evidenceFailures) = await agent.DryRunNodeAsync(pageId, TestContext.CancellationToken);
             var proposed = batch is null ? 0 : batch.NodeProposals.Count + batch.AnnotateEdges.Count + batch.FillGapEdges.Count + batch.AddEdges.Count;
+            var addLabels = batch is null ? [] : await ClassifyAddEdgeLabelsAsync(batch.AddEdges, TestContext.CancellationToken);
 
             EvalMetrics.Record(
                 new
@@ -96,6 +102,10 @@ public class OfflineSurfaceEvalTests
                     annotate = batch?.AnnotateEdges.Count ?? 0,
                     fillGap = batch?.FillGapEdges.Count ?? 0,
                     add = batch?.AddEdges.Count ?? 0,
+                    addLabels,
+                    addUnknownLabel = addLabels.Count(l => !l.Known),
+                    addOutOfRange = addLabels.Count(l => l.Known && !l.InRange),
+                    addAffiliatedWith = addLabels.Count(l => l.Label == KgLabels.AffiliatedWith),
                     wouldApply,
                     evidenceFailures,
                     ms = sw.ElapsedMilliseconds,
@@ -120,6 +130,36 @@ public class OfflineSurfaceEvalTests
         }
 
         Assert.IsEmpty(failures, string.Join("\n", failures));
+    }
+
+    /// <summary>One proposed add-edge label, checked against the declared label set the pre-flight uses.</summary>
+    sealed record AddLabelCheck(string Label, string? TargetType, bool Known, bool InRange);
+
+    /// <summary>
+    /// Checks each add-edge label against <c>FieldSemantics.Relationships</c> (the set the Holocron
+    /// pre-flight accepts) and the target node's type against that label's declared targets (the
+    /// consolidator's type check). Measures whether the prompt steers the model to the current labels.
+    /// </summary>
+    static async Task<List<AddLabelCheck>> ClassifyAddEdgeLabelsAsync(IReadOnlyList<HolocronAgent.AddEdgeProposal> edges, CancellationToken ct)
+    {
+        if (edges.Count == 0)
+            return [];
+        var targets = InfoboxDefinitionRegistry
+            .AllLabelDefinitions()
+            .GroupBy(d => d.Label, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.SelectMany(d => d.ExpectedTargetTypes).ToHashSet(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+        var ids = edges.Select(e => e.ToId).Distinct().ToList();
+        var nodes = AgentFixture.MongoClient.GetDatabase(AgentFixture.DatabaseName).GetCollection<GraphNode>(Collections.KgNodes);
+        var types = (await nodes.Find(Builders<GraphNode>.Filter.In(n => n.PageId, ids)).Project(n => new { n.PageId, n.Type }).ToListAsync(ct)).ToDictionary(n => n.PageId, n => n.Type);
+        return edges
+            .Select(e =>
+            {
+                var type = types.GetValueOrDefault(e.ToId);
+                var known = targets.TryGetValue(e.Label, out var expected);
+                var inRange = known && (expected!.Count == 0 || (type is not null && expected.Contains(type)));
+                return new AddLabelCheck(e.Label, type, known, inRange);
+            })
+            .ToList();
     }
 
     [TestMethod]

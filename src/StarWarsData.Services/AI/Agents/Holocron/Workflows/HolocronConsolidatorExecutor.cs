@@ -61,7 +61,7 @@ internal sealed class HolocronConsolidatorExecutor : Executor<string, string>
     /// <c>HolocronAgent</c> path.
     /// </summary>
     readonly HashSet<string> _knownLabels;
-    readonly Dictionary<string, HashSet<string>> _expectedTargetsByLabel;
+    readonly IReadOnlyDictionary<string, HashSet<string>> _expectedTargetsByLabel = HolocronPreflight.ExpectedTargetsByLabel;
     readonly HolocronAuditService _audit;
 
     public HolocronConsolidatorExecutor(
@@ -84,18 +84,10 @@ internal sealed class HolocronConsolidatorExecutor : Executor<string, string>
         _pageId = pageId;
         _jobId = jobId;
         _tracker = tracker;
-        _knownLabels = InfoboxDefinitionRegistry.AllLabelDefinitions().Select(d => d.Label).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        // Build a label → expected-target-types lookup so AddEdge validation can
-        // reject proposals where the actual target's type isn't in the declared
-        // Targets array (e.g. has_role with declared Targets=[TitleOrPosition]
-        // must reject `has_role → Darth Sidious` because Sidious is a Character).
-        // Multiple definitions may map to the same forward label (e.g. several
-        // Affiliation* fields all → affiliated_with); union their Targets so we
-        // accept any declared target type for that label.
-        _expectedTargetsByLabel = InfoboxDefinitionRegistry
-            .AllLabelDefinitions()
-            .GroupBy(d => d.Label, StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.SelectMany(d => d.ExpectedTargetTypes).ToHashSet(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+        // Known labels and their declared target types come from one shared map, so the
+        // type-constraint check (e.g. has_role → TitleOrPosition rejects `has_role → Darth
+        // Sidious`) and the prompt's per-label targets cannot drift apart.
+        _knownLabels = HolocronPreflight.ExpectedTargetsByLabel.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     IMongoCollection<GraphNode> Nodes => _mongoClient.GetDatabase(_settings.DatabaseName).GetCollection<GraphNode>(Collections.KgNodes);

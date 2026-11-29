@@ -68,12 +68,10 @@ public sealed class HolocronAgent
     readonly IMongoCollection<BsonDocument> _pages;
 
     /// <summary>
-    /// Canonical edge-label vocabulary built once at construction from
-    /// <see cref="InfoboxDefinitionRegistry.AllLabelDefinitions"/>. Pre-flight rejects
-    /// any Add-edge proposal whose label isn't in this set, so the agent can't invent
-    /// new synonyms (e.g. <c>employs</c> vs <c>hires</c> vs <c>employer_of</c>). The
-    /// registry is derived from <c>FieldSemantics</c> — the curated mapping from
-    /// infobox field names to canonical edge labels.
+    /// Canonical edge-label vocabulary: the keys of <see cref="HolocronPreflight.ExpectedTargetsByLabel"/>,
+    /// derived from <c>FieldSemantics</c> (the curated mapping from infobox field names to
+    /// canonical edge labels). Pre-flight rejects any Add-edge proposal whose label isn't in
+    /// this set, so the agent can't invent synonyms, and the prompt lists only these labels.
     /// </summary>
     readonly HashSet<string> _knownLabels;
 
@@ -101,7 +99,7 @@ public sealed class HolocronAgent
         _staleness = staleness ?? new HolocronStalenessService(mongoClient, settings, Microsoft.Extensions.Logging.Abstractions.NullLogger<HolocronStalenessService>.Instance);
         _pages = db.GetCollection<BsonDocument>(Collections.Pages);
 
-        _knownLabels = InfoboxDefinitionRegistry.AllLabelDefinitions().Select(d => d.Label).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _knownLabels = HolocronPreflight.ExpectedTargetsByLabel.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     // ── Public API ─────────────────────────────────────────────────────────
@@ -536,7 +534,9 @@ public sealed class HolocronAgent
           chunk-cited year), `[infobox, hard]` (NEVER touch — use Annotate
           instead), `[unknown, hard]` (treat as infobox).
         - **Canonical edge labels**: the curated vocabulary you may use for
-          addEdges, with each label's expected target types declared.
+          addEdges, each with the target types it accepts. When several labels
+          fit, use the most specific one (ownership, use, a base or venue, an
+          event, command) over a generic affiliation.
         - **Canonical property fieldPaths**: template-scoped property fields
           valid for THIS target's type.
 
@@ -554,13 +554,11 @@ public sealed class HolocronAgent
         3. **Target identification** — name the entity the fact relates the
            target to. Find that entity in the chunk's linked-entities list to
            get its PageId. If it isn't [[wikilinked]] in this chunk, skip.
-        4. **Type compatibility** — look up the canonical label's expected
-           target types. The target entity's type MUST match. has_role expects
-           TitleOrPosition (NOT Character, NOT Battle, NOT CelestialBody).
-           affiliated_with expects Organization or Government (NOT Battle, NOT
-           War). family expects Family (NOT CelestialBody, NOT Character). If
-           the type doesn't match, you have the wrong target — re-read the
-           chunk; the actual target is probably a different linked entity.
+        4. **Type compatibility** — look up the label's `targets` in the
+           Canonical edge labels list. The target entity's type MUST be one of
+           them. If it isn't, you have the wrong target or the wrong label —
+           re-read the chunk; the actual target is probably a different linked
+           entity, or a more specific label fits.
         5. **Claim/target consistency** — the entity you target MUST be named
            (or unambiguously referenced) in your claim text. If your claim
            says "Anakin held the role of Commander" the target's name must be
@@ -785,26 +783,31 @@ public sealed class HolocronAgent
         sb.Append('\n');
 
         sb.Append("## Canonical edge labels (you MUST pick from this list — never invent or coin synonyms)\n\n");
-        if (context.CanonicalLabels.Count == 0)
+        // Only labels the pre-flight accepts, each with its declared target types (the same map
+        // the consolidator's type check uses), so the list cannot offer a label or a target type
+        // that would be rejected.
+        var offeredLabels = context.CanonicalLabels.Where(l => _knownLabels.Contains(l.Label)).ToList();
+        if (offeredLabels.Count == 0)
         {
             sb.Append("(label registry empty — do NOT propose any edges this run)\n");
         }
         else
         {
-            sb.Append("Each line: `label` (reverse: `reverse_label`) [N uses] — description\n");
-            foreach (var l in context.CanonicalLabels)
+            sb.Append("Each line: `label` (reverse: `reverse_label`) targets: types [N uses] — description\n");
+            foreach (var l in offeredLabels)
             {
+                var targets = HolocronPreflight.ExpectedTargetsByLabel.TryGetValue(l.Label, out var t) && t.Count > 0 ? string.Join(", ", t.Order(StringComparer.Ordinal)) : "any";
                 sb.AppendFormat(
-                    "- `{0}` (reverse: `{1}`) [{2} uses] — {3}\n",
+                    "- `{0}` (reverse: `{1}`) targets: {2} [{3} uses] — {4}\n",
                     l.Label,
                     string.IsNullOrEmpty(l.Reverse) ? "—" : l.Reverse,
+                    targets,
                     l.UsageCount,
                     string.IsNullOrEmpty(l.Description) ? "(no description)" : l.Description
                 );
             }
             sb.AppendLine();
-            sb.AppendLine("If your intended relationship is conceptually identical to one of these labels, USE that label.");
-            sb.AppendLine("Examples of synonym pitfalls — `member_of` ≈ `affiliated_with`, `led` ≈ `commanded`, `employs` ≈ `hires` ≈ `employer_of`. Pick the canonical form.");
+            sb.AppendLine("If your intended relationship is conceptually identical to one of these labels, USE that label. Never coin a synonym.");
         }
         sb.Append('\n');
 
