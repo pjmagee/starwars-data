@@ -176,6 +176,24 @@ Measured on starwars-dev (read-only, discovery queries only, no LLM calls), befo
 
 All outgoing pages stay in the character's continuity (Legends characters: 100% Legends after the fix). Holocron backlink chunks for Luke Skywalker/Legends: 0 → 1,744. Phase 6 caps each source at 20 pages, so the existing `timeline.characters` documents change only when Phase 6 next regenerates them.
 
+### Place labels whose target is a vessel (issue #67, 2026-11-29)
+
+Some fields that normally name a place name a ship or a ship class instead. 46 Yuuzhan Vong characters list the worldship class `Koros-Strohna` as their `Homeworld`. Objects have a `Location` on the Millennium Falcon, organisations have their `Headquarters` on the Lodestar, missions take `Place` on the Absolution, and food is `Found` on the Halcyon. These links resolve correctly. The problem was that one label meant both "on this planet" and "aboard this ship", so the ontology's range check flagged them, and spatial consumers (the galaxy map, citations) treated a ship as a place.
+
+`NodeBuilders/VesselTargetRelabel.cs` is a shared rule. `NodeBuilderBase.Build` applies it to every node type, before the per-type `OnFinalize`. When the target's node type is under the ontology's `Craft` class (`OntologyCuration.AbstractClasses["Craft"]`), the rule replaces the label as follows (Design-024 Pattern A: a clean replacement that keeps `SourceFieldLabel`):
+
+| Place label | Vessel label (reverse) |
+| --- | --- |
+| `homeworld` | `home_vessel` (`home_vessel_of`) |
+| `located_at` | `located_aboard` (`has_aboard`) |
+| `headquartered_at` | `headquartered_aboard` (`hosts_headquarters`) |
+| `took_place_at` | `took_place_aboard` (`hosted_battle`) |
+| `found_at` | `found_aboard` (`has_aboard`) |
+
+A named `SpaceStation` is still a Place, so it keeps the place label. `home_vessel` was chosen over `born_aboard` because the `Homeworld` field means origin, not birthplace: birth is the separate temporal `Born` field, and its links are deliberately not turned into edges. The new labels are seeded in `FieldSemantics` (`__home_vessel`, …), with the Craft types as their declared range. `VesselTargetRelabelTests` (Unit tier) cover the rule and guard that range against drift.
+
+Measured on starwars-dev, KG rebuild 2026-11-29: 1,183 edges were relabelled (`located_aboard` 494, `headquartered_aboard` 300, `took_place_aboard` 198, `found_aboard` 142, `home_vessel` 49). Ontology issues went from 239 to 233. Range violations went from 112 (20,525 edges) to 106 (19,402 edges). The `homeworld → StarshipClass` violation is gone, and so are `located_at`/`headquartered_at`/`took_place_at`/`found_at → IndividualShip` and `located_at → StarshipClass`. The rebuild added no new issues.
+
 ### How to add a new node type
 
 1. Add the constant to `KgNodeTypes`.

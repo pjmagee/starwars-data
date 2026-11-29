@@ -521,7 +521,20 @@ internal static class FieldSemantics
         // religious cosmology — so the Religion target list applies.
         ["Domain"] = new("has_domain", "domain_of", "Yuuzhan Vong domain affiliation", ["Religion", "Organization"], "cultural"),
         ["Caste"] = new("has_caste", "caste_of", "Yuuzhan Vong caste affiliation", ["Religion", "Organization"], "cultural"),
+
+        // ── Issue #67: place labels whose target is a vessel (NodeBuilders/VesselTargetRelabel) ──
+        // Synthetic seeds, like the "__" entries above: registered so the relabelled edges have a
+        // reverse, a description and a declared range (the ontology's Craft class).
+        ["__home_vessel"] = new("home_vessel", "home_vessel_of", "Ship or ship class a character comes from, given as its homeworld (e.g. a Yuuzhan Vong worldship)", VesselTargets, "location"),
+        ["__located_aboard"] = new("located_aboard", "has_aboard", "Located aboard a ship or vehicle", VesselTargets, "location"),
+        ["__headquartered_aboard"] = new("headquartered_aboard", "hosts_headquarters", "Headquarters aboard a ship", VesselTargets, "location"),
+        ["__took_place_aboard"] = new("took_place_aboard", "hosted_battle", "Conflict or event that took place aboard a ship", VesselTargets, "location"),
+        ["__found_aboard"] = new("found_aboard", "has_aboard", "Found aboard a ship or vehicle", VesselTargets, "location"),
     };
+
+    /// <summary>Declared range of the issue #67 vessel labels: the node types under the ontology's <c>Craft</c> class.</summary>
+    static string[] VesselTargets =>
+        ["IndividualShip", "IndividualVehicle", "Starship", "StarshipClass", "ShipSeries", "SpaceStationClass", "RepulsorliftVehicle", "GroundVehicle", "AquaticVehicle", "AirVehicle", "Vehicle"];
 
     /// <summary>
     /// Field labels that produce temporal facets on the node.
