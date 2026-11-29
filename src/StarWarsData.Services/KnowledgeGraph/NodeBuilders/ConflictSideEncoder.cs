@@ -39,6 +39,9 @@ namespace StarWarsData.Services.KnowledgeGraph.NodeBuilders;
 ///   generic article ("mercenaries", "battle droids", "starship") — a kind of force, never a
 ///   specific person — so it is <c>forces_involved</c> too.</item>
 /// </list>
+/// <para>Follow-up: a <c>ppl</c> value that also links a typed person ("Captain Bolvan",
+/// "Jedi youngling Kildo") describes that person. Its links to pages that are not nodes are
+/// titles and roles, so they are dropped instead of becoming <c>forces_involved</c>.</para>
 /// </summary>
 internal static class ConflictSideEncoder
 {
@@ -100,6 +103,7 @@ internal static class ConflictSideEncoder
     /// </summary>
     public static void StampSideIndex(NodeBuilderContext ctx, List<RelationshipEdge> edges)
     {
+        var valuesNamingAPerson = ValuesNamingAPerson(ctx, edges);
         for (var i = edges.Count - 1; i >= 0; i--)
         {
             var edge = edges[i];
@@ -126,6 +130,16 @@ internal static class ConflictSideEncoder
             }
 
             var target = ctx.NodeTypeByPageId.GetValueOrDefault(edge.ToId, "");
+
+            // A ppl value that links a person is about that person: its other links that are not
+            // nodes are titles and roles ("Captain" in "Captain Bolvan", "majordomo" in
+            // "Ogomoor, majordomo for Soergg the Hutt"), not a generic force.
+            if (prefix == "ppl" && edge.Label == Participants && target.Length == 0 && edge.ToId != 0 && edge.Meta?.RawValue is { } raw && valuesNamingAPerson.Contains((sourceField, raw)))
+            {
+                edges.RemoveAt(i);
+                continue;
+            }
+
             if (prefix == "side" && edge.Label == Belligerent && People.Contains(target) && IsPossessive(edge.ToName, edge.Meta?.RawValue))
                 edge.Label = CommandedBy;
             else if (prefix == "ppl" && edge.Label == Participants && (ForceTypes.Contains(target) || (target.Length == 0 && edge.ToId != 0)))
@@ -134,5 +148,19 @@ internal static class ConflictSideEncoder
             edge.Meta ??= new EdgeMeta();
             edge.Meta.SideIndex = side;
         }
+    }
+
+    /// <summary>The (field, raw value) pairs of multi-link <c>ppl</c> values with a link to a typed person or droid.</summary>
+    static HashSet<(string Field, string Raw)> ValuesNamingAPerson(NodeBuilderContext ctx, List<RelationshipEdge> edges)
+    {
+        var set = new HashSet<(string, string)>();
+        foreach (var edge in edges)
+        {
+            if (edge.Meta is not { SourceFieldLabel: { } field, RawValue: { } raw } || !field.StartsWith("ppl", StringComparison.OrdinalIgnoreCase))
+                continue;
+            if (People.Contains(ctx.NodeTypeByPageId.GetValueOrDefault(edge.ToId, "")))
+                set.Add((field, raw));
+        }
+        return set;
     }
 }

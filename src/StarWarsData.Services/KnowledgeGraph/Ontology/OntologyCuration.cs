@@ -156,6 +156,7 @@ public static class OntologyCuration
         ["headquartered_at"] = (["headquarters", "based at", "base"], ["headquarters of"]),
         ["based_at"] = (["works at", "stationed at", "attends", "workplace"], ["staff", "regulars", "people based there"]),
         ["served_at"] = (["on the menu at", "where to drink", "where to eat"], ["menu", "dishes", "drinks served"]),
+        ["serves_aboard"] = (["crew of", "serves on", "ship", "crewmate"], ["crew", "crew members", "complement"]),
         ["used_by"] = (["user", "wielded by", "wielder", "piloted by"], ["weapons used", "wields"]),
         ["involved_in_event"] = (["competition", "took part in event"], ["contestants"]),
         ["has_native_species"] = (["native species", "natives"], ["native to", "native planet"]),

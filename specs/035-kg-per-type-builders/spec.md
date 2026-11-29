@@ -222,6 +222,21 @@ The `affiliated_with` range is widened with Character, Species and CelestialBody
 
 Measured on starwars-dev with one KG rebuild per commit (2026-11-29). Ontology issues went from 233 to 217 (#74), then 206 (#75), then 190 (#76). Range violations went from 106 (19,402 edges) to 90 (15,746), then 79 (9,176), then 63 (3,811). No step added an issue. `affiliated_with` → TitleOrPosition went from 102 to 71 and `belligerent` → TitleOrPosition from 101 to 47: both now hold only the whole-value group titles. Total edges went from 600,588 to 600,463 (98 more qualifiers dropped, 27 more duplicates merged). Phase 5 took 50–66 s, against 55 s on `main`. New label counts: `forces_involved` 5,504, `based_at` 1,613, `event_involves` 1,007, `involved_in_event` 977, `component_made_by` 665, `served_at` 596; `used_by` from `Affiliation` 635; `owned_by` from place affiliations 734. Tests: `KgDeclaredRangeTests`, `AffiliationRelabelTests`, `ConflictForcesAndEquipmentTests` (Unit tier).
 
+### Remaining small range violations (2026-11-29)
+
+Follow-up to #74–#76 for the next five entries on the prod ontology issue list (221 issues, 71 range violations). Each fix uses the same tools as the earlier ones: a widened declared range where the data is correct, and a class-based relabel or a dropped edge where it is not.
+
+| Violation (dev edges) | Source field | Cause | Fix |
+| --- | --- | --- | --- |
+| `affiliated_with` → IndividualShip (168) | Character `Affiliation(s)` (133), Droid / Food / ship / weapon `Affiliation` | Crew affiliations: the FarStar's crew and droids, a diner ship's menu, a mounted cannon | `AffiliationRelabel` gets a Craft-target rule. A person or droid becomes `serves_aboard` (new label, reverse `has_crew_member`, range = the Craft types). Food becomes `served_at`, whose range now includes the Craft types. Anything else (weapon, auxiliary craft, band, droid model) becomes `located_aboard` |
+| `manufactured_by` → Species (205) | `Manufacturer` on ships, weapons, droids, vehicles | Correct data: Arkanian pistols, Colicoid droidekas, Yuuzhan Vong bioships | Range += Species, as `built_by` (#74) |
+| `belligerent` → CelestialBody (114) | `side1..4` on wars, battles, missions, treaties | A planet standing for its polity (Alsakan and Coruscant in the Alsakan Conflicts, "Romin tyrant government") | Range += CelestialBody, as `affiliated_with` (#75). It also clears `belligerent` → Sector (26), which is under the same AstronomicalPlace class |
+| `has_participant` → Organization (57) / Species (41) | Event `Participants` | Correct data: an event's participants are often groups ("Stormtroopers", the Jedi) or a species ("Two Neimoidians") | Range += Organization, Species. It also clears `has_participant` → Religion (30), which is under Group. Because the label now accepts groups, a title that is the whole value is kept (see `IsTitleQualifier`) |
+
+**`forces_involved` unresolved share (19.6 %).** This is not a link-resolution miss. All 390 untyped targets are real `raw.pages` entries without an infobox: generic articles such as "mercenaries", "droid", "starship" and "pirates". By the #76 rule these are generic forces. However, 111 of the 1,077 untyped edges came from a `ppl` value that also links a typed person: "Captain" in "Captain Bolvan", "youngling" in "Jedi youngling Kildo", "majordomo" in "Ogomoor, majordomo for Soergg the Hutt". In those values the untyped link is a title or role of the named person, not a force. `ConflictSideEncoder` now drops them; the person keeps `participants`. The remaining share is generic articles, which will never be nodes.
+
+Measured on starwars-dev, one KG rebuild of `origin/main` then one of this branch (2026-11-29). Ontology issues went from 190 to 183. Range violations went from 63 (3,811 edges) to 56 (3,170 edges). No issue was added. Total edges went from 600,463 to 600,365. `forces_involved` went from 5,504 to 5,391 edges (unresolved share 19.6 % → 17.9 %). New `serves_aboard` has 165 edges; `located_aboard` went from 494 to 505 and `served_at` from 596 to 602. Tests: `AffiliationRelabelTests`, `KgDeclaredRangeTests`, `ConflictForcesAndEquipmentTests` (Unit tier).
+
 ### How to add a new node type
 
 1. Add the constant to `KgNodeTypes`.

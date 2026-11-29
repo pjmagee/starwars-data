@@ -41,6 +41,13 @@ public class AffiliationRelabelTests
     [DataRow(KgNodeTypes.Droid, "Mos Eisley Cantina", "Store", "based_at")]
     [DataRow(KgNodeTypes.Character, "Peragus Mining Facility", KgNodeTypes.SpaceStation, "based_at")]
     [DataRow("Family", "Royal Imperial Academy", "Structure", "based_at")]
+    [DataRow(KgNodeTypes.Character, "FarStar", KgNodeTypes.IndividualShip, "serves_aboard")]
+    [DataRow(KgNodeTypes.Droid, "FarStar", KgNodeTypes.IndividualShip, "serves_aboard")]
+    [DataRow(KgNodeTypes.Food, "Tuggs' Grub", KgNodeTypes.IndividualShip, "served_at")]
+    [DataRow(KgNodeTypes.Weapon, "Millennium Falcon", KgNodeTypes.IndividualShip, "located_aboard")]
+    [DataRow(KgNodeTypes.IndividualShip, "FarStar", KgNodeTypes.IndividualShip, "located_aboard")]
+    [DataRow("Band", "Aurorient Express", KgNodeTypes.IndividualShip, "located_aboard")]
+    [DataRow("DroidSeries", "Star of Empire", KgNodeTypes.IndividualShip, "located_aboard")]
     public void Affiliation_is_relabelled_by_source_and_target(string sourceType, string target, string targetType, string expected)
     {
         // The Character template spells the field "Affiliation(s)".
@@ -109,11 +116,28 @@ public class AffiliationRelabelTests
     public void Every_new_label_is_declared_and_covers_what_it_receives()
     {
         var declared = FieldSemantics.Relationships.Values.ToLookup(d => d.Label, StringComparer.OrdinalIgnoreCase);
-        foreach (var label in new[] { AffiliationRelabel.UsedBy, AffiliationRelabel.OwnedBy, AffiliationRelabel.InvolvedInEvent, AffiliationRelabel.ServedAt, AffiliationRelabel.BasedAt })
+        foreach (
+            var label in new[]
+            {
+                AffiliationRelabel.UsedBy,
+                AffiliationRelabel.OwnedBy,
+                AffiliationRelabel.InvolvedInEvent,
+                AffiliationRelabel.ServedAt,
+                AffiliationRelabel.BasedAt,
+                AffiliationRelabel.ServesAboard,
+                AffiliationRelabel.LocatedAboard,
+            }
+        )
             Assert.AreNotEqual(0, declared[label].Count(), $"{label} has no FieldSemantics entry.");
 
         var affiliated = declared["affiliated_with"].SelectMany(d => d.ExpectedTargetTypes).ToHashSet();
         foreach (var kept in new[] { KgNodeTypes.Character, KgNodeTypes.Species, KgNodeTypes.CelestialBody })
             Assert.IsTrue(affiliated.Contains(kept), $"affiliated_with keeps {kept} targets, so its range must declare it.");
+
+        foreach (var vesselLabel in new[] { AffiliationRelabel.ServesAboard, AffiliationRelabel.ServedAt, AffiliationRelabel.LocatedAboard })
+            Assert.IsTrue(
+                declared[vesselLabel].SelectMany(d => d.ExpectedTargetTypes).Contains(KgNodeTypes.IndividualShip),
+                $"{vesselLabel} receives ship targets from Affiliation, so its range must declare IndividualShip."
+            );
     }
 }

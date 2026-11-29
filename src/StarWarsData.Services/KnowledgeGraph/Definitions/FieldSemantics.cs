@@ -368,7 +368,10 @@ internal static class FieldSemantics
         ["ppl2"] = new("participants", "participated_in", "Side 2 participants", ["Character", "Person"], "military"),
         ["ppl3"] = new("participants", "participated_in", "Side 3 participants", ["Character", "Person"], "military"),
         ["ppl4"] = new("participants", "participated_in", "Side 4 participants", ["Character", "Person"], "military"),
-        ["Participants"] = new("has_participant", "participated_in", "Participants", ["Character", "Person"], "military"),
+        // Organization and Species added: an event's participants are often groups ("Stormtroopers",
+        // the Jedi) or a species ("Two Neimoidians"). Organization widens to the Group class
+        // (Religion, Military_unit…) and Species to Lifeform in the ontology check.
+        ["Participants"] = new("has_participant", "participated_in", "Participants", ["Character", "Person", "Organization", "Species"], "military"),
         ["Galactic Civil War"] = new("has_conflict", "happened_at", "Galactic Civil War events", ["Battle", "War"], "military"),
         ["Clone Wars"] = new("has_conflict", "happened_at", "Clone Wars events", ["Battle", "War"], "military"),
         ["Local conflict"] = new("has_conflict", "happened_at", "Local conflict", ["Battle", "War"], "military"),
@@ -376,7 +379,9 @@ internal static class FieldSemantics
         ["Present for battles/events"] = new("present_for_battle", "had_present", "Present for battles", ["Battle"], "military"),
 
         // ── Technology / constructed objects ──
-        ["Manufacturer"] = new("manufactured_by", "manufactures", "Manufacturer", ["Company", "Organization"], "economic"),
+        // Species added: weapons, ships and droids made by a species' own craft (Arkanian pistols,
+        // Colicoid droidekas, Yuuzhan Vong bioships), as built_by accepts it (#74).
+        ["Manufacturer"] = new("manufactured_by", "manufactures", "Manufacturer", ["Company", "Organization", "Species"], "economic"),
         // Species added (#74): ancient structures and cities are built by a species (Sephi, Hutts, Sharu).
         ["Builder"] = new("built_by", "built", "Builder", ["Character", "Person", "Company", "Species"], "economic"),
         ["Builder(s)"] = new("built_by", "built", "Builders", ["Character", "Person", "Company", "Species"], "economic"),
@@ -544,7 +549,15 @@ internal static class FieldSemantics
         // ── Issue #75: the generic Affiliation field by source and target class (NodeBuilders/AffiliationRelabel) ──
         // used_by (Users) and owned_by (Owner(s)) already have entries; these are the new labels.
         ["__involved_in_event"] = new("involved_in_event", "involves", "Taking part in, or used at, an event, holiday or competition (from an Affiliation field)", ["Event"], "temporal"),
-        ["__served_at"] = new("served_at", "serves", "Food or drink served at a cantina, diner or other venue (from an Affiliation field)", ["Structure", "Store", "Location"], "food"),
+        ["__served_at"] = new(
+            "served_at",
+            "serves",
+            "Food or drink served at a cantina, diner or other venue, or aboard a ship (from an Affiliation field)",
+            ["Structure", "Store", "Location", .. VesselTargets],
+            "food"
+        ),
+        // A person or droid whose Affiliation is a ship: its crew or complement (AffiliationRelabel).
+        ["__serves_aboard"] = new("serves_aboard", "has_crew_member", "Serves aboard a ship: crew, droid complement or passenger (from an Affiliation field)", VesselTargets, "military"),
         ["__based_at"] = new(
             "based_at",
             "base_of",
@@ -588,8 +601,10 @@ internal static class FieldSemantics
     /// Declared range of <c>belligerent</c>: groups fight, and so do species (#74: Wookiees, Gungans
     /// as a side) and single people (#76: duellists and lone combatants listed plainly as a side;
     /// a possessive side such as "Revan's forces" becomes commanded_by in ConflictSideEncoder).
+    /// CelestialBody too: a planet, system or sector standing for its polity is a side
+    /// (Alsakan and Coruscant in the Alsakan Conflicts), as it is for affiliated_with (#75).
     /// </summary>
-    static string[] Belligerents => ["Organization", "Government", "Military_unit", "Species", "Character", "Person"];
+    static string[] Belligerents => ["Organization", "Government", "Military_unit", "Species", "Character", "Person", "CelestialBody"];
 
     /// <summary>
     /// Declared range of <c>event_involves</c> (#74): one type per ontology class the Year Events

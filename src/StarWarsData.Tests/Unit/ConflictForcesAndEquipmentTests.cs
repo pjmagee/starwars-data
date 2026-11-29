@@ -48,6 +48,32 @@ public class ConflictForcesAndEquipmentTests
     public void Mission_ppl_people_and_other_targets_stay_participants(string targetType) =>
         Assert.AreEqual("participants", Build(NodeBuilderContexts.SingleLinkedField(KgNodeTypes.Mission, "ppl1", "Ezra Bridger", targetType)).Single().Label);
 
+    [TestMethod]
+    [DataRow("Captain Bolvan", "Captain", "Bolvan")]
+    [DataRow("Jedi youngling Kildo", "youngling", "Kildo")]
+    [DataRow("Ogomoor, majordomo for Soergg the Hutt", "majordomo", "Ogomoor")]
+    public void Mission_ppl_title_or_role_of_a_named_person_is_dropped(string value, string title, string person)
+    {
+        var ctx = NodeBuilderContexts.MultiLinkField(KgNodeTypes.Mission, "ppl1", value, (title, ""), (person, KgNodeTypes.Character));
+
+        var edge = Build(ctx).Single();
+
+        Assert.AreEqual(person, edge.ToName);
+        Assert.AreEqual("participants", edge.Label);
+        Assert.AreEqual(1, edge.Meta?.SideIndex);
+    }
+
+    [TestMethod]
+    public void Mission_ppl_generic_links_without_a_person_stay_forces()
+    {
+        var ctx = NodeBuilderContexts.MultiLinkField(KgNodeTypes.Mission, "ppl2", "2 Black Sun transports", ("Black Sun", KgNodeTypes.Organization), ("transports", ""));
+
+        var labels = Build(ctx).ToDictionary(e => e.ToName, e => e.Label);
+
+        Assert.AreEqual("forces_involved", labels["Black Sun"]);
+        Assert.AreEqual("forces_involved", labels["transports"], "A link that is not a node is a generic force when no person is named.");
+    }
+
     // ── Possessive belligerent sides ──
 
     [TestMethod]
