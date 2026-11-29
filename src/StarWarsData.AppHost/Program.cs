@@ -198,6 +198,11 @@ var admin = builder
         displayName: "4c. Create Vector Indexes",
         commandOptions: Etl("Creates MongoDB Atlas vector search indexes on embeddings. Run after 4a.", "DatabaseSearch")
     )
+    .WithHttpCommand(
+        path: "/api/admin/mongo/convert-chunk-embeddings",
+        displayName: "4d. Convert Embeddings to float32",
+        commandOptions: Etl("Rewrites stored chunk embeddings from double arrays to packed float32 binData (spec 047). Throttled, resumable, no OpenAI spend.", "ArrowSync")
+    )
     // ── Phase 5: Knowledge Graph (deterministic) ──
     .WithHttpCommand(
         path: "/api/admin/mongo/build-infobox-graph",
@@ -275,6 +280,16 @@ builder
         // Configure all services with restart policy and Unraid labels
         foreach (var (name, service) in compose.Services)
         {
+            // Vector index the query path uses (spec 047). The compose default is the pre-047
+            // float index, so deploying this build changes nothing until the host's .env sets
+            // CHUNKS_VECTOR_INDEX to the new index (after it is READY and passes the recall gate).
+            // ApiService and Admin (Holocron, index jobs) must agree, so both get it.
+            if (name is "apiservice" or "admin")
+            {
+                service.Environment ??= [];
+                service.Environment["Settings__ChunksVectorIndexName"] = "${CHUNKS_VECTOR_INDEX:-chunks_vector_index}";
+            }
+
             // Migration container runs once and exits — don't restart it
             service.Restart = name == "mongodb-migrations" ? "no" : "unless-stopped";
             service.Labels ??= [];

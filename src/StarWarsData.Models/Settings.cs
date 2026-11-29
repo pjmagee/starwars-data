@@ -95,6 +95,44 @@ public class SettingsOptions
     /// </summary>
     public int EmbeddingDimensions { get; set; } = 1536;
 
+    /// <summary>
+    /// Name of the Atlas Vector Search index on <c>search.chunks.embedding</c> that every
+    /// <c>$vectorSearch</c> uses (<c>SemanticSearchService</c>: <c>/search</c>, <c>semantic_search</c>,
+    /// the map search and Holocron). It is also the default name <c>CreateVectorIndexAsync</c> builds.
+    /// The index MUST exist: <c>$vectorSearch</c> on a missing index returns no rows, not an error.
+    /// Switch indexes with zero downtime by building the new one under another name, then flipping
+    /// this setting (spec 047 rollout). The published compose overrides it per host via
+    /// <c>CHUNKS_VECTOR_INDEX</c>.
+    /// </summary>
+    public string ChunksVectorIndexName { get; set; } = "chunks_vector_index_bq";
+
+    /// <summary>
+    /// <c>quantization</c> of the vector field when <c>CreateVectorIndexAsync</c> builds an index:
+    /// <c>none</c> (full float), <c>scalar</c> (int8, 4× less RAM) or <c>binary</c> (1 bit + rescore
+    /// against the full vectors, ~30× less RAM). See <see cref="VectorIndexQuantization"/> and the
+    /// spec 047 research. Changing it only affects indexes built afterwards.
+    /// </summary>
+    public string ChunksVectorIndexQuantization { get; set; } = VectorIndexQuantization.Binary;
+
+    /// <summary>
+    /// <c>$vectorSearch</c> <c>numCandidates</c> = <c>limit × this</c>. 40 holds recall@10 ≈ 0.98 with
+    /// binary quantization (spec 047); 20 is enough for a float or scalar index.
+    /// </summary>
+    public int VectorNumCandidatesMultiplier { get; set; } = 40;
+
+    /// <summary>
+    /// How new chunk embeddings are stored: <c>float32</c> (packed BSON binData vector, subtype 9,
+    /// 6 KB per 1536-d vector) or <c>double</c> (legacy array of doubles, ~20 KB). Readers accept both.
+    /// See <see cref="EmbeddingStorageFormats"/>.
+    /// </summary>
+    public string EmbeddingStorageFormat { get; set; } = EmbeddingStorageFormats.Float32;
+
+    /// <summary>Docs per batch for the Admin job that converts stored array embeddings to float32 binData.</summary>
+    public int EmbeddingConversionBatchSize { get; set; } = 500;
+
+    /// <summary>Pause between conversion batches, so mongot's change-stream re-ingest and the shared server keep up.</summary>
+    public int EmbeddingConversionBatchDelayMs { get; set; } = 200;
+
     /// <summary>Default reasoning effort for the AskAI agent (<c>/kernel/stream</c>). Empty = model default (not sent); "none" is sent.</summary>
     public string? AskReasoningEffort { get; set; } = "none";
 
@@ -366,6 +404,9 @@ public static class Collections
 
     // ── Admin ──
     public const string JobToggles = "admin.job_toggles";
+
+    /// <summary>Resume cursors for long-running one-off data conversions (spec 047 embedding conversion).</summary>
+    public const string MigrationState = "admin.migration_state";
 
     /// <summary>
     /// One document per UTC day, populated by the nightly OpenAI spend sync.

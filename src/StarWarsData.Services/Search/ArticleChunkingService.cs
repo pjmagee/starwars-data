@@ -19,9 +19,13 @@ public partial class ArticleChunkingService
     readonly ILogger<ArticleChunkingService> _logger;
     readonly IMongoCollection<BsonDocument> _pages;
     readonly IMongoCollection<ArticleChunk> _chunks;
+    readonly IMongoCollection<BsonDocument> _chunksRaw;
     readonly IEmbeddingGenerator<string, Embedding<float>> _embedder;
     readonly OpenAiStatusService _aiStatus;
     readonly int _embeddingDimensions;
+    readonly string _vectorIndexName;
+    readonly string _vectorIndexQuantization;
+    readonly string _embeddingStorageFormat;
 
     /// <summary>Target max chars per chunk. Aims for ~1500 tokens of content — a good balance
     /// between semantic richness and staying within model limits. Token-dense content (tables,
@@ -46,9 +50,13 @@ public partial class ArticleChunkingService
         var db = mongoClient.GetDatabase(settings.Value.DatabaseName);
         _pages = db.GetCollection<BsonDocument>(Collections.Pages);
         _chunks = db.GetCollection<ArticleChunk>(Collections.SearchChunks);
+        _chunksRaw = db.GetCollection<BsonDocument>(Collections.SearchChunks);
         _embedder = embedder;
         _aiStatus = aiStatus;
         _embeddingDimensions = settings.Value.EmbeddingDimensions;
+        _vectorIndexName = settings.Value.ChunksVectorIndexName;
+        _vectorIndexQuantization = settings.Value.ChunksVectorIndexQuantization;
+        _embeddingStorageFormat = settings.Value.EmbeddingStorageFormat;
     }
 
     /// <summary>Max inputs per <c>/v1/embeddings</c> request (OpenAI hard limit is 2048).</summary>
@@ -292,7 +300,8 @@ public partial class ArticleChunkingService
                     );
                 }
 
-                await _chunks.InsertManyAsync(chunkDocs, cancellationToken: ct);
+                if (chunkDocs.Count > 0)
+                    await _chunksRaw.InsertManyAsync(chunkDocs.Select(ToStorageDocument), cancellationToken: ct);
                 totalChunks += chunkDocs.Count;
                 processed++;
                 consecutiveApiErrors = 0; // Reset on success
@@ -582,34 +591,131 @@ public partial class ArticleChunkingService
     }
 
     /// <summary>
-    /// Create a vector search index on the chunks collection.
+    /// Serialize a chunk for insert with its embedding in <c>Settings.EmbeddingStorageFormat</c>
+    /// (float32 binData by default, spec 047). The chunk gets its ObjectId here because the
+    /// insert goes through the untyped collection.
     /// </summary>
-    public async Task CreateVectorIndexAsync(CancellationToken ct = default)
+    internal BsonDocument ToStorageDocument(ArticleChunk chunk) => ToStorageDocument(chunk, _embeddingStorageFormat);
+
+    internal static BsonDocument ToStorageDocument(ArticleChunk chunk, string storageFormat)
     {
-        var vectorDef = new BsonDocument
+        if (string.IsNullOrEmpty(chunk.Id))
+            chunk.Id = ObjectId.GenerateNewId().ToString();
+        var doc = chunk.ToBsonDocument();
+        doc[ArticleChunkBsonFields.Embedding] = EmbeddingVectorBson.Encode(chunk.Embedding, storageFormat);
+        return doc;
+    }
+
+    /// <summary>
+    /// The <c>vectorSearch</c> index definition for <c>search.chunks</c>: the embedding field
+    /// (cosine, <paramref name="dimensions"/>, optional <paramref name="quantization"/>) plus the
+    /// type / continuity / realm filter fields.
+    /// </summary>
+    public static BsonDocument BuildVectorIndexDefinition(int dimensions, string quantization)
+    {
+        if (!VectorIndexQuantization.IsValid(quantization))
+            throw new ArgumentOutOfRangeException(nameof(quantization), quantization, "Expected none, scalar or binary.");
+
+        var vectorField = new BsonDocument
+        {
+            { "type", "vector" },
+            { "path", ArticleChunkBsonFields.Embedding },
+            { "numDimensions", dimensions },
+            { "similarity", "cosine" },
+        };
+        if (quantization != VectorIndexQuantization.None)
+            vectorField["quantization"] = quantization;
+
+        return new BsonDocument
         {
             {
                 "fields",
                 new BsonArray
                 {
-                    new BsonDocument
-                    {
-                        { "type", "vector" },
-                        { "path", ArticleChunkBsonFields.Embedding },
-                        { "numDimensions", _embeddingDimensions },
-                        { "similarity", "cosine" },
-                    },
+                    vectorField,
                     new BsonDocument { { "type", "filter" }, { "path", ArticleChunkBsonFields.Type } },
                     new BsonDocument { { "type", "filter" }, { "path", ArticleChunkBsonFields.Continuity } },
                     new BsonDocument { { "type", "filter" }, { "path", ArticleChunkBsonFields.Realm } },
                 }
             },
         };
+    }
 
-        var model = new CreateSearchIndexModel(name: "chunks_vector_index", type: SearchIndexType.VectorSearch, definition: vectorDef);
+    /// <summary>
+    /// Create the chunks vector search index. Defaults: name <c>Settings.ChunksVectorIndexName</c>,
+    /// quantization <c>Settings.ChunksVectorIndexQuantization</c>. Pass another
+    /// <paramref name="indexName"/> to build a replacement next to the live index (spec 047
+    /// zero-downtime switch). Idempotent: an index that already exists under the name is left
+    /// alone (its definition is logged when it differs). The build itself is asynchronous in
+    /// mongot; poll <see cref="ListVectorIndexesAsync"/> until it is READY.
+    /// </summary>
+    public async Task CreateVectorIndexAsync(string? indexName, string? quantization, CancellationToken ct = default)
+    {
+        var name = string.IsNullOrWhiteSpace(indexName) ? _vectorIndexName : indexName.Trim();
+        var q = string.IsNullOrWhiteSpace(quantization) ? _vectorIndexQuantization : quantization.Trim().ToLowerInvariant();
+        var vectorDef = BuildVectorIndexDefinition(_embeddingDimensions, q);
 
+        var existing = (await ListVectorIndexesAsync(ct)).FirstOrDefault(i => i.Name == name);
+        if (existing is not null)
+        {
+            if (existing.Quantization != q)
+                _logger.LogWarning(
+                    "Vector index {Index} already exists with quantization={Existing}, not {Requested}; not changing it. Build a new index under another name to switch.",
+                    name,
+                    existing.Quantization,
+                    q
+                );
+            else
+                _logger.LogInformation("Vector index {Index} already exists ({Status}); nothing to do", name, existing.Status);
+            return;
+        }
+
+        var model = new CreateSearchIndexModel(name: name, type: SearchIndexType.VectorSearch, definition: vectorDef);
         await _chunks.SearchIndexes.CreateOneAsync(model, ct);
-        _logger.LogInformation("Vector search index created on chunks collection");
+        _logger.LogInformation("Vector search index {Index} (quantization={Quantization}) requested on the chunks collection", name, q);
+    }
+
+    /// <summary>Hangfire-friendly overload: builds the index named by the settings.</summary>
+    public Task CreateVectorIndexAsync(CancellationToken ct = default) => CreateVectorIndexAsync(null, null, ct);
+
+    /// <summary>Search indexes on <c>search.chunks</c>, with which one the query path uses.</summary>
+    public async Task<List<VectorIndexInfo>> ListVectorIndexesAsync(CancellationToken ct = default)
+    {
+        var cursor = await _chunks.SearchIndexes.ListAsync(cancellationToken: ct);
+        var docs = await cursor.ToListAsync(ct);
+        return docs.Select(d =>
+            {
+                var name = d.GetValue("name", "").AsString;
+                var def = d.GetValue("latestDefinition", BsonNull.Value) as BsonDocument;
+                var vectorField = (def?.GetValue("fields", new BsonArray()) as BsonArray)?.OfType<BsonDocument>().FirstOrDefault(f => f.GetValue("type", "").AsString == "vector");
+                return new VectorIndexInfo(
+                    Name: name,
+                    Status: d.GetValue("status", "").AsString,
+                    Queryable: d.GetValue("queryable", false).ToBoolean(),
+                    Active: name == _vectorIndexName,
+                    Quantization: vectorField is null ? null : vectorField.GetValue("quantization", VectorIndexQuantization.None).AsString,
+                    Definition: def?.ToJson()
+                );
+            })
+            .ToList();
+    }
+
+    /// <summary>
+    /// Drop a chunks search index by name. Refuses the index the query path is configured to use
+    /// (<c>Settings.ChunksVectorIndexName</c>) so a typo cannot take semantic search offline.
+    /// Returns false when no index has that name.
+    /// </summary>
+    public async Task<bool> DropVectorIndexAsync(string indexName, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(indexName))
+            throw new ArgumentException("Index name is required.", nameof(indexName));
+        if (indexName == _vectorIndexName)
+            throw new InvalidOperationException($"'{indexName}' is the active vector index (Settings.ChunksVectorIndexName); flip the setting before dropping it.");
+        if ((await ListVectorIndexesAsync(ct)).All(i => i.Name != indexName))
+            return false;
+        await _chunks.SearchIndexes.DropOneAsync(indexName, ct);
+        _logger.LogInformation("Vector search index {Index} dropped", indexName);
+        return true;
     }
 
     /// <summary>

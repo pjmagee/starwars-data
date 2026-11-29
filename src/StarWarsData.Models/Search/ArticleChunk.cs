@@ -54,8 +54,13 @@ public class ArticleChunk
     [BsonRepresentation(BsonType.String)]
     public Realm Realm { get; set; } = Realm.Unknown;
 
-    /// <summary>The embedding vector (<c>Settings.EmbeddingModel</c>, <c>Settings.EmbeddingDimensions</c> — text-embedding-3-small / 1536 by default).</summary>
+    /// <summary>
+    /// The embedding vector (<c>Settings.EmbeddingModel</c>, <c>Settings.EmbeddingDimensions</c> — text-embedding-3-small / 1536 by default).
+    /// Stored as a packed float32 binData vector (spec 047); legacy docs hold an array of doubles,
+    /// and <see cref="EmbeddingVectorSerializer"/> reads both.
+    /// </summary>
     [BsonElement("embedding")]
+    [BsonSerializer(typeof(EmbeddingVectorSerializer))]
     public float[] Embedding { get; set; } = [];
 
     /// <summary>

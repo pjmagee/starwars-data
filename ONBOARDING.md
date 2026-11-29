@@ -109,7 +109,9 @@ restored documents (so **no re-embedding, no OpenAI spend**) — you just need t
 recreate the index definitions over them.
 
 In the **Aspire dashboard**, on the `admin` resource, run **Ensure All
-Indexes** once. It chains pages → chunks → vector indexes.
+Indexes** once. It chains pages → chunks → vector indexes. The vector index it
+builds is `Settings.ChunksVectorIndexName` (`chunks_vector_index_bq`, binary
+quantization; spec 047), the same name the query path reads.
 
 Until you do this, full-text/semantic search and the RAG tools return empty.
 

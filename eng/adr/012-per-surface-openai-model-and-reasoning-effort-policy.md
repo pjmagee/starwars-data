@@ -203,3 +203,19 @@ At these list prices, the same 30-day workload drops from $4.75 to an estimated 
 ## Amendment 2026-11-28: Holocron provenance backfill
 
 The owner chose to rewrite the historical provenance (#42 Q6). Git history shows no truth window: since Holocron landed (2026-04-26), the unkeyed `IChatClient` in both ApiService and Admin was gpt-5.4-mini, and `HolocronModel` was never wired to a client. Migration `0019-correct-holocron-model-provenance` therefore rewrites every `modelId: "gpt-5.4"` in `kg.enrichments`, `kg.edge_enrichments` and `kg.enrichment_jobs` to `"gpt-5.4-mini"`, and stamps `modelIdCorrectedFrom` / `modelIdCorrectedAt` on each row so the change can be audited. It reaches prod only through the deploy pipeline. This supersedes the "stays mislabelled" consequence above.
+
+## Amendment 2026-11-29: vector index and embedding storage settings (spec 047, #61)
+
+Four new `SettingsOptions` values; no literals remain in the vector-search path:
+
+| Setting | Default | Used by |
+| --- | --- | --- |
+| `ChunksVectorIndexName` | `chunks_vector_index_bq` | Every `$vectorSearch` (`SemanticSearchService`: `/search`, `semantic_search`, map search, Holocron); the default name `CreateVectorIndexAsync` builds. The published compose overrides it per host with `CHUNKS_VECTOR_INDEX` (default `chunks_vector_index`), so a deploy never points the query path at an index that does not exist yet. |
+| `ChunksVectorIndexQuantization` | `binary` | The `quantization` of the vector field when an index is built (`none` / `scalar` / `binary`). |
+| `VectorNumCandidatesMultiplier` | `40` | `numCandidates = limit × this` (capped at 10,000). Replaces the hardcoded `× 20`. |
+| `EmbeddingStorageFormat` | `float32` | How new chunk embeddings are stored: packed float32 binData vector, or the legacy array of doubles (`double`). Readers accept both shapes. |
+
+- `EmbeddingModel` and `EmbeddingDimensions` are unchanged, and dimensions are still not sent to OpenAI.
+- An index switch is zero-downtime: build the new index under another name, check it with the Admin recall gate, flip `ChunksVectorIndexName`, then drop the old index. The drop refuses the active index.
+- Runbook and measurements: [rollout.md](../../specs/047-embedding-footprint-research/rollout.md).
+

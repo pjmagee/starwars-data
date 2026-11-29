@@ -29,6 +29,8 @@ builder
     .AddScoped<GalaxyMapETLService>()
     .AddScoped<InfoboxGraphService>()
     .AddScoped<ArticleChunkingService>()
+    .AddScoped<ChunkEmbeddingConversionService>()
+    .AddScoped<VectorIndexRecallCheckService>()
     .AddSingleton<IChatClient>(sp =>
     {
         var settings = sp.GetRequiredService<IOptions<SettingsOptions>>().Value;

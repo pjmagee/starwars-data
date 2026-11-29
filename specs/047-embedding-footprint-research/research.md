@@ -1,6 +1,8 @@
 # Research 047: Embedding footprint (dimensions vs quantization vs storage)
 
-**Status:** Research (complete 2026-11-29)
+**Status:** Research (complete 2026-11-29). Items 2 and 3 are implemented ([#61](https://github.com/pjmagee/starwars-data/issues/61)) and rolled out on `starwars-dev`; prod is pending. See [rollout.md](rollout.md).
+
+> **Full-scale correction (2026-11-29, rollout):** on the full 808k dev index, recall@10 is lower than on the sample for *every* configuration: float at nc 200 scores 0.83, not 0.989. Binary at nc 400 scores 0.92 on text queries and 0.97 on sampled-chunk queries, beating the float index at the same latency. The absolute "≥ 0.97" gate in A3 was replaced by a relative gate (binary at nc 400 must reach float at nc 200 on the same index). Numbers are in [rollout.md](rollout.md).
 **Issue:** [#46](https://github.com/pjmagee/starwars-data/issues/46)
 **Server measured:** Unraid `mongodb-atlas` container, image `mongodb/mongodb-atlas-local:latest` (built 2026-10-26), MongoDB **8.3.13** Community, mongot **1.78.0** (`mongot-edition: localDev`)
 
