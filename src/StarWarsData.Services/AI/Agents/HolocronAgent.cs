@@ -41,8 +41,9 @@ namespace StarWarsData.Services.AI.Agents;
 ///   <item><see cref="EnrichmentOperation.Augment"/> — each proposed list item must not already appear in the existing list (case-insensitive).</item>
 ///   <item><see cref="EnrichmentOperation.FillGap"/> — the targeted sub-property must currently be <c>null</c> in the base collection.</item>
 ///   <item>All operations — at least one <see cref="EnrichmentEvidence"/> with a real <c>sourcePageId</c> or <c>chunkId</c>.</item>
-///   <item>All operations — stamp <c>contentHashAtCreation</c> from the source node so the post-Phase-1 staleness
-///         sweep can flip mismatches to <see cref="EnrichmentStatus.Stale"/> instead of letting them go silent.</item>
+///   <item>All operations — stamp <c>contentHashAtCreation</c> from <c>raw.pages.contentHash</c> (provenance only)
+///         and each evidence item's <c>chunkContentHash</c>, which the staleness sweep uses as its cheapest check
+///         (see <see cref="HolocronEvidenceCheck"/>, issue #69).</item>
 /// </list>
 /// </summary>
 public sealed class HolocronAgent
@@ -63,6 +64,8 @@ public sealed class HolocronAgent
     readonly SemanticSearchService? _semanticSearch;
     readonly ILogger<HolocronAgent> _logger;
     readonly SettingsOptions _settings;
+    readonly HolocronStalenessService _staleness;
+    readonly IMongoCollection<BsonDocument> _pages;
 
     /// <summary>
     /// Canonical edge-label vocabulary built once at construction from
@@ -79,7 +82,8 @@ public sealed class HolocronAgent
         IOptions<SettingsOptions> settings,
         [FromKeyedServices(HostingExtensions.HolocronChatClientKey)] IChatClient chatClient,
         ILogger<HolocronAgent> logger,
-        SemanticSearchService? semanticSearch = null
+        SemanticSearchService? semanticSearch = null,
+        HolocronStalenessService? staleness = null
     )
     {
         _settings = settings.Value;
@@ -94,6 +98,8 @@ public sealed class HolocronAgent
         _chatClient = chatClient;
         _semanticSearch = semanticSearch;
         _logger = logger;
+        _staleness = staleness ?? new HolocronStalenessService(mongoClient, settings, Microsoft.Extensions.Logging.Abstractions.NullLogger<HolocronStalenessService>.Instance);
+        _pages = db.GetCollection<BsonDocument>(Collections.Pages);
 
         _knownLabels = InfoboxDefinitionRegistry.AllLabelDefinitions().Select(d => d.Label).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
@@ -174,109 +180,12 @@ public sealed class HolocronAgent
     }
 
     /// <summary>
-    /// Walk every <see cref="EnrichmentStatus.Active"/> node enrichment and compare its
-    /// <see cref="NodeEnrichment.ContentHashAtCreation"/> against the current source
-    /// node's <see cref="GraphNode.ContentHash"/>. Mismatches flip to
-    /// <see cref="EnrichmentStatus.Stale"/>; targets pointing at deleted pages flip to
-    /// <see cref="EnrichmentStatus.Stale"/> with reason <c>page_deleted</c>.
-    ///
-    /// Edge enrichments use a combined hash <c>fromContentHash|toContentHash</c> so that
-    /// either endpoint changing invalidates the enrichment.
-    ///
-    /// Runs after every Phase 1 rebuild, before the daily enhancement pass.
+    /// Flip Active enrichments whose evidence no longer holds (or whose target node is gone)
+    /// to <see cref="EnrichmentStatus.Stale"/>. The rule is in <see cref="HolocronEvidenceCheck"/>
+    /// (issue #69): a page edit alone no longer invalidates an enrichment, only a change to
+    /// the text its evidence quotes. Runs at the start of the daily pass.
     /// </summary>
-    public async Task<StalenessSweepSummary> RunStalenessSweepAsync(CancellationToken ct = default)
-    {
-        // Snapshot active enrichments + current node hashes so we can compare without
-        // doing a query per enrichment. The volumes are small enough (thousands, not
-        // millions) that a single load is fine.
-        var activeNodeEnrichments = await _enrichments.Find(e => e.Status == EnrichmentStatus.Active).ToListAsync(ct);
-        var activeEdgeEnrichments = await _edgeEnrichments.Find(e => e.Status == EnrichmentStatus.Active).ToListAsync(ct);
-
-        if (activeNodeEnrichments.Count == 0 && activeEdgeEnrichments.Count == 0)
-        {
-            _logger.LogInformation("HolocronAgent: staleness sweep — no active enrichments.");
-            return new StalenessSweepSummary(MarkedStale: 0, MarkedOrphaned: 0, Total: 0);
-        }
-
-        var pageIds = activeNodeEnrichments.Select(e => e.PageId).Concat(activeEdgeEnrichments.SelectMany(e => new[] { e.FromId, e.ToId })).Distinct().ToList();
-        var nodeHashes = await _nodes.Find(Builders<GraphNode>.Filter.In(n => n.PageId, pageIds)).Project(n => new { n.PageId, n.ContentHash }).ToListAsync(ct);
-        var hashByPageId = nodeHashes.ToDictionary(n => n.PageId, n => n.ContentHash);
-
-        var stale = 0;
-        var orphaned = 0;
-
-        // Node enrichments — direct hash comparison
-        var nodeUpdates = new List<WriteModel<NodeEnrichment>>();
-        var nodeEvents = new List<HolocronEvent>();
-        foreach (var en in activeNodeEnrichments)
-        {
-            if (!hashByPageId.TryGetValue(en.PageId, out var currentHash))
-            {
-                // Source node deleted — orphan
-                nodeUpdates.Add(BuildStaleUpdate<NodeEnrichment>(en.Id));
-                nodeEvents.Add(BuildStaleEvent(en, HolocronEventType.EnrichmentOrphaned, "page_deleted"));
-                orphaned++;
-            }
-            else if (string.IsNullOrEmpty(currentHash) || string.IsNullOrEmpty(en.ContentHashAtCreation))
-            {
-                // Stub-node case (~0.05% of kg.nodes): Phase 1 couldn't compute a hash because
-                // the raw page had no infobox.Data. We can't tell whether the source has changed,
-                // so we deliberately don't flip these to Stale — better to surface a possibly-stale
-                // enrichment than to discard ones we can't verify. When Phase 1 eventually downloads
-                // the full page, this branch stops firing and the normal comparison takes over.
-            }
-            else if (!string.Equals(currentHash, en.ContentHashAtCreation, StringComparison.Ordinal))
-            {
-                nodeUpdates.Add(BuildStaleUpdate<NodeEnrichment>(en.Id));
-                nodeEvents.Add(BuildStaleEvent(en, HolocronEventType.EnrichmentMarkedStale, "content_changed"));
-                stale++;
-            }
-        }
-        if (nodeUpdates.Count > 0)
-            await _enrichments.BulkWriteAsync(nodeUpdates, cancellationToken: ct);
-
-        // Edge enrichments — combined-hash comparison
-        var edgeUpdates = new List<WriteModel<EdgeEnrichment>>();
-        var edgeEvents = new List<HolocronEvent>();
-        foreach (var en in activeEdgeEnrichments)
-        {
-            var fromHash = hashByPageId.GetValueOrDefault(en.FromId);
-            var toHash = hashByPageId.GetValueOrDefault(en.ToId);
-
-            if (fromHash is null || toHash is null)
-            {
-                edgeUpdates.Add(BuildStaleUpdate<EdgeEnrichment>(en.Id));
-                edgeEvents.Add(BuildStaleEdgeEvent(en, HolocronEventType.EnrichmentOrphaned, "endpoint_deleted"));
-                orphaned++;
-            }
-            else if (string.IsNullOrEmpty(fromHash) || string.IsNullOrEmpty(toHash) || string.IsNullOrEmpty(en.ContentHashAtCreation))
-            {
-                // Stub-endpoint case — at least one side has no Phase 1 hash. Same conservative
-                // policy as node enrichments: don't flip to Stale, just skip the staleness check.
-            }
-            else
-            {
-                var combined = $"{fromHash}|{toHash}";
-                if (!string.Equals(combined, en.ContentHashAtCreation, StringComparison.Ordinal))
-                {
-                    edgeUpdates.Add(BuildStaleUpdate<EdgeEnrichment>(en.Id));
-                    edgeEvents.Add(BuildStaleEdgeEvent(en, HolocronEventType.EnrichmentMarkedStale, "content_changed"));
-                    stale++;
-                }
-            }
-        }
-        if (edgeUpdates.Count > 0)
-            await _edgeEnrichments.BulkWriteAsync(edgeUpdates, cancellationToken: ct);
-
-        var allEvents = nodeEvents.Concat(edgeEvents).ToList();
-        if (allEvents.Count > 0)
-            await _events.InsertManyAsync(allEvents, cancellationToken: ct);
-
-        var total = activeNodeEnrichments.Count + activeEdgeEnrichments.Count;
-        _logger.LogInformation("HolocronAgent: staleness sweep — {Total} active enrichments, {Stale} flagged stale, {Orphaned} orphaned.", total, stale, orphaned);
-        return new StalenessSweepSummary(MarkedStale: stale, MarkedOrphaned: orphaned, Total: total);
-    }
+    public Task<StalenessSweepSummary> RunStalenessSweepAsync(CancellationToken ct = default) => _staleness.RunSweepAsync(dryRun: false, ct);
 
     /// <summary>
     /// Enhance one node: gather context, ask the LLM for evidence-backed enrichment proposals,
@@ -1143,9 +1052,9 @@ public sealed class HolocronAgent
         // throws a FormatException that crashes the whole enhancement. Treat malformed
         // chunkIds as evidence-validation failures the same way we'd treat a non-existent
         // chunkId: drop the proposal silently downstream.
-        var citedChunkIds = allEvidenceCitations.Select(c => c.ChunkId).Where(id => !string.IsNullOrEmpty(id) && ObjectId.TryParse(id, out _)).Distinct().ToList();
-        var validChunkIds =
-            citedChunkIds.Count == 0 ? new HashSet<string>() : new HashSet<string>(await _chunks.Find(Builders<ArticleChunk>.Filter.In(c => c.Id, citedChunkIds!)).Project(c => c.Id).ToListAsync(ct));
+        // The lookup also returns each chunk's contentHash, stamped onto the evidence (issue #69).
+        var chunkHashes = await HolocronStamping.LoadChunkHashesAsync(_chunks, allEvidenceCitations.Select(c => c.ChunkId), ct);
+        var validChunkIds = new HashSet<string>(chunkHashes.Keys);
 
         var citedPageIds = allEvidenceCitations.Select(c => c.SourcePageId).Where(id => id is not null and not 0).Select(id => id!.Value).Distinct().ToList();
         var validPageIds =
@@ -1187,9 +1096,10 @@ public sealed class HolocronAgent
                 Operation = op,
                 Value = HolocronPreflight.ToBsonValue(finalValues),
                 Claim = prop.Claim,
-                Evidence = prop.Evidence!.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(),
+                Evidence = prop.Evidence!.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore, HolocronStamping.ChunkHash(chunkHashes, e.ChunkId)))
+                    .ToList(),
                 LlmReasoning = prop.Reasoning,
-                ContentHashAtCreation = context.Node.ContentHash!,
+                ContentHashAtCreation = await ResolveEndpointHashAsync(context, context.Node.PageId, ct) ?? context.Node.ContentHash!,
                 Status = EnrichmentStatus.Active,
                 AppliedAt = DateTime.UtcNow,
                 AgentVersion = AgentVersion,
@@ -1241,7 +1151,7 @@ public sealed class HolocronAgent
                 EnrichmentOperation.Annotate,
                 value,
                 prop.Claim,
-                prop.Evidence!.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(),
+                prop.Evidence!.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore, HolocronStamping.ChunkHash(chunkHashes, e.ChunkId))).ToList(),
                 prop.Reasoning,
                 fromHash,
                 toHash,
@@ -1281,7 +1191,7 @@ public sealed class HolocronAgent
                 EnrichmentOperation.FillGap,
                 value,
                 prop.Claim,
-                prop.Evidence!.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(),
+                prop.Evidence!.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore, HolocronStamping.ChunkHash(chunkHashes, e.ChunkId))).ToList(),
                 prop.Reasoning,
                 fromHash,
                 toHash,
@@ -1323,7 +1233,7 @@ public sealed class HolocronAgent
                 EnrichmentOperation.Add,
                 value,
                 prop.Claim,
-                prop.Evidence!.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(),
+                prop.Evidence!.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore, HolocronStamping.ChunkHash(chunkHashes, e.ChunkId))).ToList(),
                 prop.Reasoning,
                 fromHash,
                 toHash,
@@ -1347,8 +1257,18 @@ public sealed class HolocronAgent
         return (nodeInserts.Count + edgeInserts.Count, evidenceFailures);
     }
 
-    async Task<string?> ResolveEndpointHashAsync(HolocronContext context, int pageId, CancellationToken ct) =>
-        pageId == context.Node.PageId ? context.Node.ContentHash : await GetContentHashAsync(pageId, ct);
+    /// <summary>
+    /// The hash stamped into <c>contentHashAtCreation</c> for <paramref name="pageId"/>: the current
+    /// <c>raw.pages.contentHash</c>, else <c>kg.nodes.contentHash</c> (issue #69). Null when the page
+    /// has neither, which skips the proposal as before.
+    /// </summary>
+    async Task<string?> ResolveEndpointHashAsync(HolocronContext context, int pageId, CancellationToken ct)
+    {
+        var hashes = await HolocronStamping.LoadPageHashesAsync(_pages, _nodes, [pageId], ct);
+        return hashes.TryGetValue(pageId, out var h) ? h
+            : pageId == context.Node.PageId ? context.Node.ContentHash
+            : null;
+    }
 
     /// <summary>True when <paramref name="edge"/> has at least one refinable bound (null or Lifecycle/Unknown).</summary>
     static bool IsFillGapCandidate(RelationshipEdge edge) => HolocronPreflight.IsBoundRefinable(edge, isFrom: true) || HolocronPreflight.IsBoundRefinable(edge, isFrom: false);
@@ -1389,44 +1309,6 @@ public sealed class HolocronAgent
             _ => "(unreachable — both bounds hard)",
         };
     }
-
-    async Task<string?> GetContentHashAsync(int pageId, CancellationToken ct) => await _nodes.Find(n => n.PageId == pageId).Project(n => n.ContentHash).FirstOrDefaultAsync(ct);
-
-    // ── Bulk update helpers for staleness sweep ───────────────────────────
-
-    static UpdateOneModel<T> BuildStaleUpdate<T>(string id)
-        where T : class
-    {
-        // Bson-level update keeps T-agnostic (NodeEnrichment + EdgeEnrichment share the same shape).
-        var filter = new BsonDocumentFilterDefinition<T>(new BsonDocument("_id", ObjectId.Parse(id)));
-        var update = new BsonDocumentUpdateDefinition<T>(new BsonDocument("$set", new BsonDocument { { "status", "Stale" } }));
-        return new UpdateOneModel<T>(filter, update);
-    }
-
-    static HolocronEvent BuildStaleEvent(NodeEnrichment en, HolocronEventType type, string reason) =>
-        new()
-        {
-            EventType = type,
-            EnrichmentId = en.Id,
-            PageId = en.PageId,
-            FieldPath = en.FieldPath,
-            Summary = $"Enrichment for `{en.FieldPath}` on PageId={en.PageId} marked stale: {reason}.",
-            TriggeredBy = "phase1-staleness",
-            AgentVersion = AgentVersion,
-        };
-
-    static HolocronEvent BuildStaleEdgeEvent(EdgeEnrichment en, HolocronEventType type, string reason) =>
-        new()
-        {
-            EventType = type,
-            EnrichmentId = en.Id,
-            FromId = en.FromId,
-            ToId = en.ToId,
-            Label = en.Label,
-            Summary = $"Edge enrichment `{en.Label}` ({en.FromId}→{en.ToId}) marked stale: {reason}.",
-            TriggeredBy = "phase1-staleness",
-            AgentVersion = AgentVersion,
-        };
 
     // ── Event bookkeeping ─────────────────────────────────────────────────
 
@@ -1588,7 +1470,5 @@ public sealed class HolocronAgent
 }
 
 /// <summary>Summary of one staleness sweep — counts of enrichments transitioned.</summary>
-public sealed record StalenessSweepSummary(int MarkedStale, int MarkedOrphaned, int Total);
-
 /// <summary>Summary of one <see cref="HolocronAgent.EnhanceNodeAsync"/> call.</summary>
 public sealed record NodeEnhancementSummary(int PageId, int EnrichmentsCreated, int EvidenceFailures);

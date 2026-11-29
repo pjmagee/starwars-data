@@ -51,7 +51,7 @@ public class TemporalNodeDto {
 public record EnrichmentMarkerDto(string FieldPath, string Operation);
 ```
 
-The list is empty when no active hash-matched enrichment exists for the node. When present, the UI uses `(FieldPath, Operation)` to tag the corresponding row in the attributes table:
+The list is empty when no Active enrichment exists for the node (status is the only gate since #69; it used to be "active and hash-matched"). When present, the UI uses `(FieldPath, Operation)` to tag the corresponding row in the attributes table:
 - `Operation == "Add"` → render that row in `Color.Secondary` styling (Phase 2 only).
 - `Operation == "Augment"` → render the row default but add a "+1" secondary chip after the values (Phase 1 + Phase 2 overlay). The actual added items aren't differentiated within the value list in v1 — that's a refinement that can come later.
 

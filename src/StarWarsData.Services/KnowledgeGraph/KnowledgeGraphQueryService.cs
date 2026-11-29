@@ -857,7 +857,7 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
     );
 
     /// <summary>
-    /// All Active hash-matched node-property enrichments for a single entity, with cited-page
+    /// All Active node-property enrichments for a single entity, with cited-page
     /// names resolved in one batched lookup so the panel renders without per-row round-trips.
     /// Mirrors the per-enrichment shape on the <c>/holocron</c> log detail endpoint —
     /// claim, reasoning, evidence excerpts — but bulk-fetched per node so the Knowledge Graph
@@ -867,9 +867,8 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
     {
         var nodeNameTask = _nodes.Find(n => n.PageId == pageId).Project(n => n.Name).FirstOrDefaultAsync(ct);
 
-        // Active enrichments only — superseded/stale/rejected don't surface. The hash filter
-        // happens via the kg.nodes.enriched view in BrowseTemporalNodesAsync; here we trust
-        // Active to be hash-matched too (the staleness sweep flips them to Stale on mismatch).
+        // Active enrichments only — superseded/stale/rejected don't surface. Status is the only
+        // gate: the staleness sweep decides Active vs Stale from the evidence (issue #69).
         var enrichmentsTask = _nodeEnrichments
             .Find(Builders<NodeEnrichment>.Filter.Eq(e => e.PageId, pageId) & Builders<NodeEnrichment>.Filter.Eq(e => e.Status, EnrichmentStatus.Active))
             .SortByDescending(e => e.AppliedAt)
@@ -975,11 +974,10 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
             .SortByDescending(e => e.CreatedAt)
             .ToListAsync(ct);
 
-        var live = enrichments
-            .Where(e => string.IsNullOrEmpty(e.ContentHashAtCreation) || string.IsNullOrEmpty(node.ContentHash) || string.Equals(e.ContentHashAtCreation, node.ContentHash, StringComparison.Ordinal))
-            .ToList();
-        if (live.Count > 0)
-            node.Enrichments = live;
+        // Status is the only gate (issue #69): no contentHashAtCreation comparison, which hid
+        // every enrichment whenever kg.nodes lagged raw.pages.
+        if (enrichments.Count > 0)
+            node.Enrichments = enrichments;
 
         return BuildTemporalNodeDto(node);
     }
@@ -1080,10 +1078,8 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
         // ~2 ms for a paginated query; the view is ~7 s. The bulk enrichment lookup adds
         // ~5 ms (indexed by pageId + status), so total is ~10 ms.
         //
-        // Same staleness logic the view enforces is applied in C#: only attach enrichments
-        // whose contentHashAtCreation matches the node's current contentHash, OR where
-        // either side is empty (stub-node case — see HolocronAgent.RunStalenessSweepAsync
-        // for the same conservative policy).
+        // Status is the only gate, as in the view: Active enrichments attach, whatever their
+        // contentHashAtCreation (issue #69 — the staleness sweep owns Active vs Stale).
         var items = await _nodes.Find(filter).Sort(sort).Skip((page - 1) * pageSize).Limit(pageSize).ToListAsync(ct);
 
         if (items.Count > 0)
@@ -1096,15 +1092,8 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
             var byPageId = enrichments.GroupBy(e => e.PageId).ToDictionary(g => g.Key, g => g.ToList());
             foreach (var node in items)
             {
-                if (!byPageId.TryGetValue(node.PageId, out var matched))
-                    continue;
-                var live = matched
-                    .Where(e =>
-                        string.IsNullOrEmpty(e.ContentHashAtCreation) || string.IsNullOrEmpty(node.ContentHash) || string.Equals(e.ContentHashAtCreation, node.ContentHash, StringComparison.Ordinal)
-                    )
-                    .ToList();
-                if (live.Count > 0)
-                    node.Enrichments = live;
+                if (byPageId.TryGetValue(node.PageId, out var matched) && matched.Count > 0)
+                    node.Enrichments = matched;
             }
         }
 

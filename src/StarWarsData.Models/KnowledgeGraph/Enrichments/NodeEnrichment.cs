@@ -6,8 +6,8 @@ namespace StarWarsData.Models.Entities;
 /// <summary>
 /// One agent-produced addition or refinement to a single field on a <see cref="GraphNode"/>.
 /// Stored in the <c>kg.enrichments</c> collection — never written by Phase 1.
-/// Joined into <c>kg.nodes.enriched</c> at read time for active enrichments whose
-/// <see cref="ContentHashAtCreation"/> still matches the source node's current hash.
+/// Joined into <c>kg.nodes.enriched</c> at read time for <see cref="EnrichmentStatus.Active"/>
+/// enrichments; the staleness sweep decides Active vs Stale from the evidence (issue #69).
 ///
 /// See <c>specs/018-kg-enrichments-architecture/spec.md</c>.
 /// </summary>
@@ -45,13 +45,31 @@ public sealed class NodeEnrichment
     [BsonIgnoreIfNull]
     public string? LlmReasoning { get; set; }
 
-    /// <summary>The source <see cref="GraphNode.ContentHash"/> at the time this enrichment was made. Drives staleness detection.</summary>
+    /// <summary>
+    /// <c>raw.pages.contentHash</c> of the node's page when this enrichment was made. Provenance
+    /// only: staleness is decided from the evidence, not from this hash (issue #69). Rows written
+    /// before that fix carry the then-current <c>kg.nodes.contentHash</c> instead.
+    /// </summary>
     [BsonElement("contentHashAtCreation")]
     public string ContentHashAtCreation { get; set; } = string.Empty;
 
     [BsonElement("status")]
     [BsonRepresentation(BsonType.String)]
     public EnrichmentStatus Status { get; set; } = EnrichmentStatus.Active;
+
+    /// <summary>
+    /// Why the enrichment is <see cref="EnrichmentStatus.Stale"/>: one of the
+    /// <c>HolocronStaleReasons</c> values. Null when Active, and on rows marked stale
+    /// before issue #69 (their reason is only in the <c>kg.events</c> summary).
+    /// </summary>
+    [BsonElement("staleReason")]
+    [BsonIgnoreIfNull]
+    public string? StaleReason { get; set; }
+
+    /// <summary>When <see cref="Status"/> last changed after creation (stale or reactivated). Null if never.</summary>
+    [BsonElement("statusChangedAt")]
+    [BsonIgnoreIfNull]
+    public DateTime? StatusChangedAt { get; set; }
 
     /// <summary>Set on superseded enrichments — points at the active replacement.</summary>
     [BsonElement("supersededBy")]

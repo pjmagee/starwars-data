@@ -123,7 +123,7 @@ internal sealed class HolocronContextDiscoveryExecutor : Executor<string, string
         // infobox, so contentHash ends up null. Backlink chunks still exist for these
         // nodes, so the agent CAN still annotate edges — we just can't track Phase 1
         // staleness on resulting enrichments. The staleness sweep tolerates empty hashes
-        // (see HolocronAgent.RunStalenessSweepAsync) so leaving the node hash empty here
+        // (staleness is decided from evidence — HolocronEvidenceCheck) so leaving the node hash empty here
         // is degraded but not destructive.
         if (string.IsNullOrEmpty(node.ContentHash))
         {

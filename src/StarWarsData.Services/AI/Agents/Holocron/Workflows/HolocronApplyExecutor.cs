@@ -79,6 +79,8 @@ internal sealed class HolocronApplyExecutor : Executor<string, string>
     IMongoCollection<EdgeEnrichment> EdgeEnrichments => Db.GetCollection<EdgeEnrichment>(Collections.KgEdgeEnrichments);
     IMongoCollection<HolocronEvent> Events => Db.GetCollection<HolocronEvent>(Collections.KgEvents);
     IMongoCollection<GraphNode> Nodes => Db.GetCollection<GraphNode>(Collections.KgNodes);
+    IMongoCollection<BsonDocument> Pages => Db.GetCollection<BsonDocument>(Collections.Pages);
+    IMongoCollection<ArticleChunk> Chunks => Db.GetCollection<ArticleChunk>(Collections.SearchChunks);
 
     public override async ValueTask<string> HandleAsync(string message, IWorkflowContext context, CancellationToken ct = default)
     {
@@ -101,25 +103,29 @@ internal sealed class HolocronApplyExecutor : Executor<string, string>
             currentItem: node.Name
         );
 
-        // ── 1. Resolve endpoint hashes for combined-hash stamping on edges ─
-        // Edge enrichments stamp `${fromHash}|${toHash}` so a Phase 1 rebuild that
-        // changes either endpoint flips the enrichment to Stale via the staleness sweep.
+        // ── 1. Provenance stamps (issue #69) ──────────────────────────────
+        // contentHashAtCreation = raw.pages.contentHash (`${fromHash}|${toHash}` on edges), falling
+        // back to kg.nodes.contentHash. Provenance only: staleness is decided from the evidence
+        // (HolocronEvidenceCheck), so a hub-page edit no longer invalidates every edge touching it.
+        // Each evidence item also records its chunk's contentHash, the sweep's cheapest check.
         var endpointIds = consolidated
             .AnnotateEdges.SelectMany(p => new[] { p.FromId, p.ToId })
             .Concat(consolidated.FillGapEdges.SelectMany(p => new[] { p.FromId, p.ToId }))
             .Concat(consolidated.AddEdges.SelectMany(p => new[] { p.FromId, p.ToId }))
+            .Append(_pageId)
             .Distinct()
-            .Where(id => id != _pageId)
             .ToList();
-        var hashLookup =
-            endpointIds.Count == 0
-                ? new Dictionary<int, string?>()
-                : (await Nodes.Find(Builders<GraphNode>.Filter.In(n => n.PageId, endpointIds)).Project(n => new { n.PageId, n.ContentHash }).ToListAsync(ct)).ToDictionary(
-                    x => x.PageId,
-                    x => x.ContentHash
-                );
-        // Self always known — pulled from the snapshot.
-        hashLookup[_pageId] = node.ContentHash;
+        var stamped = await HolocronStamping.LoadPageHashesAsync(Pages, Nodes, endpointIds, ct);
+        var hashLookup = endpointIds.ToDictionary(id => id, id => stamped.TryGetValue(id, out var h) ? h : (string?)null);
+        // Self falls back to the Discovery snapshot when neither raw.pages nor kg.nodes has a hash.
+        hashLookup[_pageId] ??= node.ContentHash;
+
+        var citedChunkIds = consolidated
+            .NodeProposals.SelectMany(p => p.Evidence.Select(e => e.ChunkId))
+            .Concat(consolidated.AnnotateEdges.SelectMany(p => p.Evidence.Select(e => e.ChunkId)))
+            .Concat(consolidated.FillGapEdges.SelectMany(p => p.Evidence.Select(e => e.ChunkId)))
+            .Concat(consolidated.AddEdges.SelectMany(p => p.Evidence.Select(e => e.ChunkId)));
+        var chunkHashes = await HolocronStamping.LoadChunkHashesAsync(Chunks, citedChunkIds, ct);
 
         var nodeInserts = new List<NodeEnrichment>();
         var edgeInserts = new List<EdgeEnrichment>();
@@ -145,9 +151,9 @@ internal sealed class HolocronApplyExecutor : Executor<string, string>
                 Operation = op,
                 Value = HolocronPreflight.ToBsonValue(finalValues),
                 Claim = p.Claim,
-                Evidence = p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(),
+                Evidence = p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore, HolocronStamping.ChunkHash(chunkHashes, e.ChunkId))).ToList(),
                 LlmReasoning = p.Reasoning,
-                ContentHashAtCreation = node.ContentHash,
+                ContentHashAtCreation = hashLookup[_pageId] ?? node.ContentHash,
                 Status = EnrichmentStatus.Active,
                 AppliedAt = DateTime.UtcNow,
                 AgentVersion = HolocronAgent.AgentVersion,
@@ -192,7 +198,7 @@ internal sealed class HolocronApplyExecutor : Executor<string, string>
                 EnrichmentOperation.Annotate,
                 value,
                 p.Claim,
-                p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(),
+                p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore, HolocronStamping.ChunkHash(chunkHashes, e.ChunkId))).ToList(),
                 p.Reasoning,
                 fromHash,
                 toHash,
@@ -224,7 +230,7 @@ internal sealed class HolocronApplyExecutor : Executor<string, string>
                 EnrichmentOperation.FillGap,
                 value,
                 p.Claim,
-                p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(),
+                p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore, HolocronStamping.ChunkHash(chunkHashes, e.ChunkId))).ToList(),
                 p.Reasoning,
                 fromHash,
                 toHash,
@@ -258,7 +264,7 @@ internal sealed class HolocronApplyExecutor : Executor<string, string>
                 EnrichmentOperation.Add,
                 value,
                 p.Claim,
-                p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore)).ToList(),
+                p.Evidence.Select(e => HolocronPreflight.BuildEvidence(e.SourcePageId, e.ChunkId, e.Excerpt, e.RelevanceScore, HolocronStamping.ChunkHash(chunkHashes, e.ChunkId))).ToList(),
                 p.Reasoning,
                 fromHash,
                 toHash,

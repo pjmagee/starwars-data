@@ -107,6 +107,12 @@
                         {
                             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default">@evt.TriggeredBy</MudChip>
                         }
+                        @if (!string.IsNullOrEmpty(evt.Reason))
+                        {
+                            <MudTooltip Text="@ReasonTooltip(evt.Reason)">
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@EventColor(evt.EventType)" Icon="@ReasonIcon(evt.Reason)">@FormatReason(evt.Reason)</MudChip>
+                            </MudTooltip>
+                        }
                         <MudSpacer />
                         @if (evt.PageId is { } pid && pid > 0)
                         {
@@ -230,7 +236,7 @@
     static readonly string[] EventTypes =
     [
         "EnrichmentCreated", "EdgeEnrichmentCreated", "EnrichmentSuperseded",
-        "EnrichmentMarkedStale", "EnrichmentRejected", "EnrichmentOrphaned",
+        "EnrichmentMarkedStale", "EnrichmentReactivated", "EnrichmentRejected", "EnrichmentOrphaned",
         "HolocronPassStarted", "HolocronPassCompleted",
     ];
 
@@ -372,6 +378,7 @@
             "EdgeEnrichmentCreated" => "Edge enrichment created",
             "EnrichmentSuperseded" => "Superseded",
             "EnrichmentMarkedStale" => "Marked stale",
+            "EnrichmentReactivated" => "Reactivated",
             "EnrichmentRejected" => "Rejected",
             "EnrichmentOrphaned" => "Orphaned",
             "HolocronPassStarted" => "Pass started",
@@ -382,12 +389,47 @@
     static Color EventColor(string eventType) =>
         eventType switch
         {
-            "EnrichmentCreated" or "EdgeEnrichmentCreated" => Color.Success,
+            "EnrichmentCreated" or "EdgeEnrichmentCreated" or "EnrichmentReactivated" => Color.Success,
             "EnrichmentSuperseded" => Color.Info,
             "EnrichmentMarkedStale" or "EnrichmentOrphaned" => Color.Warning,
             "EnrichmentRejected" => Color.Error,
             "HolocronPassStarted" or "HolocronPassCompleted" => Color.Default,
             _ => Color.Default,
+        };
+
+    // Stale / orphan / reactivation reasons (issue #69). content_changed is the old
+    // page-hash rule, kept so events written before the fix still read sensibly.
+    static string FormatReason(string reason) =>
+        reason switch
+        {
+            "evidence_changed" => "Evidence changed",
+            "evidence_source_deleted" => "Evidence page deleted",
+            "page_deleted" => "Page deleted",
+            "endpoint_deleted" => "Endpoint page deleted",
+            "evidence_holds" => "Evidence still holds",
+            "content_changed" => "Page edited (old rule)",
+            _ => reason.Replace('_', ' '),
+        };
+
+    static string ReasonTooltip(string reason) =>
+        reason switch
+        {
+            "evidence_changed" => "The wiki page was edited after this enrichment was made and none of its quoted evidence is on the page any more.",
+            "evidence_source_deleted" => "Every page the evidence quotes has been deleted from the wiki.",
+            "page_deleted" => "The page this enrichment belongs to has been deleted from the wiki.",
+            "endpoint_deleted" => "One end of this relationship has been deleted from the wiki.",
+            "evidence_holds" => "Re-checked: the quoted evidence is still on the wiki page, so the enrichment is visible again.",
+            "content_changed" => "Flagged by the old rule, which marked an enrichment stale whenever either page was edited at all.",
+            _ => reason,
+        };
+
+    static string ReasonIcon(string reason) =>
+        reason switch
+        {
+            "evidence_changed" => Icons.Material.Filled.EditNote,
+            "evidence_holds" => Icons.Material.Filled.Verified,
+            "content_changed" => Icons.Material.Filled.History,
+            _ => Icons.Material.Filled.DeleteOutline,
         };
 
     static Color StatusColor(string status) =>
@@ -419,7 +461,8 @@
         string? Label,
         string? EnrichmentId,
         string TriggeredBy,
-        string AgentVersion);
+        string AgentVersion,
+        string? Reason = null);
 
     public sealed record HolocronEnrichmentDetail(
         string Id,
