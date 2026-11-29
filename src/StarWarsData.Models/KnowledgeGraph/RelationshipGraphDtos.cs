@@ -245,6 +245,55 @@ public class ChunkingTypeProgress
 }
 
 /// <summary>
+/// Outcome of one article-chunking run (<c>ArticleChunkingService.ProcessAllAsync</c>). Logged at
+/// the end of every run and stored by Hangfire as the job result (issue #71).
+/// </summary>
+public record ChunkingRunSummary
+{
+    /// <summary>Failed pages tolerated before the run fails: this many, or 1% of attempted pages if more.</summary>
+    public const int MinFailedPagesToFail = 10;
+
+    public int PendingPages { get; init; }
+    public int StalePages { get; init; }
+    public int ProcessedPages { get; init; }
+    public int FailedPages { get; init; }
+    public int ChunksWritten { get; init; }
+
+    /// <summary>Chunks dropped because they could not be embedded even after truncation.</summary>
+    public int ChunksNotEmbedded { get; init; }
+
+    /// <summary>Embedding input tokens OpenAI reported for the run.</summary>
+    public long EmbeddingTokens { get; init; }
+
+    /// <summary>Why the run stopped early (quota, rate limit, repeated API errors), or null.</summary>
+    public string? AbortReason { get; init; }
+    public DateTime StartedAt { get; init; }
+    public TimeSpan Elapsed { get; init; }
+
+    /// <summary>
+    /// The run failed if it stopped early, or if more than
+    /// max(<see cref="MinFailedPagesToFail"/>, 1% of attempted pages) pages failed.
+    /// </summary>
+    public bool ShouldFail => AbortReason is not null || FailedPages > Math.Max(MinFailedPagesToFail, (ProcessedPages + FailedPages) / 100);
+
+    public override string ToString() =>
+        $"{ProcessedPages}/{PendingPages} pages processed ({StalePages} stale), {FailedPages} failed, {ChunksWritten} chunks written, "
+        + $"{ChunksNotEmbedded} chunks not embedded, {EmbeddingTokens} embedding tokens, {Elapsed.TotalMinutes:F1} min"
+        + (AbortReason is null ? "" : $"; aborted: {AbortReason}");
+}
+
+/// <summary>Dry-run size of the pending chunking work (<c>ArticleChunkingService.EstimatePendingAsync</c>).</summary>
+public record ChunkingEstimate
+{
+    public int PendingPages { get; init; }
+    public int StalePages { get; init; }
+    public long Chunks { get; init; }
+
+    /// <summary>Characters that would be sent to the embedding model (title + heading + chunk text).</summary>
+    public long EmbeddingChars { get; init; }
+}
+
+/// <summary>
 /// Aggregated stats for a single relationship label across kg.edges.
 /// One row = one directed label. Counts are directional (not pair-counts).
 /// </summary>

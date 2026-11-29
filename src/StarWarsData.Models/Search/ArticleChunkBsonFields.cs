@@ -18,5 +18,7 @@ public static class ArticleChunkBsonFields
     public const string Continuity = "continuity";
     public const string Realm = "realm";
     public const string Embedding = "embedding";
+    public const string ContentHash = "contentHash";
+    public const string PageContentHash = "pageContentHash";
     public const string CreatedAt = "createdAt";
 }

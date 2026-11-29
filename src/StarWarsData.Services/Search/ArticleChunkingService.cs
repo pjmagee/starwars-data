@@ -26,6 +26,14 @@ public partial class ArticleChunkingService
     readonly string _vectorIndexName;
     readonly string _vectorIndexQuantization;
     readonly string _embeddingStorageFormat;
+    readonly int _pageBatchSize;
+    readonly int _concurrency;
+
+    /// <summary>Embedding input tokens reported by OpenAI during the current run.</summary>
+    long _embeddingTokens;
+
+    /// <summary>API errors in a row (not quota) after which a run stops.</summary>
+    const int MaxConsecutiveApiErrors = 5;
 
     /// <summary>Target max chars per chunk. Aims for ~1500 tokens of content — a good balance
     /// between semantic richness and staying within model limits. Token-dense content (tables,
@@ -57,6 +65,8 @@ public partial class ArticleChunkingService
         _vectorIndexName = settings.Value.ChunksVectorIndexName;
         _vectorIndexQuantization = settings.Value.ChunksVectorIndexQuantization;
         _embeddingStorageFormat = settings.Value.EmbeddingStorageFormat;
+        _pageBatchSize = Math.Max(1, settings.Value.ArticleChunkingPageBatchSize);
+        _concurrency = Math.Max(1, settings.Value.ArticleChunkingConcurrency);
     }
 
     /// <summary>Max inputs per <c>/v1/embeddings</c> request (OpenAI hard limit is 2048).</summary>
@@ -99,6 +109,7 @@ public partial class ArticleChunkingService
             try
             {
                 var generated = await _embedder.GenerateAsync(batch, cancellationToken: ct);
+                CountTokens(generated);
                 if (generated.Count == batch.Count)
                 {
                     for (var i = 0; i < batch.Count; i++)
@@ -128,6 +139,12 @@ public partial class ArticleChunkingService
         return results;
     }
 
+    void CountTokens(GeneratedEmbeddings<Embedding<float>> generated)
+    {
+        if (generated.Usage?.InputTokenCount is { } tokens)
+            Interlocked.Add(ref _embeddingTokens, tokens);
+    }
+
     /// <summary>The original per-input path: up to 3 attempts, truncating by 40% on each token-limit error.</summary>
     async Task<Embedding<float>?> EmbedSingleWithTruncationAsync(string text, int index, int pageId, CancellationToken ct)
     {
@@ -136,6 +153,7 @@ public partial class ArticleChunkingService
             try
             {
                 var result = await _embedder.GenerateAsync([text], cancellationToken: ct);
+                CountTokens(result);
                 _aiStatus.RecordSuccess("Embeddings");
                 return result[0];
             }
@@ -150,193 +168,348 @@ public partial class ArticleChunkingService
         return null;
     }
 
+    /// <summary>A page the run will chunk. <see cref="Stale"/>: it has chunks written for older content.</summary>
+    internal readonly record struct PendingPage(int PageId, bool Stale);
+
     /// <summary>
-    /// Process all pages that haven't been chunked yet.
+    /// Whether an eligible page needs chunking. No chunks: yes. Chunks stamped with another
+    /// <c>raw.pages.contentHash</c>: yes, they are stale. Chunks without a stamp (written before
+    /// <see cref="ArticleChunk.PageContentHash"/> existed): no, because the sync deletes a page's
+    /// chunks when its content changes. Returns null when the page is up to date.
     /// </summary>
-    public async Task ProcessAllAsync(CancellationToken ct = default)
+    internal static PendingPage? Classify(int pageId, string? pageContentHash, bool hasChunks, string? chunksPageContentHash)
     {
-        _logger.LogInformation("Article chunking: starting full processing run");
+        if (!hasChunks)
+            return new PendingPage(pageId, Stale: false);
+        if (chunksPageContentHash is null)
+            return null;
+        return string.Equals(chunksPageContentHash, pageContentHash, StringComparison.Ordinal) ? null : new PendingPage(pageId, Stale: true);
+    }
 
-        // Find pageIds that already have chunks
-        var existingPageIds = await _chunks.Distinct(c => c.PageId, FilterDefinition<ArticleChunk>.Empty, cancellationToken: ct).ToListAsync(ct);
-
-        var existingSet = new HashSet<int>(existingPageIds);
-
-        // Get all eligible pages that haven't been chunked
-        var candidates = await _pages
-            .Find(BuildEligibleFilter())
-            .Project(
-                new BsonDocument
-                {
-                    { MongoFields.Id, 1 },
-                    { PageBsonFields.Title, 1 },
-                    { PageBsonFields.WikiUrl, 1 },
-                    { "content", 1 },
-                    { PageBsonFields.Continuity, 1 },
-                    { PageBsonFields.Realm, 1 },
-                    { "infobox.Template", 1 },
-                }
-            )
-            .ToListAsync(ct);
-
-        var batch = candidates.Where(d => !existingSet.Contains(d[MongoFields.Id].AsInt32)).ToList();
-
-        _logger.LogInformation("Article chunking: {Count} pages to process", batch.Count);
-
-        int totalChunks = 0;
-        int processed = 0;
-        int failed = 0;
-        int consecutiveApiErrors = 0;
-
-        foreach (var doc in batch)
+    /// <summary>
+    /// Every eligible page that needs chunking, in page-id order. Reads only ids and hashes (a few
+    /// MB for the whole corpus), never page content; that is what kept the old run from fitting
+    /// in 3 GB (issue #71).
+    /// </summary>
+    internal async Task<List<PendingPage>> FindPendingPagesAsync(CancellationToken ct)
+    {
+        // One row per chunked page with its page-content stamp. The $sort + $group/$first shape
+        // runs as a DISTINCT_SCAN on ix_pageId_pageContentHash (migration 0023), so no chunk
+        // document (or embedding) is read.
+        var chunked = new Dictionary<int, string?>();
+        var pipeline = new[]
         {
-            if (ct.IsCancellationRequested)
-                break;
-
-            var pageId = doc[MongoFields.Id].AsInt32;
-            var title = doc.Contains(PageBsonFields.Title) ? doc[PageBsonFields.Title].AsString : $"Page {pageId}";
-            var wikiUrl = doc.Contains(PageBsonFields.WikiUrl) && !doc[PageBsonFields.WikiUrl].IsBsonNull ? doc[PageBsonFields.WikiUrl].AsString : "";
-
-            try
+            new BsonDocument("$sort", new BsonDocument { { ArticleChunkBsonFields.PageId, 1 }, { ArticleChunkBsonFields.PageContentHash, 1 } }),
+            new BsonDocument("$group", new BsonDocument { { MongoFields.Id, "$" + ArticleChunkBsonFields.PageId }, { "h", new BsonDocument("$first", "$" + ArticleChunkBsonFields.PageContentHash) } }),
+        };
+        using (var cursor = await _chunksRaw.AggregateAsync<BsonDocument>(pipeline, new AggregateOptions { AllowDiskUse = true }, ct))
+        {
+            while (await cursor.MoveNextAsync(ct))
             {
-                var content = doc["content"].AsString;
-                if (string.IsNullOrWhiteSpace(content))
+                foreach (var d in cursor.Current)
                 {
-                    processed++;
-                    continue;
-                }
-
-                var template =
-                    doc.Contains(PageBsonFields.Infobox) && doc[PageBsonFields.Infobox].AsBsonDocument.Contains(InfoboxBsonFields.Template)
-                        ? RecordService.SanitizeTemplateName(doc[PageBsonFields.Infobox][InfoboxBsonFields.Template].AsString)
-                        : KgNodeTypes.Unknown;
-
-                var continuity =
-                    doc.Contains(PageBsonFields.Continuity) && !doc[PageBsonFields.Continuity].IsBsonNull
-                        ? Enum.TryParse<Continuity>(doc[PageBsonFields.Continuity].AsString, true, out var c)
-                            ? c
-                            : Continuity.Unknown
-                        : Continuity.Unknown;
-
-                var realm =
-                    doc.Contains(PageBsonFields.Realm) && !doc[PageBsonFields.Realm].IsBsonNull
-                        ? Enum.TryParse<Realm>(doc[PageBsonFields.Realm].AsString, true, out var u)
-                            ? u
-                            : Realm.Unknown
-                        : Realm.Unknown;
-
-                // Split content into chunks
-                var sections = SplitByMarkdownHeadings(content);
-                var chunks = new List<(string heading, string text)>();
-
-                foreach (var (heading, text) in sections)
-                {
-                    var cleaned = StripBoilerplate(text);
-                    if (string.IsNullOrWhiteSpace(cleaned) || cleaned.Length < MinChunkChars)
-                        continue;
-
-                    if (cleaned.Length <= MaxChunkChars)
-                    {
-                        chunks.Add((heading, cleaned));
-                    }
-                    else
-                    {
-                        // Sub-split large sections by paragraph with overlap
-                        foreach (var subChunk in SplitByParagraph(cleaned))
-                        {
-                            chunks.Add((heading, subChunk));
-                        }
-                    }
-                }
-
-                if (chunks.Count == 0)
-                {
-                    processed++;
-                    continue;
-                }
-
-                // Hard-truncate any oversized chunks before embedding
-                for (int ci = 0; ci < chunks.Count; ci++)
-                {
-                    var (h, t) = chunks[ci];
-                    if (t.Length > MaxChunkChars)
-                        chunks[ci] = (h, t[..MaxChunkChars]);
-                }
-
-                // Prepare texts for embedding (prepend title + heading for context)
-                var embeddingTexts = chunks.Select(ch => string.IsNullOrWhiteSpace(ch.heading) ? $"{title}: {ch.text}" : $"{title} — {ch.heading}: {ch.text}").ToList();
-
-                // Embed in batches (many inputs per /v1/embeddings call); falls back to the
-                // per-input truncate-and-retry path when a batch hits a token-limit error.
-                var embedded = await EmbedBatchedAsync(embeddingTexts, pageId, ct);
-                var allEmbeddings = embedded.Select(e => e ?? new Embedding<float>(new float[_embeddingDimensions])).ToList();
-
-                // Build chunk documents, skipping any that failed to embed
-                var chunkDocs = new List<ArticleChunk>();
-                for (int i = 0; i < chunks.Count; i++)
-                {
-                    var vec = allEmbeddings[i].Vector.ToArray();
-                    // Skip zero-vector placeholders (failed embeddings)
-                    if (vec.All(v => v == 0f))
-                        continue;
-
-                    chunkDocs.Add(
-                        new ArticleChunk
-                        {
-                            PageId = pageId,
-                            Title = title,
-                            WikiUrl = wikiUrl,
-                            Heading = chunks[i].heading,
-                            Section = chunks[i].heading.Replace(' ', '_'),
-                            ChunkIndex = i,
-                            Text = chunks[i].text,
-                            Type = template,
-                            Continuity = continuity,
-                            Realm = realm,
-                            Embedding = vec,
-                            Links = ExtractWikiLinks(chunks[i].text),
-                            ContentHash = ComputeContentHash(chunks[i].text),
-                        }
-                    );
-                }
-
-                if (chunkDocs.Count > 0)
-                    await _chunksRaw.InsertManyAsync(chunkDocs.Select(ToStorageDocument), cancellationToken: ct);
-                totalChunks += chunkDocs.Count;
-                processed++;
-                consecutiveApiErrors = 0; // Reset on success
-
-                if (processed % 50 == 0)
-                    _logger.LogInformation("Article chunking progress: {Processed}/{Total} pages, {Chunks} chunks created", processed, batch.Count, totalChunks);
-            }
-            catch (Exception ex) when (IsQuotaOrRateLimit(ex))
-            {
-                consecutiveApiErrors++;
-                _aiStatus.RecordError("Embeddings", ex);
-                _logger.LogWarning(ex, "API quota/rate limit hit on page {PageId} ({ConsecutiveErrors} consecutive). Stopping run to avoid wasting requests.", pageId, consecutiveApiErrors);
-                break;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Failed to chunk page {PageId}: {Title}", pageId, title);
-                failed++;
-                if (IsApiError(ex))
-                {
-                    consecutiveApiErrors++;
-                    if (consecutiveApiErrors >= 5)
-                    {
-                        _logger.LogWarning("Stopping chunking run after {Count} consecutive API errors", consecutiveApiErrors);
-                        break;
-                    }
-                }
-                else
-                {
-                    consecutiveApiErrors = 0;
+                    var h = d.GetValue("h", BsonNull.Value);
+                    chunked[d[MongoFields.Id].ToInt32()] = h.IsString ? h.AsString : null;
                 }
             }
         }
 
-        _logger.LogInformation("Article chunking complete: {Processed} pages processed, {Failed} failed, {Chunks} chunks created", processed, failed, totalChunks);
+        var pending = new List<PendingPage>();
+        var options = new FindOptions<BsonDocument, BsonDocument>
+        {
+            Projection = new BsonDocument { { MongoFields.Id, 1 }, { PageBsonFields.ContentHash, 1 } },
+            Sort = new BsonDocument(MongoFields.Id, 1),
+            BatchSize = 5000,
+        };
+        using (var cursor = await _pages.FindAsync(BuildEligibleFilter(), options, ct))
+        {
+            while (await cursor.MoveNextAsync(ct))
+            {
+                foreach (var d in cursor.Current)
+                {
+                    var pageId = d[MongoFields.Id].ToInt32();
+                    var hash = d.GetValue(PageBsonFields.ContentHash, BsonNull.Value);
+                    var hasChunks = chunked.TryGetValue(pageId, out var chunkHash);
+                    if (Classify(pageId, hash.IsString ? hash.AsString : null, hasChunks, chunkHash) is { } p)
+                        pending.Add(p);
+                }
+            }
+        }
+
+        return pending;
+    }
+
+    static readonly BsonDocument PageContentProjection = new()
+    {
+        { MongoFields.Id, 1 },
+        { PageBsonFields.Title, 1 },
+        { PageBsonFields.WikiUrl, 1 },
+        { PageBsonFields.Content, 1 },
+        { PageBsonFields.ContentHash, 1 },
+        { PageBsonFields.Continuity, 1 },
+        { PageBsonFields.Realm, 1 },
+        { PageBsonFields.InfoboxTemplate, 1 },
+    };
+
+    /// <summary>
+    /// Loads one batch of pages with their content. The eligibility filter is applied again
+    /// because a page can change between planning and loading.
+    /// </summary>
+    Task<List<BsonDocument>> LoadPagesAsync(IEnumerable<int> pageIds, CancellationToken ct) =>
+        _pages
+            .Find(Builders<BsonDocument>.Filter.And(Builders<BsonDocument>.Filter.In(MongoFields.Id, pageIds), new BsonDocumentFilterDefinition<BsonDocument>(BuildEligibleFilter())))
+            .Project(PageContentProjection)
+            .ToListAsync(ct);
+
+    /// <summary>
+    /// Splits page content into (heading, text) chunks: by markdown heading, boilerplate stripped,
+    /// sections under <see cref="MinChunkChars"/> dropped, long sections split by paragraph with
+    /// overlap, and every chunk capped at <see cref="MaxChunkChars"/>.
+    /// </summary>
+    internal static List<(string heading, string text)> BuildChunks(string content)
+    {
+        var chunks = new List<(string heading, string text)>();
+        if (string.IsNullOrWhiteSpace(content))
+            return chunks;
+
+        foreach (var (heading, text) in SplitByMarkdownHeadings(content))
+        {
+            var cleaned = StripBoilerplate(text);
+            if (string.IsNullOrWhiteSpace(cleaned) || cleaned.Length < MinChunkChars)
+                continue;
+
+            if (cleaned.Length <= MaxChunkChars)
+                chunks.Add((heading, cleaned));
+            else
+                foreach (var subChunk in SplitByParagraph(cleaned))
+                    chunks.Add((heading, subChunk.Length > MaxChunkChars ? subChunk[..MaxChunkChars] : subChunk));
+        }
+
+        return chunks;
+    }
+
+    /// <summary>The text sent to the embedding model: title and heading prepended for context.</summary>
+    internal static string EmbeddingText(string title, string heading, string text) => string.IsNullOrWhiteSpace(heading) ? $"{title}: {text}" : $"{title} — {heading}: {text}";
+
+    static string? OptionalString(BsonDocument doc, string field) => doc.TryGetValue(field, out var v) && v.IsString ? v.AsString : null;
+
+    static TEnum ParseEnum<TEnum>(BsonDocument doc, string field, TEnum fallback)
+        where TEnum : struct, Enum => OptionalString(doc, field) is { } s && Enum.TryParse<TEnum>(s, true, out var e) ? e : fallback;
+
+    /// <summary>Result of chunking one page.</summary>
+    internal readonly record struct PageChunkResult(int ChunksWritten, int ChunksNotEmbedded);
+
+    /// <summary>
+    /// Chunks, embeds and stores one page. The page's existing chunks are replaced (delete, then
+    /// insert), so re-processing a page never duplicates chunks. <paramref name="writeCt"/> is the
+    /// run's own token: an abort raised by another page stops embedding but not a write in flight.
+    /// </summary>
+    async Task<PageChunkResult> ProcessPageAsync(BsonDocument doc, CancellationToken ct, CancellationToken writeCt)
+    {
+        var pageId = doc[MongoFields.Id].ToInt32();
+        var title = OptionalString(doc, PageBsonFields.Title) ?? $"Page {pageId}";
+        var chunks = BuildChunks(OptionalString(doc, PageBsonFields.Content) ?? "");
+        if (chunks.Count == 0)
+            return new PageChunkResult(0, 0);
+
+        var embedded = await EmbedBatchedAsync(chunks.Select(ch => EmbeddingText(title, ch.heading, ch.text)).ToList(), pageId, ct);
+
+        var template = doc.TryGetValue(PageBsonFields.Infobox, out var ib) && ib.IsBsonDocument ? OptionalString(ib.AsBsonDocument, InfoboxBsonFields.Template) : null;
+        var type = template is null ? KgNodeTypes.Unknown : RecordService.SanitizeTemplateName(template);
+        var continuity = ParseEnum(doc, PageBsonFields.Continuity, Continuity.Unknown);
+        var realm = ParseEnum(doc, PageBsonFields.Realm, Realm.Unknown);
+        var wikiUrl = OptionalString(doc, PageBsonFields.WikiUrl) ?? "";
+        var pageContentHash = OptionalString(doc, PageBsonFields.ContentHash);
+
+        var chunkDocs = new List<BsonDocument>(chunks.Count);
+        for (var i = 0; i < chunks.Count; i++)
+        {
+            var vec = embedded[i]?.Vector.ToArray();
+            if (vec is null || vec.All(v => v == 0f))
+                continue; // failed to embed
+
+            chunkDocs.Add(
+                ToStorageDocument(
+                    new ArticleChunk
+                    {
+                        PageId = pageId,
+                        Title = title,
+                        WikiUrl = wikiUrl,
+                        Heading = chunks[i].heading,
+                        Section = chunks[i].heading.Replace(' ', '_'),
+                        ChunkIndex = i,
+                        Text = chunks[i].text,
+                        Type = type,
+                        Continuity = continuity,
+                        Realm = realm,
+                        Embedding = vec,
+                        Links = ExtractWikiLinks(chunks[i].text),
+                        ContentHash = ComputeContentHash(chunks[i].text),
+                        PageContentHash = pageContentHash,
+                    }
+                )
+            );
+        }
+
+        await _chunksRaw.DeleteManyAsync(new BsonDocument(ArticleChunkBsonFields.PageId, pageId), writeCt);
+        if (chunkDocs.Count > 0)
+            await _chunksRaw.InsertManyAsync(chunkDocs, cancellationToken: writeCt);
+        return new PageChunkResult(chunkDocs.Count, chunks.Count - chunkDocs.Count);
+    }
+
+    /// <summary>
+    /// Chunks and embeds every eligible page that has no chunks, or whose chunks are stale.
+    /// The run plans from page ids and hashes, then loads <c>Settings.ArticleChunkingPageBatchSize</c>
+    /// pages of content at a time and embeds <c>Settings.ArticleChunkingConcurrency</c> of them in
+    /// parallel, so memory stays bounded by one batch whatever the backlog (issue #71). It is
+    /// resumable: a page is done once its chunks are written, and a re-run skips it.
+    /// A quota/rate-limit error, or 5 API errors in a row, stops the run; the job then throws
+    /// (see <see cref="ChunkingRunSummary.ShouldFail"/>) so Hangfire shows it as failed.
+    /// </summary>
+    public async Task<ChunkingRunSummary> ProcessAllAsync(CancellationToken ct = default)
+    {
+        var started = DateTime.UtcNow;
+        Interlocked.Exchange(ref _embeddingTokens, 0);
+
+        var pending = await FindPendingPagesAsync(ct);
+        var stale = pending.Count(p => p.Stale);
+        _logger.LogInformation(
+            "Article chunking: {Count} pages to process ({Missing} without chunks, {Stale} with stale chunks); batches of {BatchSize}, concurrency {Concurrency}",
+            pending.Count,
+            pending.Count - stale,
+            stale,
+            _pageBatchSize,
+            _concurrency
+        );
+
+        int processed = 0,
+            failed = 0,
+            chunksWritten = 0,
+            chunksNotEmbedded = 0,
+            consecutiveApiErrors = 0,
+            batchNo = 0;
+        string? abortReason = null;
+        using var abort = CancellationTokenSource.CreateLinkedTokenSource(ct);
+
+        void Abort(string reason)
+        {
+            Interlocked.CompareExchange(ref abortReason, reason, null);
+            abort.Cancel();
+        }
+
+        foreach (var batch in pending.Chunk(_pageBatchSize))
+        {
+            if (abort.IsCancellationRequested)
+                break;
+
+            var docs = await LoadPagesAsync(batch.Select(p => p.PageId), ct);
+            try
+            {
+                await Parallel.ForEachAsync(docs, new ParallelOptions { MaxDegreeOfParallelism = _concurrency, CancellationToken = abort.Token }, async (doc, token) =>
+                {
+                    var pageId = doc[MongoFields.Id].ToInt32();
+                    try
+                    {
+                        var result = await ProcessPageAsync(doc, token, ct);
+                        Interlocked.Add(ref chunksWritten, result.ChunksWritten);
+                        Interlocked.Add(ref chunksNotEmbedded, result.ChunksNotEmbedded);
+                        Interlocked.Increment(ref processed);
+                        Interlocked.Exchange(ref consecutiveApiErrors, 0);
+                    }
+                    catch (OperationCanceledException) when (token.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex) when (IsQuotaOrRateLimit(ex))
+                    {
+                        _aiStatus.RecordError("Embeddings", ex);
+                        _logger.LogWarning(ex, "API quota/rate limit hit on page {PageId}; stopping the run", pageId);
+                        Interlocked.Increment(ref failed);
+                        Abort($"OpenAI quota/rate limit on page {pageId}: {ex.Message}");
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Failed to chunk page {PageId}", pageId);
+                        Interlocked.Increment(ref failed);
+                        if (!IsApiError(ex))
+                            Interlocked.Exchange(ref consecutiveApiErrors, 0);
+                        else if (Interlocked.Increment(ref consecutiveApiErrors) >= MaxConsecutiveApiErrors)
+                            Abort($"{MaxConsecutiveApiErrors} consecutive OpenAI API errors; last on page {pageId}: {ex.Message}");
+                    }
+                });
+            }
+            catch (OperationCanceledException) when (abort.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                // Aborted by a page above; the summary below reports why.
+            }
+
+            if (++batchNo % 10 == 0)
+                _logger.LogInformation(
+                    "Article chunking progress: {Done}/{Total} pages, {Chunks} chunks, {Failed} failed, {Tokens} embedding tokens",
+                    processed + failed,
+                    pending.Count,
+                    chunksWritten,
+                    failed,
+                    Interlocked.Read(ref _embeddingTokens)
+                );
+        }
+
+        ct.ThrowIfCancellationRequested();
+
+        var summary = new ChunkingRunSummary
+        {
+            PendingPages = pending.Count,
+            StalePages = stale,
+            ProcessedPages = processed,
+            FailedPages = failed,
+            ChunksWritten = chunksWritten,
+            ChunksNotEmbedded = chunksNotEmbedded,
+            EmbeddingTokens = Interlocked.Read(ref _embeddingTokens),
+            AbortReason = abortReason,
+            StartedAt = started,
+            Elapsed = DateTime.UtcNow - started,
+        };
+
+        if (summary.ShouldFail)
+        {
+            _logger.LogError("Article chunking FAILED: {Summary}", summary);
+            throw new InvalidOperationException($"Article chunking failed: {summary}");
+        }
+
+        _logger.LogInformation("Article chunking complete: {Summary}", summary);
+        return summary;
+    }
+
+    /// <summary>
+    /// Dry run of <see cref="ProcessAllAsync"/>: plans the run and splits every pending page into
+    /// chunks, without embedding or writing anything. Streams page content in batches, so it is
+    /// safe on prod. Use it to size a backfill (chars / ~4 ≈ tokens).
+    /// </summary>
+    public async Task<ChunkingEstimate> EstimatePendingAsync(CancellationToken ct = default)
+    {
+        var pending = await FindPendingPagesAsync(ct);
+        long chunks = 0,
+            chars = 0;
+        foreach (var batch in pending.Chunk(Math.Max(_pageBatchSize, 100)))
+        {
+            foreach (var doc in await LoadPagesAsync(batch.Select(p => p.PageId), ct))
+            {
+                var title = OptionalString(doc, PageBsonFields.Title) ?? "";
+                foreach (var (heading, text) in BuildChunks(OptionalString(doc, PageBsonFields.Content) ?? ""))
+                {
+                    chunks++;
+                    chars += EmbeddingText(title, heading, text).Length;
+                }
+            }
+        }
+
+        return new ChunkingEstimate
+        {
+            PendingPages = pending.Count,
+            StalePages = pending.Count(p => p.Stale),
+            Chunks = chunks,
+            EmbeddingChars = chars,
+        };
     }
 
     /// <summary>
@@ -578,6 +751,11 @@ public partial class ArticleChunkingService
         await _chunks.Indexes.CreateManyAsync(
             [
                 new CreateIndexModel<ArticleChunk>(Builders<ArticleChunk>.IndexKeys.Ascending(c => c.PageId), new CreateIndexOptions { Name = "ix_pageId" }),
+                // Lets the chunking run read every page's chunk stamp as a DISTINCT_SCAN (issue #71, migration 0023).
+                new CreateIndexModel<ArticleChunk>(
+                    Builders<ArticleChunk>.IndexKeys.Ascending(c => c.PageId).Ascending(c => c.PageContentHash),
+                    new CreateIndexOptions { Name = "ix_pageId_pageContentHash" }
+                ),
                 new CreateIndexModel<ArticleChunk>(Builders<ArticleChunk>.IndexKeys.Ascending(c => c.Type).Ascending(c => c.Continuity), new CreateIndexOptions { Name = "ix_type_continuity" }),
                 // createdAt (desc) — Design-037 site-activity "recently chunked" feed and the
                 // /activity/chunks browse sort newest-chunked-first; index-backed Find().Sort().Limit
