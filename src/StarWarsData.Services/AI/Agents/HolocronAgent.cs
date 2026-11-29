@@ -310,18 +310,17 @@ public sealed class HolocronAgent
             allChunks.AddRange(ownChunks);
         }
 
-        // Source 2 — wiki-backlink chunks. The chunk corpus stores the raw HTML for
-        // each article, so the target's `wikiUrl` appears verbatim as
-        // `<a href="...">` wherever another article wikilinks to this entity.
-        // That's the strongest "this article is talking about that page" signal —
-        // exact, prose-aware, no infobox-edge prerequisite.
+        // Source 2 — wiki-backlink chunks. Wherever another article wikilinks to this
+        // entity, the link (markdown prose or a table anchor) lands in that chunk's
+        // `Links` array in the same form as `node.WikiUrl`. That's the strongest "this
+        // article is talking about that page" signal — exact, prose-aware, no
+        // infobox-edge prerequisite.
         //
         // Querying the URL with a regex over `Text` would scan all 800K+ chunks
         // (no index supports arbitrary substring regex), so we use the indexed
-        // `Links` multikey field populated by ArticleChunkingService and the
-        // 0012-extract-chunk-links migration. `Links` is the deduped set of
-        // `<a href>` URLs extracted at chunk-write time; an equality lookup on
-        // the multikey index is O(log N).
+        // `Links` multikey field populated by ArticleChunkingService.ExtractWikiLinks
+        // (backfilled by migrations 0012 and 0025); an equality lookup on the
+        // multikey index is O(log N).
         var linkingLimit = Math.Max(0, _settings.HolocronLinkingPageChunks);
         if (linkingLimit > 0 && !string.IsNullOrWhiteSpace(node.WikiUrl))
         {
