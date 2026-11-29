@@ -1,6 +1,7 @@
 @using WikiPage = StarWarsData.Models.Entities.Page
 @inject IHttpClientFactory HttpClientFactory
 @inject IJSRuntime JS
+@inject ILogger<GraphViewer> Logger
 @implements IAsyncDisposable
 
 <div style="@($"position:relative; overflow:hidden; border-radius:8px; {(_fullscreen ? "position:fixed; top:0; left:0; right:0; bottom:0; z-index:9999; border-radius:0;" : "")}")">
@@ -175,6 +176,16 @@
                        Style="background:rgba(30,30,56,0.8); color:#e0e0f0;" />
     </div>
 
+    @if (_scriptLoadFailed)
+    {
+        <div style="position:absolute; top:50%; left:calc(50% + 160px); transform:translate(-50%,-50%); z-index:15; max-width:420px;">
+            <MudAlert Severity="Severity.Warning" Dense="true">
+                The graph renderer couldn't be loaded. Reload the page, or
+                <MudLink OnClick="RetryRender" Style="cursor:pointer;">try again</MudLink>.
+            </MudAlert>
+        </div>
+    }
+
     @* ── D3 canvas ── *@
     <div id="@_containerId"
          style="@($"width:100%; background:#16162e; {(_fullscreen ? "height:100vh;" : $"height:{Height}px;")}")">
@@ -340,6 +351,13 @@
 
     private RelationshipGraphResult? _lastRenderedData;
     private bool _pendingRender;
+    private bool _scriptLoadFailed;
+
+    async Task RetryRender()
+    {
+        if (GraphData?.Nodes is { Count: > 0 })
+            await RenderGraph();
+    }
 
     private HttpClient Http => HttpClientFactory.CreateClient("StarWarsData");
 
@@ -374,6 +392,17 @@
         {
             return; // circuit gone before the module loaded — nothing to render into
         }
+        catch (JSException ex)
+        {
+            // The browser couldn't fetch the module (e.g. the CDN answered a challenge
+            // page or the asset 404'd after a deploy). Unhandled, this terminates the
+            // whole circuit, so show an inline message and let the user retry instead.
+            Logger.LogWarning(ex, "GraphViewer: d3-graph.js module failed to load");
+            _scriptLoadFailed = true;
+            StateHasChanged();
+            return;
+        }
+        _scriptLoadFailed = false;
 
         var nodes = GraphData.Nodes.Select(n => new
         {
