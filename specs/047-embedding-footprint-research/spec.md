@@ -1,6 +1,6 @@
 # Spec 047: Embedding footprint research (semantic search RAM, disk, latency)
 
-**Status:** Research
+**Status:** Implemented on dev — research complete; implementation [#61](https://github.com/pjmagee/starwars-data/issues/61), [rollout.md](rollout.md) (prod pending)
 **Created:** 2026-11-29
 **Issue:** [#46](https://github.com/pjmagee/starwars-data/issues/46) (follow-up from #42, owner decision point 7)
 **Related:** [ADR-012](../../eng/adr/012-per-surface-openai-model-and-reasoning-effort-policy.md) (`Settings.EmbeddingModel` / `Settings.EmbeddingDimensions`), [Design-020](../020-holocron-async-pipeline/spec.md) (Holocron vector chunks)

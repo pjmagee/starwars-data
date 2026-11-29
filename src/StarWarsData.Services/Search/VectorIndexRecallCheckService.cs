@@ -54,6 +54,11 @@ public class VectorIndexRecallCheckService
         var exactLat = new List<long>();
         var n = 0;
 
+        // Pass 1: ANN on both indexes, timed, alternating which goes first. Exact search runs
+        // afterwards because it scans the baseline's full-precision vectors and would leave them
+        // hot in the page cache, biasing the latency comparison towards the baseline.
+        var candidateNumCandidates = SemanticSearchService.NumCandidatesFor(Limit + 1, _multiplier);
+        var queries = new List<(BsonArray Query, BsonValue Self, List<BsonValue> Baseline, List<BsonValue> Candidate)>();
         foreach (var sample in samples)
         {
             ct.ThrowIfCancellationRequested();
@@ -62,18 +67,35 @@ public class VectorIndexRecallCheckService
                 continue;
             var query = new BsonArray(vector.Select(f => (double)f));
             var self = sample[MongoFields.Id];
+            List<BsonValue> baseline,
+                candidate;
+            long tBase,
+                tCand;
+            if (queries.Count % 2 == 0)
+            {
+                (baseline, tBase) = await SearchAsync(baselineIndex, query, self, Limit * BaselineMultiplier, ct);
+                (candidate, tCand) = await SearchAsync(candidateIndex, query, self, candidateNumCandidates, ct);
+            }
+            else
+            {
+                (candidate, tCand) = await SearchAsync(candidateIndex, query, self, candidateNumCandidates, ct);
+                (baseline, tBase) = await SearchAsync(baselineIndex, query, self, Limit * BaselineMultiplier, ct);
+            }
+            baseLat.Add(tBase);
+            candLat.Add(tCand);
+            queries.Add((query, self, baseline, candidate));
+        }
 
+        // Pass 2: exact ground truth on the baseline.
+        foreach (var (query, self, baseline, candidate) in queries)
+        {
+            ct.ThrowIfCancellationRequested();
             var (truth, tExact) = await SearchAsync(baselineIndex, query, self, numCandidates: null, ct);
-            var (baseline, tBase) = await SearchAsync(baselineIndex, query, self, Limit * BaselineMultiplier, ct);
-            var (candidate, tCand) = await SearchAsync(candidateIndex, query, self, SemanticSearchService.NumCandidatesFor(Limit + 1, _multiplier), ct);
             if (truth.Count == 0)
                 continue;
-
             baseRecall += Overlap(baseline, truth);
             candRecall += Overlap(candidate, truth);
             exactLat.Add(tExact);
-            baseLat.Add(tBase);
-            candLat.Add(tCand);
             n++;
         }
 
@@ -84,7 +106,7 @@ public class VectorIndexRecallCheckService
             { "baselineIndex", baselineIndex },
             { "queries", n },
             { "baselineNumCandidates", Limit * BaselineMultiplier },
-            { "candidateNumCandidates", SemanticSearchService.NumCandidatesFor(Limit + 1, _multiplier) },
+            { "candidateNumCandidates", candidateNumCandidates },
             { "baselineRecall10", n == 0 ? 0 : Math.Round(baseRecall / n, 4) },
             { "candidateRecall10", n == 0 ? 0 : Math.Round(candRecall / n, 4) },
             { "baselineP95Ms", Percentile(baseLat, 95) },

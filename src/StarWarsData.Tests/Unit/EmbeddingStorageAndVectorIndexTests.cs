@@ -127,4 +127,16 @@ public class EmbeddingStorageAndVectorIndexTests
     [DataRow(500, 40, 10_000)] // mongot caps numCandidates at 10,000
     [DataRow(10, 0, 10)] // never below limit
     public void NumCandidates_IsLimitTimesMultiplier(int limit, int multiplier, int expected) => Assert.AreEqual(expected, SemanticSearchService.NumCandidatesFor(limit, multiplier));
+
+    [TestMethod]
+    public void RecallGate_OverlapAndPercentile()
+    {
+        BsonValue[] truth = [1, 2, 3, 4];
+        Assert.AreEqual(0.75, VectorIndexRecallCheckService.Overlap(new BsonValue[] { 1, 2, 4, 9 }, truth));
+        Assert.AreEqual(0, VectorIndexRecallCheckService.Overlap(new BsonValue[] { 1 }, []));
+        var lat = Enumerable.Range(1, 100).Select(i => (long)i).ToList();
+        Assert.AreEqual(95, VectorIndexRecallCheckService.Percentile(lat, 95));
+        Assert.AreEqual(50, VectorIndexRecallCheckService.Percentile(lat, 50));
+        Assert.AreEqual(0, VectorIndexRecallCheckService.Percentile([], 95));
+    }
 }
