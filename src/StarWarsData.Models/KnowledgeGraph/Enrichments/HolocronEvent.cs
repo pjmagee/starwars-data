@@ -55,7 +55,16 @@ public sealed class HolocronEvent
     [BsonElement("summary")]
     public string Summary { get; set; } = string.Empty;
 
-    /// <summary>What initiated this event: <c>"scheduled"</c>, <c>"manual"</c>, <c>"phase1-staleness"</c>.</summary>
+    /// <summary>
+    /// Machine-readable reason for status transitions (<c>HolocronStaleReasons</c>), e.g.
+    /// <c>evidence_changed</c> or <c>page_deleted</c>. Null on other events and on events
+    /// written before issue #69.
+    /// </summary>
+    [BsonElement("reason")]
+    [BsonIgnoreIfNull]
+    public string? Reason { get; set; }
+
+    /// <summary>What initiated this event: <c>"scheduled"</c>, <c>"manual"</c>, <c>"phase1-staleness"</c>, <c>"staleness-reevaluation"</c>.</summary>
     [BsonElement("triggeredBy")]
     public string TriggeredBy { get; set; } = string.Empty;
 

@@ -59,6 +59,7 @@ builder
     .AddSingleton<KeywordSearchService>()
     .AddSingleton<OpenAiSpendQueryService>()
     .AddSingleton<StarWarsData.Services.Suggestions.SuggestionService>()
+    .AddSingleton<StarWarsData.Services.AI.Agents.Holocron.HolocronStalenessService>()
     .AddSingleton<HolocronAgent>()
     .AddSingleton<HolocronJobService>()
     .AddSingleton<StarWarsData.Services.AI.Agents.Holocron.HolocronEnhancementTracker>()

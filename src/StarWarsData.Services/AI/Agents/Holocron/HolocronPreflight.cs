@@ -192,11 +192,12 @@ public static class HolocronPreflight
             JobId = jobId,
         };
 
-    public static EnrichmentEvidence BuildEvidence(int? sourcePageId, string? chunkId, string? excerpt, double? relevanceScore) =>
+    public static EnrichmentEvidence BuildEvidence(int? sourcePageId, string? chunkId, string? excerpt, double? relevanceScore, string? chunkContentHash = null) =>
         new()
         {
             SourcePageId = sourcePageId ?? 0,
             ChunkId = chunkId,
+            ChunkContentHash = chunkContentHash,
             Excerpt = string.IsNullOrEmpty(excerpt) ? string.Empty : (excerpt.Length > 1000 ? excerpt[..1000] : excerpt),
             RelevanceScore = relevanceScore,
         };

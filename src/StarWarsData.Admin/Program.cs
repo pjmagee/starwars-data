@@ -41,6 +41,7 @@ builder
             .Build();
     })
     .AddScoped<StarWarsData.Services.AI.Agents.SuggestionAgent>()
+    .AddScoped<StarWarsData.Services.AI.Agents.Holocron.HolocronStalenessService>()
     .AddScoped<StarWarsData.Services.AI.Agents.HolocronAgent>()
     .AddSingleton<JobToggleService>()
     .AddSingleton<ProdToDevSyncService>()

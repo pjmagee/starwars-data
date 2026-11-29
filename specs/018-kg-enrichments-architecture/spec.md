@@ -28,7 +28,7 @@ We need a separation: Phase 1 owns the canonical infobox-derived view of the KG;
 2. **Agent work is durable.** Holocron's enrichments survive every Phase 1 rerun. They are never silently overwritten or lost.
 3. **Provenance is first-class.** Every enriched property, edge, or facet carries `source` and `evidence`. The AI can distinguish what it's seeing came from the wiki vs from past agent work, and the frontend can surface citations.
 4. **Read paths see the merged picture.** Existing consumers swap a single collection name and get the enriched view; their query patterns don't change otherwise.
-5. **Stale enrichments are detectable.** When the underlying infobox node changes, enrichments tied to the old content get flagged for re-evaluation, not silently invalidated.
+5. **Stale enrichments are detectable.** When the text an enrichment's evidence quotes changes on the wiki, the enrichment gets flagged for re-evaluation, not silently invalidated. An edit elsewhere on the page doesn't count (amended 2026-11-29, [#69](https://github.com/pjmagee/starwars-data/issues/69)).
 6. **No race conditions between writers.** Phase 1 (`InfoboxGraphService`), Phase 6 (`RelationshipGraphBuilderService`), and Phase 2 (Holocron) operate on disjoint collections — they cannot clobber each other.
 
 ## v1 policy: what Holocron will and won't do
@@ -152,7 +152,9 @@ One document per `(pageId, fieldPath)` enhancement.
     }
   ],
   llmReasoning: "Three sources agree on Tatooine; ...",
-  contentHashAtCreation: "sha256:...",    // hash of kg.nodes[pageId] when proposed
+  contentHashAtCreation: "sha256:...",    // raw.pages.contentHash when proposed; provenance only (#69)
+  staleReason: "evidence_changed" | null, // why it is stale (#69)
+  statusChangedAt: ISODate | null,        // last stale/reactivated transition
   status: "active" | "superseded" | "stale" | "rejected",
   supersededBy: ObjectId | null,          // points to the newer enrichment
   createdAt: ISODate,
@@ -168,7 +170,7 @@ Indexes: `(pageId, fieldPath, status)`, `status`, `createdAt`.
 
 - `active` — visible in `kg.nodes.enriched`. Newest active enrichment for a `(pageId, fieldPath)` wins.
 - `superseded` — replaced by a newer enrichment. Hidden from the view but retained in `kg.enrichments` for the audit trail.
-- `stale` — `contentHashAtCreation` no longer matches the current `kg.nodes[pageId].contentHash`. Hidden from the view; flagged for Holocron re-evaluation on the next pass.
+- `stale` — the evidence no longer holds, or the target node was deleted (see "Staleness handling"; `staleReason` says which). Hidden from the view.
 - `rejected` — agent or human flagged the enrichment as wrong. Hidden permanently.
 
 ### `kg.edge_enrichments`
@@ -233,8 +235,9 @@ db.createView("kg.nodes.enriched", "kg.nodes", [
             $expr: {
               $and: [
                 { $eq: ["$pageId", "$$pid"] },
-                { $eq: ["$status", "active"] },
-                { $eq: ["$contentHashAtCreation", "$$hash"] }
+                { $eq: ["$status", "active"] }
+                // 0010 also matched contentHashAtCreation to the node's hash;
+                // migration 0022 dropped that (#69): status is the only gate.
               ]
             }
         }},
@@ -285,27 +288,53 @@ To preserve the strict-separation guarantee, `InfoboxGraphService` must:
 
 ## Staleness handling
 
-After every Phase 1 run, a sweep job compares each active enrichment's `contentHashAtCreation` to the current node's `contentHash`:
+> **Amended 2026-11-29 ([#69](https://github.com/pjmagee/starwars-data/issues/69)).** The original rule compared `contentHashAtCreation` with the node's current `contentHash`, and with both endpoints' hashes for edges. A SHA-256 over the whole article plus infobox changes on every edit, so any edit to a busy hub page (Galactic Empire, Human, Outer Rim…) invalidated every edge touching it, whatever its evidence said. With the KG rebuild off for months on prod, one sweep on 2026-11-29 flagged 2,996 enrichments: 91% of edge enrichments. Stamping from `kg.nodes`, which lags `raw.pages` between rebuilds, also built a mismatch in at creation.
 
-```python
-for enrichment in kg.enrichments.find({status: "active"}):
-    node = kg.nodes.find_one({_id: enrichment.pageId})
-    if node is None:
-        # Page deleted upstream
-        enrichment.status = "stale"
-        emit("EnrichmentMarkedStale", reason="page_deleted")
-    elif node.contentHash != enrichment.contentHashAtCreation:
-        enrichment.status = "stale"
-        emit("EnrichmentMarkedStale", reason="content_changed")
-```
+**Rule.** An enrichment is stale only when its **evidence** no longer holds ([`HolocronEvidenceCheck`](../../src/StarWarsData.Services/AI/Agents/Holocron/HolocronEvidenceCheck.cs)). Each evidence item is checked against the current state of the page it quotes, cheapest test first:
 
-Stale enrichments drop out of the merged view immediately. The Holocron's next scheduled pass picks up stale enrichments preferentially, re-evaluates them with the fresh node context, and either:
+1. **Chunk unchanged.** The cited chunk still exists with the `chunkContentHash` recorded on the evidence at creation: the item **holds**. Only new evidence carries this hash.
+2. **Page gone.** The source page (`sourcePageId`, else the cited chunk's page) is gone from `raw.pages`: **source deleted**.
+3. **Page not edited.** `raw.pages.lastModified <= createdAt`: the item **holds**. This keeps evidence that was cited against a sibling chunk, or lightly paraphrased at creation, from being flagged when nothing on the wiki changed.
+4. **Excerpt match.** Otherwise the excerpt must still be on the current page (article markdown plus `Label: values` infobox lines). The match is tolerant:
+   - Markdown links, HTML, `[1]` citations, punctuation, case and diacritics are normalised away.
+   - Text around `…` is matched fragment by fragment, and a word cut by the ellipsis is ignored.
+   - At least 80% of the excerpt's words must be covered by word 3-grams found on the page, so a typo fix inside a sentence isn't a change.
+   - Found: **holds**. Not found: **changed**.
 
-- Reasserts the same claim (writes a new active enrichment with the new hash; no user-visible change), or
-- Updates the value (new active enrichment supersedes nothing — the old one stays `stale`), or
-- Drops it (no new enrichment; user-visible change is the property reverts to the infobox value).
+How item verdicts combine:
 
-This loop is the durability story: enrichments are never lost, only invalidated and re-evaluated.
+- **Any** evidence item holds: the enrichment holds.
+- Otherwise, any item changed or source deleted: it goes stale (`staleReason`: `evidence_changed` / `evidence_source_deleted`).
+- Unverifiable evidence (no page reference, empty excerpt) never flips status.
+- **Orphaning is unchanged.** A node enrichment whose page, or an edge enrichment with an endpoint, is gone from `kg.nodes` goes stale with `page_deleted` / `endpoint_deleted` and an `EnrichmentOrphaned` event.
+
+**Why the page, not the cited chunk, is the reference text.**
+
+- The wiki sync deletes every chunk of a changed page (`PageDownloader.InvalidateDownstreamAsync`), and re-chunking mints new chunk ids, so a missing chunk says nothing about the evidence.
+- `raw.pages` is current right after the 03:00 sync, whether or not the 05:00 chunking job has caught up. On prod, chunking had produced nothing since 2026-10-28.
+- Many excerpts also quote a different chunk of the same page than the one cited.
+
+**`contentHashAtCreation`.**
+
+- Stamped from `raw.pages.contentHash` (`fromHash|toHash` on edges), falling back to `kg.nodes.contentHash` when the raw page has none.
+- Kept as provenance only, and out of the decision: a full-page hash can't tell an edit to the quoted sentence from an edit anywhere else.
+- The read paths no longer compare it either. Migration 0022 recreated `kg.nodes.enriched` without the hash filter, and `KnowledgeGraphQueryService` dropped its C# copy. Status is the only gate.
+
+**When it runs.**
+
+- The sweep ([`HolocronStalenessService.RunSweepAsync`](../../src/StarWarsData.Services/AI/Agents/Holocron/HolocronStalenessService.cs)) runs at the start of the 06:00 Holocron pass.
+- Every transition writes `staleReason` + `statusChangedAt` on the enrichment, and a `kg.events` entry with a machine-readable `reason`. The Holocron Log shows the reason as a chip.
+
+**Re-evaluation of Stale enrichments.**
+
+- `POST /api/admin/holocron/staleness/reevaluate` on the Admin service is dry-run by default; pass `?dryRun=false` to apply. It re-checks every Stale enrichment with the same rule.
+- Enrichments that hold go back to Active with an `EnrichmentReactivated` event (`reason: evidence_holds`, `triggeredBy: staleness-reevaluation`).
+- It never reactivates an orphan, a row with `supersededBy`, or a row that a newer, non-Rejected enrichment for the same target replaced. The target is `(pageId, fieldPath)` for nodes and `(fromId, toId, label, operation)` for edges. No code path writes `supersededBy` today, so "replaced" is read from the rows.
+- It is idempotent. `POST …/staleness/sweep` runs the sweep on demand, also dry-run by default.
+
+On 2026-11-29 a read-only dry run against prod would reactivate 181 of the 194 Stale node enrichments and 2,687 of the 2,813 Stale edge enrichments. The rest stay Stale: 101 evidence changed, 22 replaced by newer, 11 orphaned, 5 unverifiable.
+
+Stale enrichments stay out of the merged view. A later Holocron pass over the node can reassert the claim (a new Active enrichment), update it, or drop it. Enrichments are never lost, only invalidated and re-evaluated.
 
 ## Per-consumer migration plan
 
@@ -353,7 +382,7 @@ Each migration PR is small (a `Collections.X` constant swap plus prompt/policy a
 
 - Seed pure-`kg.nodes` documents (no enrichments) → must round-trip cleanly through the view (left-join semantics).
 - Seed `kg.nodes` + matching `kg.enrichments` → exercises the merge logic.
-- Seed `kg.nodes` + `kg.enrichments` with mismatched hashes → exercises stale exclusion.
+- Seed `kg.enrichments` with Stale rows → exercises stale exclusion (status is the only gate since #69).
 
 Add a dedicated `EnrichmentFixture` for the third case.
 
@@ -475,7 +504,7 @@ The Holocron Log page renders both correctly, with clickable node links, full ev
 Each stage carries its own verification checklist. The architecture as a whole is verified when:
 
 - Phase 1 runs end-to-end with active enrichments present, and 0 enrichments are lost.
-- The staleness sweep correctly identifies hash-mismatched enrichments after a Phase 1 rerun.
+- The staleness sweep flags an enrichment only when its quoted evidence changed or its source/target was deleted (`HolocronEvidenceCheckTests`, #69).
 - The merged view's `explain()` shows expected index usage for the AI toolkit's hottest queries.
 - Frontend galaxy map renders identically when enrichments collection is empty (parity with current behaviour).
 - Frontend changelog page paginates correctly through `kg.events` with citations resolving to live pages.

@@ -25,6 +25,15 @@ public sealed class EnrichmentEvidence
     public string Excerpt { get; set; } = string.Empty;
 
     /// <summary>Cosine similarity, retrieval rank, or other signal. Optional.</summary>
+    /// <summary>
+    /// <see cref="ArticleChunk.ContentHash"/> of the cited chunk when the enrichment was written.
+    /// The staleness sweep's cheapest check: the chunk still exists with this hash, so the
+    /// excerpt is unchanged. Null on enrichments written before issue #69.
+    /// </summary>
+    [BsonElement("chunkContentHash")]
+    [BsonIgnoreIfNull]
+    public string? ChunkContentHash { get; set; }
+
     [BsonElement("relevanceScore")]
     [BsonIgnoreIfNull]
     public double? RelevanceScore { get; set; }

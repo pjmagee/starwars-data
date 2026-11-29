@@ -51,9 +51,10 @@ public sealed class EdgeEnrichment
     public string? LlmReasoning { get; set; }
 
     /// <summary>
-    /// Concatenated <see cref="GraphNode.ContentHash"/> of <c>fromId</c> and <c>toId</c> nodes
-    /// at the time this enrichment was made. Either side changing flips this enrichment to
-    /// <see cref="EnrichmentStatus.Stale"/>.
+    /// <c>fromHash|toHash</c>: the <c>raw.pages.contentHash</c> of both endpoint pages when this
+    /// enrichment was made. Provenance only: staleness is decided from the evidence, not from
+    /// these hashes, so an edit to a busy hub page no longer invalidates every edge touching it
+    /// (issue #69). Rows written before that fix carry <c>kg.nodes.contentHash</c> values.
     /// </summary>
     [BsonElement("contentHashAtCreation")]
     public string ContentHashAtCreation { get; set; } = string.Empty;
@@ -61,6 +62,20 @@ public sealed class EdgeEnrichment
     [BsonElement("status")]
     [BsonRepresentation(BsonType.String)]
     public EnrichmentStatus Status { get; set; } = EnrichmentStatus.Active;
+
+    /// <summary>
+    /// Why the enrichment is <see cref="EnrichmentStatus.Stale"/>: one of the
+    /// <c>HolocronStaleReasons</c> values. Null when Active, and on rows marked stale
+    /// before issue #69 (their reason is only in the <c>kg.events</c> summary).
+    /// </summary>
+    [BsonElement("staleReason")]
+    [BsonIgnoreIfNull]
+    public string? StaleReason { get; set; }
+
+    /// <summary>When <see cref="Status"/> last changed after creation (stale or reactivated). Null if never.</summary>
+    [BsonElement("statusChangedAt")]
+    [BsonIgnoreIfNull]
+    public DateTime? StatusChangedAt { get; set; }
 
     [BsonElement("supersededBy")]
     [BsonIgnoreIfNull]

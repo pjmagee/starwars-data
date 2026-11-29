@@ -22,7 +22,11 @@ public sealed record HolocronEventDto(
     string? Label,
     string? EnrichmentId,
     string TriggeredBy,
-    string AgentVersion
+    string AgentVersion,
+    // Machine-readable reason on status transitions (issue #69): evidence_changed,
+    // evidence_source_deleted, page_deleted, endpoint_deleted, evidence_holds, or
+    // content_changed for events from the old page-hash rule. Null on other events.
+    string? Reason = null
 );
 
 public sealed record HolocronEventsPage(List<HolocronEventDto> Items, int Total, int Page, int PageSize);

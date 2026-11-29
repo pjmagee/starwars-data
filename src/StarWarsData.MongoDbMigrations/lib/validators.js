@@ -118,6 +118,7 @@ const evidenceItemSchema = {
     sourcePageId:   { bsonType: ["int", "null"] },
     chunkId:        { bsonType: ["string", "null"] },
     excerpt:        { bsonType: "string", maxLength: 1000 },
+    chunkContentHash: { bsonType: ["string", "null"] },
     relevanceScore: { bsonType: ["double", "null"] },
   },
 };

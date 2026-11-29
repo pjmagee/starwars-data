@@ -14,7 +14,7 @@ public enum EnrichmentStatus
     /// <summary>Replaced by a newer enrichment for the same target. Hidden from the view.</summary>
     Superseded,
 
-    /// <summary>Source node's <c>contentHash</c> changed since the enrichment was made; awaits Holocron re-evaluation.</summary>
+    /// <summary>The enrichment's evidence no longer holds (its quoted text changed or its source page was deleted), or its target node was deleted. Hidden; see <c>staleReason</c>.</summary>
     Stale,
 
     /// <summary>Agent or human flagged the enrichment as wrong. Hidden permanently.</summary>

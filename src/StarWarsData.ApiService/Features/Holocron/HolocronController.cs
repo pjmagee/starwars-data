@@ -400,7 +400,8 @@ public class HolocronController : ControllerBase
                 Label: e.Label,
                 EnrichmentId: e.EnrichmentId,
                 TriggeredBy: e.TriggeredBy,
-                AgentVersion: e.AgentVersion
+                AgentVersion: e.AgentVersion,
+                Reason: e.Reason ?? LegacyStaleReason(e.Summary)
             ))
             .ToList();
 
@@ -506,6 +507,20 @@ public class HolocronController : ControllerBase
                 RelevanceScore: ev.RelevanceScore
             ))
             .ToList();
+
+    static readonly System.Text.RegularExpressions.Regex LegacyStaleReasonPattern = new(@"marked stale: ([a-z_]+)\.$", System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    /// <summary>
+    /// Events written before issue #69 carry their reason only at the end of the summary
+    /// ("... marked stale: content_changed."). Recover it so the log can show it.
+    /// </summary>
+    public static string? LegacyStaleReason(string? summary)
+    {
+        if (string.IsNullOrEmpty(summary))
+            return null;
+        var m = LegacyStaleReasonPattern.Match(summary);
+        return m.Success ? m.Groups[1].Value : null;
+    }
 }
 
 /// <summary>Live or persisted status for one Holocron run, returned by <c>GET /jobs/{pageId}/status</c>.</summary>

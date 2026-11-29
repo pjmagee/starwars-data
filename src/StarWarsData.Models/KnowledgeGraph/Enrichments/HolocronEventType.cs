@@ -16,7 +16,7 @@ public enum HolocronEventType
     /// <summary>An older enrichment was superseded by a newer one for the same target.</summary>
     EnrichmentSuperseded,
 
-    /// <summary>Source node's <c>contentHash</c> changed; enrichment flagged for re-evaluation.</summary>
+    /// <summary>The enrichment's evidence no longer holds; flagged Stale. The event's <c>reason</c> says why.</summary>
     EnrichmentMarkedStale,
 
     /// <summary>Agent or human flagged the enrichment as wrong.</summary>
@@ -24,6 +24,9 @@ public enum HolocronEventType
 
     /// <summary>Source <see cref="GraphNode"/> no longer exists in <c>kg.nodes</c> (Wookieepedia deleted the page).</summary>
     EnrichmentOrphaned,
+
+    /// <summary>A Stale enrichment's evidence was re-checked and still holds; set back to Active (issue #69).</summary>
+    EnrichmentReactivated,
 
     /// <summary>Daily Holocron pass started — emits a single bookkeeping event per run.</summary>
     HolocronPassStarted,
