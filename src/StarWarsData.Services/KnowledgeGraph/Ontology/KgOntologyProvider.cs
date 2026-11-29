@@ -62,16 +62,40 @@ public sealed class KgOntologyProvider(IMongoClient mongoClient, IOptions<Settin
 
     /// <summary>
     /// Writes a build to <c>kg.ontology</c> and keeps the newest <paramref name="keep"/> documents.
-    /// Called by the ETL side (Phase 5 in the proposed design; a manual Agent-tier test in the prototype).
+    /// Called by Phase 5 (<see cref="KgOntologyStore"/>) and the manual Agent-tier snapshot test.
+    /// Phase 5 writes the KG of whichever database it runs against, the deployed one included, so
+    /// the production guard (Principle II) lives with the dev tooling that calls this, not here.
     /// </summary>
     public static async Task SaveAsync(IMongoDatabase db, KgOntology ontology, int keep = 5, CancellationToken ct = default)
     {
-        if (db.DatabaseNamespace.DatabaseName.Contains("prod", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("The ontology prototype never writes to a production database (Principle II).");
         var col = db.GetCollection<KgOntology>(Collections.KgOntology);
+        // Small collection (≤ keep docs), but the newest-first read is the hot path; idempotent.
+        await col.Indexes.CreateOneAsync(
+            new CreateIndexModel<KgOntology>(Builders<KgOntology>.IndexKeys.Ascending(o => o.SchemaVersion).Descending(o => o.BuiltAt), new CreateIndexOptions { Name = "ix_schemaVersion_builtAt" }),
+            cancellationToken: ct
+        );
         await col.ReplaceOneAsync(o => o.Id == ontology.Id, ontology, new ReplaceOptions { IsUpsert = true }, ct);
         var old = await col.Find(FilterDefinition<KgOntology>.Empty).SortByDescending(o => o.BuiltAt).Skip(keep).Project(o => o.Id).ToListAsync(ct);
         if (old.Count > 0)
             await col.DeleteManyAsync(o => old.Contains(o.Id), ct);
     }
+
+    /// <summary>
+    /// The newest build's header and issues, without the (large) class and relation lists:
+    /// what the Admin ontology page shows. Null when <c>kg.ontology</c> is empty.
+    /// </summary>
+    public static async Task<KgOntologyIssueReport?> LoadIssueReportAsync(IMongoDatabase db, CancellationToken ct = default)
+    {
+        var doc = await db.GetCollection<KgOntology>(Collections.KgOntology)
+            .Aggregate()
+            .Match(o => o.SchemaVersion == KgOntology.CurrentSchemaVersion)
+            .SortByDescending(o => o.BuiltAt)
+            .Limit(1)
+            .Project(o => new KgOntologyIssueReport(o.Id, o.SchemaVersion, o.BuiltAt, o.Nodes, o.Edges, o.Classes.Count, o.Relations.Count, o.Issues))
+            .FirstOrDefaultAsync(ct);
+        return doc;
+    }
 }
+
+/// <summary>The Admin view of one ontology build: version, build time, totals and the issue list.</summary>
+public sealed record KgOntologyIssueReport(string Id, int SchemaVersion, DateTime BuiltAt, long Nodes, long Edges, int Classes, int Relations, List<OntologyIssue> Issues);

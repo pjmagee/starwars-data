@@ -1,4 +1,10 @@
+using System.Reflection;
+using MongoDB.Bson;
+using MongoDB.Bson.Serialization;
+using StarWarsData.Models.Entities;
 using StarWarsData.Services;
+using StarWarsData.Services.KnowledgeGraph.Definitions;
+using StarWarsData.Services.KnowledgeGraph.NodeBuilders;
 using StarWarsData.Services.KnowledgeGraph.Ontology;
 
 namespace StarWarsData.Tests.Unit;
@@ -139,5 +145,51 @@ public class KgOntologyTests
         Assert.AreEqual(all.Count, all.Distinct(StringComparer.OrdinalIgnoreCase).Count(), "a node type sits under one abstract class");
         foreach (var cls in OntologyCuration.AbstractClasses.Keys)
             Assert.IsFalse(all.Contains(cls, StringComparer.OrdinalIgnoreCase), $"{cls} collides with a node type");
+    }
+
+    /// <summary>
+    /// Drift guard (spec 048 phase 1, issue #62): every node type the KG build can produce must
+    /// have a class in <see cref="OntologyCuration.AbstractClasses"/>. A node's type is its infobox
+    /// template (<c>ctx.Type</c>), so the producible types are the registered NodeBuilders, the
+    /// <see cref="KgNodeTypes"/> constants and every template in <see cref="TemplateFields.ByTemplate"/>.
+    /// <c>Unknown</c> is the fallback for an unresolved template, not a type to classify.
+    /// </summary>
+    [TestMethod]
+    public void Every_producible_node_type_has_an_ontology_class()
+    {
+        var produced = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        produced.UnionWith(NodeBuilderRegistry.CreateBuilders().Values.Select(b => b.NodeType));
+        produced.UnionWith(
+            typeof(KgNodeTypes).GetFields(BindingFlags.Public | BindingFlags.Static).Where(f => f.IsLiteral && f.FieldType == typeof(string)).Select(f => (string)f.GetRawConstantValue()!)
+        );
+        produced.UnionWith(TemplateFields.ByTemplate.Keys);
+        produced.Remove(KgNodeTypes.Unknown);
+
+        var classified = OntologyCuration.AbstractClasses.Values.SelectMany(v => v.Types).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var missing = produced.Where(t => !classified.Contains(t)).Order(StringComparer.Ordinal).ToList();
+
+        Assert.IsEmpty(missing, $"Node types with no ontology class: {string.Join(", ", missing)}. Add each to an abstract class in OntologyCuration.AbstractClasses.");
+    }
+
+    [TestMethod]
+    public void Issue_stored_without_examples_still_deserializes()
+    {
+        // Documents written before issue #62 have no Examples element.
+        var doc = new BsonDocument
+        {
+            { "Kind", "range-violation" },
+            { "Label", "homeworld" },
+            { "FromType", "Character" },
+            { "ToType", "Government" },
+            { "Edges", 30L },
+            { "Detail", "d" },
+        };
+        var issue = BsonSerializer.Deserialize<OntologyIssue>(doc);
+        Assert.AreEqual("homeworld", issue.Label);
+        Assert.IsNull(issue.Examples);
+
+        var withExamples = issue with { Examples = [new OntologyIssueExample(1, "Luke", "Character", 2, "Empire", "Government")] };
+        var roundTrip = BsonSerializer.Deserialize<OntologyIssue>(withExamples.ToBsonDocument());
+        Assert.AreEqual("Empire", roundTrip.Examples![0].ToName);
     }
 }

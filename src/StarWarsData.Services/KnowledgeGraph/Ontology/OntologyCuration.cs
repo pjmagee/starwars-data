@@ -32,7 +32,7 @@ public static class OntologyCuration
         ["Period"] = (Root, ["Year", "Era"]),
         ["Craft"] = (
             Root,
-            ["IndividualShip", "IndividualVehicle", "StarshipClass", "ShipSeries", "SpaceStationClass", "RepulsorliftVehicle", "GroundVehicle", "AquaticVehicle", "AirVehicle", "Vehicle"]
+            ["IndividualShip", "IndividualVehicle", "Starship", "StarshipClass", "ShipSeries", "SpaceStationClass", "RepulsorliftVehicle", "GroundVehicle", "AquaticVehicle", "AirVehicle", "Vehicle"]
         ),
         ["Object"] = (Root, ["Device", "Weapon", "Lightsaber", "Armor", "Artifact", "Clothing", "HolocronInfobox", "DroidSeries", "Medal", "Currency", "Symbol"]),
         ["Lifeform"] = (Root, ["Species", "Plant", "Disease"]),
@@ -52,6 +52,7 @@ public static class OntologyCuration
                 "ShortStory",
                 "Adventure",
                 "ExpansionPack",
+                "Comic",
                 "ComicBook",
                 "ComicStory",
                 "ComicArc",

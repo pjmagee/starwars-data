@@ -178,5 +178,12 @@ public sealed record OntologyRelation(
     List<string> InverseSynonyms
 );
 
-/// <summary>A data-quality finding the ontology makes visible (feeds ETL fixes, never runtime patches).</summary>
-public sealed record OntologyIssue(string Kind, string Label, string? FromType, string? ToType, long Edges, string Detail);
+/// <summary>
+/// A data-quality finding the ontology makes visible (feeds ETL fixes, never runtime patches).
+/// <paramref name="Examples"/> holds a few edges behind the finding, attached by the Phase 5 build
+/// (<see cref="KgOntologyStore"/>); null when the ontology was built in memory.
+/// </summary>
+public sealed record OntologyIssue(string Kind, string Label, string? FromType, string? ToType, long Edges, string Detail, List<OntologyIssueExample>? Examples = null);
+
+/// <summary>One edge behind an <see cref="OntologyIssue"/>: enough to open both pages and see what the infobox said.</summary>
+public sealed record OntologyIssueExample(int FromId, string FromName, string FromType, int ToId, string ToName, string? ToType);

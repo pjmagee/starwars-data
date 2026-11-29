@@ -2,7 +2,7 @@
 
 **Feature Branch**: `research/kg-ontology`
 **Created**: 2026-11-29
-**Status**: Research
+**Status**: Phase 1 implemented (issue #62); phases 2–3 open
 **Related**: [research.md](research.md) · [ADR-003](../../eng/adr/003-kg-query-architecture.md) · [ADR-013](../../eng/adr/013-consolidated-agent-tool-surface.md) · [ADR-014](../../eng/adr/014-agent-pre-post-hooks-and-output-guardrails.md) · [ADR-015](../../eng/adr/015-agent-core-prompts-and-playbooks.md) · [specs/035](../035-kg-per-type-builders/spec.md) · [specs/046](../046-agent-answer-quality/spec.md) ([evals.md](../046-agent-answer-quality/evals.md), [eval-track-d.md](../046-agent-answer-quality/eval-track-d.md)) · issues #51, #58
 **Evidence**: [research.md](research.md): a profile of the starwars-dev graph, an analysis of the Track D eval transcripts, a short literature scan, and a prototype measured on 25 golden-set cases × 3 replicates × 4 arms.
 
@@ -45,6 +45,15 @@ Size on starwars-dev: 144 classes (16 abstract including the root) and 388 relat
 | — | Not recommended: a schema card in the prompt (ADR-015 keeps data facts out of prompts, and it costs 1.6k tokens per call); a model-generated plan step before tool calls; OWL/RDF tooling. | See research.md. |
 
 **Risks:** staleness (mitigated: generated with every KG build, and the provider checks node/edge totals); over-constraining (hop checks accept sibling types under the same abstract class and never block a direct lookup); maintenance (curation is about 120 lines; new templates are reported by the build, not discovered at runtime).
+
+## Phase 1 (issue #62, implemented)
+
+- **Generated in Phase 5.** `InfoboxGraphService.BuildGraphAsync` ends with `KgOntologyStore.TryBuildAndSaveAsync`: build the ontology from the new `kg.*`, attach up to 3 example edges to each issue, write the versioned document to `kg.ontology` and keep the newest 5 (index `ix_schemaVersion_builtAt`, created on save). A failure there is logged and does not fail the KG build. On starwars-dev the step takes under 1 s.
+- **Production.** Phase 5 writes the ontology of whichever database it builds, including the deployed one. The production guard (Principle II) therefore lives in the dev tooling that calls `KgOntologyProvider.SaveAsync` (`KgOntologySnapshotTests`), not in `SaveAsync`.
+- **Drift test.** `KgOntologyTests.Every_producible_node_type_has_an_ontology_class` (Unit tier) fails when a node type has no class in `OntologyCuration.AbstractClasses`. The node types it checks are the registered NodeBuilders, the `KgNodeTypes` constants and every template in `TemplateFields.ByTemplate`. On its first run it found `Starship` and `Comic`. Both are now classified.
+- **Admin page.** `/kg-ontology` (nav: *KG Ontology Issues*; there is also a link under step 5 on the dashboard) shows the newest build's version, build time and totals, and its issues. The issues can be filtered by kind and by label or type, sorted by edge count, and expanded to show example edges. Endpoint: `GET /api/admin/kg/ontology/issues`.
+- **First generated build (starwars-dev, 2026-11-29):** 239 issues, against 247 in the research. They are 112 range violations (20.5k edges), 54 unresolved-target labels (29.9k edges) and 73 undeclared labels (12.3k edges). The eight range violations that disappeared were false positives. FieldSemantics declares `Starship` as a range, and before the drift fix `Starship` had no class, so `produces`, `has_notable_ship`, `has_flagship` and `has_escape_craft` edges to real ship and vehicle types were flagged.
+- The agent modes stay **Off** (`Settings.AgentOntologyMode`).
 
 ## Prototype in this PR (behind a setting, off by default)
 
