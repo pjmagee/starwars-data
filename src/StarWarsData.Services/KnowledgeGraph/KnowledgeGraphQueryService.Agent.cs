@@ -40,6 +40,9 @@ public partial class KnowledgeGraphQueryService
     /// <summary>The label an inbound edge reads as from the target's side ("apprentice_of" → "master_of").</summary>
     public static string ReverseOf(string label) => ForwardToReverseLabels.Value.TryGetValue(label, out var reverse) ? reverse : label;
 
+    /// <summary>The registered reverse of <paramref name="label"/>, when FieldSemantics declares one.</summary>
+    public static bool TryGetReverse(string label, out string reverse) => ForwardToReverseLabels.Value.TryGetValue(label, out reverse!);
+
     /// <summary>
     /// Every stored spelling of one relationship: the label itself, the forward label it is the
     /// reverse of, and its own declared reverse.
@@ -357,36 +360,31 @@ public partial class KnowledgeGraphQueryService
     /// <summary>
     /// Edge counts per relationship label for each entity, read from the entity's side:
     /// outgoing edges keep their label, inbound edges are counted under the reverse label
-    /// (so Yoda shows <c>master_of</c> for every <c>X apprentice_of Yoda</c> edge).
+    /// (so Yoda shows <c>master_of</c> for every <c>X apprentice_of Yoda</c> edge). A relationship
+    /// stored from both ends counts once, matching the node panel and <c>get_relationships</c>.
     /// </summary>
     public virtual async Task<Dictionary<int, Dictionary<string, int>>> GetRelationshipLabelCountsAsync(IReadOnlyCollection<int> pageIds, Continuity? continuity, CancellationToken ct = default)
     {
-        var result = new Dictionary<int, Dictionary<string, int>>();
         if (pageIds.Count == 0)
-            return result;
+            return [];
 
         var outTask = EdgesRaw.Aggregate<BsonDocument>(BuildLabelCountPipeline(RelationshipEdgeBsonFields.FromId, pageIds, continuity), cancellationToken: ct).ToListAsync(ct);
         var inTask = EdgesRaw.Aggregate<BsonDocument>(BuildLabelCountPipeline(RelationshipEdgeBsonFields.ToId, pageIds, continuity), cancellationToken: ct).ToListAsync(ct);
         await Task.WhenAll(outTask, inTask);
 
-        void Add(BsonDocument d, bool inbound)
+        // One row per (entity, label, other entity); an inbound edge reads under its reverse label,
+        // so a relationship stored from both ends (master_of + apprentice_of) counts once (#58).
+        static (int, string, int) Row(BsonDocument d, bool inbound)
         {
             var key = d[MongoFields.Id].AsBsonDocument;
-            var id = key["id"].ToInt32();
             var label = key["label"].AsString;
-            if (inbound)
-                label = ReverseOf(label);
-            if (!result.TryGetValue(id, out var counts))
-                result[id] = counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            counts[label] = counts.GetValueOrDefault(label) + d["n"].ToInt32();
+            return (key["id"].ToInt32(), inbound ? ReverseOf(label) : label, key["other"].ToInt32());
         }
 
-        foreach (var d in outTask.Result)
-            Add(d, inbound: false);
-        foreach (var d in inTask.Result)
-            Add(d, inbound: true);
-        return result;
+        return RelationshipDedup.CountLabels(outTask.Result.Select(d => Row(d, inbound: false)).Concat(inTask.Result.Select(d => Row(d, inbound: true))));
     }
+
+    static string OtherEnd(string idField) => idField == RelationshipEdgeBsonFields.FromId ? RelationshipEdgeBsonFields.ToId : RelationshipEdgeBsonFields.FromId;
 
     internal static BsonDocument[] BuildLabelCountPipeline(string idField, IEnumerable<int> pageIds, Continuity? continuity)
     {
@@ -401,9 +399,13 @@ public partial class KnowledgeGraphQueryService
                 {
                     {
                         MongoFields.Id,
-                        new BsonDocument { { "id", "$" + idField }, { "label", "$" + RelationshipEdgeBsonFields.Label } }
+                        new BsonDocument
+                        {
+                            { "id", "$" + idField },
+                            { "label", "$" + RelationshipEdgeBsonFields.Label },
+                            { "other", "$" + OtherEnd(idField) },
+                        }
                     },
-                    { "n", new BsonDocument("$sum", 1) },
                 }
             ),
         ];

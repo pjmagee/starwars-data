@@ -5,6 +5,7 @@ using MongoDB.Driver;
 using StarWarsData.Models;
 using StarWarsData.Models.Entities;
 using StarWarsData.Models.Queries;
+using StarWarsData.Services.KnowledgeGraph;
 using StarWarsData.Services.KnowledgeGraph.Definitions;
 
 namespace StarWarsData.Services;
@@ -612,7 +613,8 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
                     Phase1Qualifier: PickPhase1Qualifier(e.Meta),
                     OriginalKey: EdgeKey(e.FromId, e.ToId, e.Label),
                     IsHolocronOnly: false,
-                    BoundsSource: e.Meta?.BoundsSource ?? EdgeBoundsSource.Unknown
+                    BoundsSource: e.Meta?.BoundsSource ?? EdgeBoundsSource.Unknown,
+                    Weight: e.Weight
                 )
             );
         }
@@ -634,7 +636,8 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
                     Phase1Qualifier: PickPhase1Qualifier(e.Meta),
                     OriginalKey: EdgeKey(e.FromId, e.ToId, e.Label),
                     IsHolocronOnly: false,
-                    BoundsSource: e.Meta?.BoundsSource ?? EdgeBoundsSource.Unknown
+                    BoundsSource: e.Meta?.BoundsSource ?? EdgeBoundsSource.Unknown,
+                    Weight: e.Weight
                 )
             );
         }
@@ -746,30 +749,35 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
         var typeByPageId = nodeInfos.ToDictionary(x => x.PageId, x => x.Type);
 
         // Project to DTOs, attaching annotation context where present.
-        var dtos = rows.Select(r =>
+        var projected = rows.Select(r =>
+        {
+            annotationByKey.TryGetValue(r.OriginalKey, out var ann);
+            enrichmentByKey.TryGetValue(r.OriginalKey, out var latest);
+            var dto = new EntityEdgeRowDto
             {
-                annotationByKey.TryGetValue(r.OriginalKey, out var ann);
-                enrichmentByKey.TryGetValue(r.OriginalKey, out var latest);
-                return new EntityEdgeRowDto
-                {
-                    Label = r.Label,
-                    Direction = r.Direction,
-                    OtherId = r.OtherId,
-                    OtherName = string.IsNullOrEmpty(r.OtherName) ? nameByPageId.GetValueOrDefault(r.OtherId, $"#{r.OtherId}") : r.OtherName,
-                    OtherType = typeByPageId.GetValueOrDefault(r.OtherId, string.Empty),
-                    FromYear = r.FromYear,
-                    ToYear = r.ToYear,
-                    Phase1Qualifier = r.Phase1Qualifier,
-                    IsHolocronOnly = r.IsHolocronOnly,
-                    Role = TryGetString(ann?.Value, "role"),
-                    Qualifier = TryGetString(ann?.Value, "qualifier"),
-                    Description = TryGetString(ann?.Value, "description"),
-                    HolocronAppliedAt = latest?.AppliedAt ?? latest?.CreatedAt,
-                    HolocronJobId = string.IsNullOrEmpty(latest?.JobId) ? null : latest.JobId,
-                    HolocronAgentVersion = string.IsNullOrEmpty(latest?.AgentVersion) ? null : latest.AgentVersion,
-                };
-            })
-            .ToList();
+                Label = r.Label,
+                Direction = r.Direction,
+                OtherId = r.OtherId,
+                OtherName = string.IsNullOrEmpty(r.OtherName) ? nameByPageId.GetValueOrDefault(r.OtherId, $"#{r.OtherId}") : r.OtherName,
+                OtherType = typeByPageId.GetValueOrDefault(r.OtherId, string.Empty),
+                FromYear = r.FromYear,
+                ToYear = r.ToYear,
+                Phase1Qualifier = r.Phase1Qualifier,
+                IsHolocronOnly = r.IsHolocronOnly,
+                Role = TryGetString(ann?.Value, "role"),
+                Qualifier = TryGetString(ann?.Value, "qualifier"),
+                Description = TryGetString(ann?.Value, "description"),
+                HolocronAppliedAt = latest?.AppliedAt ?? latest?.CreatedAt,
+                HolocronJobId = string.IsNullOrEmpty(latest?.JobId) ? null : latest.JobId,
+                HolocronAgentVersion = string.IsNullOrEmpty(latest?.AgentVersion) ? null : latest.AgentVersion,
+            };
+            return (dto, r.Weight);
+        });
+
+        // A relationship stored from both ends (Luke master_of Brakiss + Brakiss apprentice_of
+        // Luke) reads identically from here once the inbound twin is reverse-mapped. Show it once,
+        // keeping the stronger row and any Holocron context either twin carries (issue #58).
+        var dtos = RelationshipDedup.MergeRows(projected);
 
         // Sort: Holocron-only first (the brand-new edges), then annotated Phase 1, then by name.
         var sorted = dtos.OrderByDescending(r => r.IsHolocronOnly)
@@ -844,7 +852,8 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
         string? Phase1Qualifier,
         string OriginalKey,
         bool IsHolocronOnly,
-        EdgeBoundsSource BoundsSource = EdgeBoundsSource.Unknown
+        EdgeBoundsSource BoundsSource = EdgeBoundsSource.Unknown,
+        double Weight = 0
     );
 
     /// <summary>
@@ -1411,8 +1420,17 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
             frontier = nextFrontier;
         }
 
-        // Filter edges to only include those where both endpoints are in the visited set
-        var filteredEdges = allEdges.Where(e => visited.Contains(e.from) && visited.Contains(e.to)).DistinctBy(e => (e.from, e.to, e.label)).ToList();
+        // Keep only edges whose endpoints are both visited. One relationship can reach this list
+        // up to four ways: as stored, flipped from the other end's inbound pass, and the same two
+        // for its reverse twin (issue #58). Stored-orientation rows go first so the tracker keeps
+        // the spelling the data actually has.
+        var relationships = new RelationshipDedup.Tracker();
+        var filteredEdges = allEdges
+            .Where(e => visited.Contains(e.from) && visited.Contains(e.to))
+            .OrderByDescending(e => e.from == e.origFrom)
+            .ThenByDescending(e => e.weight)
+            .Where(e => relationships.TryAdd(e.from, e.to, e.label))
+            .ToList();
 
         // ─── Holocron edge-enrichment merge ───────────────────────────────────
         // Pull all Active FillGap + Add enrichments touching ANY visited node, then:
@@ -1494,6 +1512,10 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
                 if (outgoingLabelFilter is not null && fromVisited && !outgoingLabelFilter.Contains(en.Label))
                     continue;
                 if (outgoingLabelFilter is not null && !fromVisited && inboundLabelFilter is not null && !inboundLabelFilter.Contains(en.Label))
+                    continue;
+
+                // An Add that restates a base edge's reverse twin is the same relationship.
+                if (!relationships.TryAdd(en.FromId, en.ToId, en.Label))
                     continue;
 
                 // Bring in the missing endpoint if there's still room. Otherwise the edge is
@@ -1734,7 +1756,8 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
             );
         }
 
-        return result.OrderByDescending(e => e.Weight).Take(Math.Min(limit, 100)).ToList();
+        // Outgoing first so a tie keeps the entity's own infobox edge over the reversed twin.
+        return RelationshipDedup.DistinctFromEntity(result).OrderByDescending(e => e.Weight).Take(Math.Min(limit, 100)).ToList();
     }
 
     /// <summary>Bidirectional BFS to find the shortest path between two entities.</summary>
