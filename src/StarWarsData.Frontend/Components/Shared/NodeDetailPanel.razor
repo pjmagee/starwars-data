@@ -15,6 +15,8 @@
 @inject IHttpClientFactory HttpClientFactory
 @inject IDialogService DialogService
 @inject ISnackbar Snackbar
+@inject GlobalFilterService GlobalFilterService
+@implements IDisposable
 
 @if (Node is null)
 {
@@ -450,22 +452,44 @@
 
     private bool _holocronRunning;
 
-    // Track which node we last loaded so OnParametersSetAsync skips reloads when
-    // the parent re-renders without actually changing the bound DTO identity.
-    private int? _loadedForPageId;
+    // Track which node + global filter we last loaded so OnParametersSetAsync skips reloads when
+    // the parent re-renders without changing the bound DTO identity or the filter.
+    private (int PageId, string? Continuity, string? Realm)? _loadedFor;
 
     private HttpClient Api => HttpClientFactory.CreateClient("StarWarsData");
 
-    protected override async Task OnParametersSetAsync()
+    protected override void OnInitialized() => GlobalFilterService.OnChange += OnGlobalFilterChanged;
+
+    public void Dispose() => GlobalFilterService.OnChange -= OnGlobalFilterChanged;
+
+    // Labels and edges are scoped to the global Canon/Legends + realm filter (Principle VII), so
+    // the panel reloads itself when the filter changes — on every host (row-expand on
+    // /knowledge-graph and the standalone node page), not only where the host page re-fetches.
+    private void OnGlobalFilterChanged() => _ = InvokeAsync(ReloadIfStaleAsync);
+
+    protected override Task OnParametersSetAsync() => ReloadIfStaleAsync();
+
+    private async Task ReloadIfStaleAsync()
     {
         if (Node is null)
             return;
 
-        if (_loadedForPageId == Node.Id)
+        var key = (Node.Id, GlobalFilterService.GetContinuityQueryParam(), GlobalFilterService.GetRealmQueryParam());
+        if (_loadedFor == key)
             return;
 
-        _loadedForPageId = Node.Id;
+        _loadedFor = key;
         await LoadAllAsync();
+    }
+
+    private string FilterQuery()
+    {
+        var parts = new List<string>();
+        if (GlobalFilterService.GetContinuityQueryParam() is { Length: > 0 } c)
+            parts.Add($"continuity={Uri.EscapeDataString(c)}");
+        if (GlobalFilterService.GetRealmQueryParam() is { Length: > 0 } r)
+            parts.Add($"realm={Uri.EscapeDataString(r)}");
+        return string.Join("&", parts);
     }
 
     private async Task LoadAllAsync()
@@ -486,8 +510,9 @@
         StateHasChanged();
 
         var nodeId = Node.Id;
-        var labelsTask = Api.GetFromJsonAsync<EntityLabelsResult>($"api/RelationshipGraph/labels/{nodeId}");
-        var edgesTask = Api.GetFromJsonAsync<EntityEdgesResult>($"api/RelationshipGraph/edges/{nodeId}?limit=500");
+        var filter = FilterQuery();
+        var labelsTask = Api.GetFromJsonAsync<EntityLabelsResult>($"api/RelationshipGraph/labels/{nodeId}?{filter}");
+        var edgesTask = Api.GetFromJsonAsync<EntityEdgesResult>($"api/RelationshipGraph/edges/{nodeId}?limit=500&{filter}");
         var enrichmentsTask = Api.GetFromJsonAsync<EntityNodeEnrichmentsResult>($"api/RelationshipGraph/node-enrichments/{nodeId}");
 
         try
@@ -550,7 +575,7 @@
     /// </summary>
     public async Task RefreshAsync()
     {
-        _loadedForPageId = null;
+        _loadedFor = null;
         await LoadAllAsync();
     }
 
@@ -591,7 +616,7 @@
 
             if (finished && Node is not null && Node.Id == nodeId)
             {
-                _loadedForPageId = null;
+                _loadedFor = null;
                 await LoadAllAsync();
             }
         }

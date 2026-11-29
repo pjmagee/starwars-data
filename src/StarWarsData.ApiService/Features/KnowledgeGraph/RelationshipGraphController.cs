@@ -22,18 +22,20 @@ public class RelationshipGraphController(KnowledgeGraphQueryService kg) : Contro
         [FromQuery] int page = 1,
         [FromQuery] int pageSize = 20,
         [FromQuery] string? continuity = null,
+        [FromQuery] string? realm = null,
         [FromQuery] string? universe = null,
         CancellationToken ct = default
-    ) => kg.BrowseAsync(type, q, page, pageSize, continuity, universe, ct);
+    ) => kg.BrowseAsync(type, q, page, pageSize, continuity, realm ?? universe, ct);
 
     [HttpGet("search")]
     public Task<List<EntitySearchDto>> Search(
         [FromQuery] string q,
         [FromQuery] string? type = null,
         [FromQuery] string? continuity = null,
+        [FromQuery] string? realm = null,
         [FromQuery] string? universe = null,
         CancellationToken ct = default
-    ) => kg.SearchAsync(q, type, continuity, universe, ct);
+    ) => kg.SearchAsync(q, type, continuity, realm ?? universe, ct);
 
     /// <summary>
     /// Unified family search for the <c>/family-trees</c> Explore page.
@@ -71,7 +73,14 @@ public class RelationshipGraphController(KnowledgeGraphQueryService kg) : Contro
     /// virtualises rendering, so high-degree nodes (Anakin: 671 edges) scroll smoothly.
     /// </summary>
     [HttpGet("edges/{pageId:int}")]
-    public Task<EntityEdgesResult> GetEdges(int pageId, [FromQuery] int limit = 500, CancellationToken ct = default) => kg.GetEdgesForEntityAsync(pageId, limit, ct);
+    public Task<EntityEdgesResult> GetEdges(
+        int pageId,
+        [FromQuery] int limit = 500,
+        [FromQuery] string? continuity = null,
+        [FromQuery] string? realm = null,
+        [FromQuery] string? universe = null,
+        CancellationToken ct = default
+    ) => kg.GetEdgesForEntityAsync(pageId, limit, continuity, realm ?? universe, ct);
 
     /// <summary>
     /// All Active node-property enrichments for an entity with full claim + evidence detail.
@@ -110,9 +119,10 @@ public class RelationshipGraphController(KnowledgeGraphQueryService kg) : Contro
         [FromQuery] string? calendar = null,
         [FromQuery] string? sortBy = null,
         [FromQuery] string? sortDirection = null,
+        [FromQuery] string? realm = null,
         [FromQuery] string? universe = null,
         CancellationToken ct = default
-    ) => kg.BrowseTemporalNodesAsync(type, q, page, pageSize, continuity, temporalOnly, yearFrom, yearTo, semantic, label, calendar, sortBy, sortDirection, universe, ct);
+    ) => kg.BrowseTemporalNodesAsync(type, q, page, pageSize, continuity, temporalOnly, yearFrom, yearTo, semantic, label, calendar, sortBy, sortDirection, realm ?? universe, ct);
 
     [HttpGet("edge-label-stats")]
     public Task<BrowseEdgeLabelsResult> BrowseEdgeLabels(
@@ -125,9 +135,10 @@ public class RelationshipGraphController(KnowledgeGraphQueryService kg) : Contro
         [FromQuery] int pageSize = 25,
         [FromQuery] string? sortBy = null,
         [FromQuery] string? sortDirection = null,
+        [FromQuery] string? realm = null,
         [FromQuery] string? universe = null,
         CancellationToken ct = default
-    ) => kg.BrowseEdgeLabelsAsync(q, continuity, fromType, toType, minCount, page, pageSize, sortBy, sortDirection, universe, ct);
+    ) => kg.BrowseEdgeLabelsAsync(q, continuity, fromType, toType, minCount, page, pageSize, sortBy, sortDirection, realm ?? universe, ct);
 
     [HttpGet("query/{pageId:int}")]
     public Task<RelationshipGraphResult> QueryGraph(
