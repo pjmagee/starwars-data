@@ -7,6 +7,7 @@
 @using StarWarsData.Frontend.Services
 @inject IHttpClientFactory HttpClientFactory
 @inject GlobalFilterService GlobalFilterService
+@inject LayoutService Layout
 @inject PageContextService PageContext
 @inject PageControlService PageControl
 @inject GlobalCopilotToolsService GlobalCopilotTools
@@ -45,6 +46,14 @@
         <div class="copilot-brand">
             <MudIcon Icon="@Icons.Material.Filled.Android" Size="Size.Small" Class="copilot-brand-icon" />
             <MudText Typo="Typo.subtitle2" Class="copilot-brand-name">SP-4</MudText>
+            @* Below md the drawer is a Temporary overlay spanning the viewport, so its
+               scrim covers the AppBar toggle and leaves no backdrop to tap: give it
+               its own close button there (issue #47). Hidden at md+, where the
+               drawer is Persistent and the AppBar toggle stays reachable. *@
+            <MudSpacer />
+            <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" Class="d-flex d-md-none"
+                           id="copilot-close" aria-label="Close SP-4"
+                           OnClick="@(() => Layout.SetCopilotOpen(false))" />
         </div>
         @if (PageContext.Current is { } ctx && !string.IsNullOrEmpty(ctx.Subject))
         {

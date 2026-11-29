@@ -3,87 +3,84 @@
 @implements IDisposable
 
 <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="mr-md-4">
-    @* Each switch is rendered twice — full label visible md+, abbreviated visible <md.
-       Both versions bind to the same backing field so state stays in sync; only one
+    @* md and up: the four labelled switches sit inline in the AppBar.
+       Below md (≤ 959px) they do not fit beside the logo, BETA chip, sign-in and SP-4
+       toggle (issue #47: at 390px "Real World" was clipped and the SP-4 toggle pushed
+       off-screen), so the same switches move into a MudMenu behind a filter icon.
+       Both copies bind to the same backing fields, so state stays in sync; only one
        is visible at any breakpoint via MudBlazor's d-* responsive display utilities. *@
-    <MudTooltip Placement="Placement.Bottom" Arrow="true" Color="Color.Dark">
-        <TooltipContent>
-            <div style="max-width:240px; font-size:12px;">
-                <strong>Canon</strong> — The official Star Wars continuity established by Lucasfilm after 2014.
-                Includes all films, TV series (The Clone Wars, Rebels, Mandalorian, etc.), and post-2014 books, comics, and games.
-            </div>
-        </TooltipContent>
-        <ChildContent>
-            <div class="d-none d-md-flex">
-                <MudSwitch T="bool" Value="_canonEnabled" ValueChanged="OnCanonChanged"
-                           Label="Canon" Color="Color.Primary" Size="Size.Small" Class="ma-0" />
-            </div>
-            <div class="d-flex d-md-none">
-                <MudSwitch T="bool" Value="_canonEnabled" ValueChanged="OnCanonChanged"
-                           Label="C" Color="Color.Primary" Size="Size.Small" Class="ma-0" />
-            </div>
-        </ChildContent>
-    </MudTooltip>
+    <div class="d-none d-md-flex align-center" style="gap:4px;">
+        <MudTooltip Placement="Placement.Bottom" Arrow="true" Color="Color.Dark">
+            <TooltipContent>
+                <div style="max-width:240px; font-size:12px;">
+                    <strong>Canon</strong> — The official Star Wars continuity established by Lucasfilm after 2014.
+                    Includes all films, TV series (The Clone Wars, Rebels, Mandalorian, etc.), and post-2014 books, comics, and games.
+                </div>
+            </TooltipContent>
+            <ChildContent>@CanonSwitch</ChildContent>
+        </MudTooltip>
 
-    <MudTooltip Placement="Placement.Bottom" Arrow="true" Color="Color.Dark">
-        <TooltipContent>
-            <div style="max-width:240px; font-size:12px;">
-                <strong>Legends</strong> — The pre-2014 Expanded Universe. Thousands of books, comics, and games
-                produced before the Disney acquisition. Rich lore but no longer considered official canon.
-                <em>Default: OFF</em>
-            </div>
-        </TooltipContent>
-        <ChildContent>
-            <div class="d-none d-md-flex">
-                <MudSwitch T="bool" Value="_legendsEnabled" ValueChanged="OnLegendsChanged"
-                           Label="Legends" Color="Color.Secondary" Size="Size.Small" Class="ma-0" />
-            </div>
-            <div class="d-flex d-md-none">
-                <MudSwitch T="bool" Value="_legendsEnabled" ValueChanged="OnLegendsChanged"
-                           Label="L" Color="Color.Secondary" Size="Size.Small" Class="ma-0" />
-            </div>
-        </ChildContent>
-    </MudTooltip>
+        <MudTooltip Placement="Placement.Bottom" Arrow="true" Color="Color.Dark">
+            <TooltipContent>
+                <div style="max-width:240px; font-size:12px;">
+                    <strong>Legends</strong> — The pre-2014 Expanded Universe. Thousands of books, comics, and games
+                    produced before the Disney acquisition. Rich lore but no longer considered official canon.
+                    <em>Default: OFF</em>
+                </div>
+            </TooltipContent>
+            <ChildContent>@LegendsSwitch</ChildContent>
+        </MudTooltip>
 
-    <MudDivider Vertical="true" FlexItem="true" Class="d-none d-md-flex" />
+        <MudDivider Vertical="true" FlexItem="true" />
 
-    <MudTooltip Placement="Placement.Bottom" Arrow="true" Color="Color.Dark">
-        <TooltipContent>
-            <div style="max-width:240px; font-size:12px;">
-                <strong>Star Wars</strong> — In-universe content: characters, planets, battles, ships, organisations,
-                and events from the Star Wars galaxy. Dates use BBY/ABY (Before/After Battle of Yavin).
-            </div>
-        </TooltipContent>
-        <ChildContent>
-            <div class="d-none d-md-flex">
-                <MudSwitch T="bool" Value="_starwarsEnabled" ValueChanged="OnStarwarsChanged"
-                           Label="Star Wars" Color="Color.Tertiary" Size="Size.Small" Class="ma-0" />
-            </div>
-            <div class="d-flex d-md-none">
-                <MudSwitch T="bool" Value="_starwarsEnabled" ValueChanged="OnStarwarsChanged"
-                           Label="SW" Color="Color.Tertiary" Size="Size.Small" Class="ma-0" />
-            </div>
-        </ChildContent>
-    </MudTooltip>
+        <MudTooltip Placement="Placement.Bottom" Arrow="true" Color="Color.Dark">
+            <TooltipContent>
+                <div style="max-width:240px; font-size:12px;">
+                    <strong>Star Wars</strong> — In-universe content: characters, planets, battles, ships, organisations,
+                    and events from the Star Wars galaxy. Dates use BBY/ABY (Before/After Battle of Yavin).
+                </div>
+            </TooltipContent>
+            <ChildContent>@StarwarsSwitch</ChildContent>
+        </MudTooltip>
 
-    <MudTooltip Placement="Placement.Bottom" Arrow="true" Color="Color.Dark">
-        <TooltipContent>
-            <div style="max-width:240px; font-size:12px;">
-                <strong>Real World</strong> — Behind-the-scenes content: actors, authors, directors,
-                publication dates, and release information. Dates use standard years (e.g. 1977, 2025).
-            </div>
-        </TooltipContent>
-        <ChildContent>
-            <div class="d-none d-md-flex">
-                <MudSwitch T="bool" Value="_realEnabled" ValueChanged="OnRealChanged"
-                           Label="Real World" Color="Color.Warning" Size="Size.Small" Class="ma-0" />
-            </div>
-            <div class="d-flex d-md-none">
-                <MudSwitch T="bool" Value="_realEnabled" ValueChanged="OnRealChanged"
-                           Label="R" Color="Color.Warning" Size="Size.Small" Class="ma-0" />
-            </div>
-        </ChildContent>
-    </MudTooltip>
+        <MudTooltip Placement="Placement.Bottom" Arrow="true" Color="Color.Dark">
+            <TooltipContent>
+                <div style="max-width:240px; font-size:12px;">
+                    <strong>Real World</strong> — Behind-the-scenes content: actors, authors, directors,
+                    publication dates, and release information. Dates use standard years (e.g. 1977, 2025).
+                </div>
+            </TooltipContent>
+            <ChildContent>@RealSwitch</ChildContent>
+        </MudTooltip>
+    </div>
+
+    <div class="d-flex d-md-none">
+        <MudMenu AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
+            <ActivatorContent>
+                <MudTooltip Text="Content filters" Placement="Placement.Bottom">
+                    <MudBadge Dot="true" Overlap="true" Color="Color.Secondary" Visible="@IsNonDefault">
+                        <MudIconButton Icon="@Icons.Material.Filled.FilterList" Color="Color.Inherit"
+                                       id="continuity-filter-button" aria-label="Content filters"
+                                       OnClick="@context.ToggleAsync" />
+                    </MudBadge>
+                </MudTooltip>
+            </ActivatorContent>
+            <ChildContent>
+                <div class="px-4 py-2" style="min-width:200px;">
+                    <MudText Typo="Typo.overline">Continuity</MudText>
+                    @CanonSwitch
+                    @LegendsSwitch
+                    <MudDivider Class="my-2" />
+                    <MudText Typo="Typo.overline">Realm</MudText>
+                    @StarwarsSwitch
+                    @RealSwitch
+                    <MudText Typo="Typo.caption" Class="d-block mt-2" Style="max-width:220px;">
+                        These filters apply to every page. At least one must stay on in each group.
+                    </MudText>
+                </div>
+            </ChildContent>
+        </MudMenu>
+    </div>
 
     <div class="d-none d-md-flex">
         <MudTooltip Text="Show filter guide" Placement="Placement.Bottom">
@@ -137,6 +134,25 @@
     }
 
     private void ToggleGuide() => _guideOpen = !_guideOpen;
+
+    // Defaults are Canon + Star Wars; the compact menu's badge dot flags any other combination.
+    private bool IsNonDefault => _legendsEnabled || !_canonEnabled || _realEnabled || !_starwarsEnabled;
+
+    private RenderFragment CanonSwitch =>
+        @<MudSwitch T="bool" Value="_canonEnabled" ValueChanged="OnCanonChanged"
+                    Label="Canon" Color="Color.Primary" Size="Size.Small" Class="ma-0" />;
+
+    private RenderFragment LegendsSwitch =>
+        @<MudSwitch T="bool" Value="_legendsEnabled" ValueChanged="OnLegendsChanged"
+                    Label="Legends" Color="Color.Secondary" Size="Size.Small" Class="ma-0" />;
+
+    private RenderFragment StarwarsSwitch =>
+        @<MudSwitch T="bool" Value="_starwarsEnabled" ValueChanged="OnStarwarsChanged"
+                    Label="Star Wars" Color="Color.Tertiary" Size="Size.Small" Class="ma-0" />;
+
+    private RenderFragment RealSwitch =>
+        @<MudSwitch T="bool" Value="_realEnabled" ValueChanged="OnRealChanged"
+                    Label="Real World" Color="Color.Warning" Size="Size.Small" Class="ma-0" />;
 
     public void Dispose()
     {

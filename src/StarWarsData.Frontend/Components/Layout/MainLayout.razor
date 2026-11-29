@@ -194,13 +194,18 @@
        failed to do — it scrimmed and froze the page). Temporary below the
        960px gate, where pushing content sideways is unusable on a phone.
        Suppressed on /ask and any page that sets Layout.HideCopilot, and
-       hidden in fullscreen along with the rest of the chrome. *@
+       hidden in fullscreen along with the rest of the chrome.
+
+       Width is min(420px, 100vw) via MudDrawer's own Width parameter (it only
+       sets --mud-drawer-width-right, so a CSS min() is a valid value): 420px on
+       desktop, the full viewport on a phone instead of clipping off the left
+       edge (issue #47). *@
     @if (!Layout.HideCopilot)
     {
         <MudDrawer id="copilot-drawer" Open="Layout.CopilotOpen" OpenChanged="Layout.SetCopilotOpen" Anchor="Anchor.Right"
                    ClipMode="DrawerClipMode.Always"
                    Variant="@(_isWide ? DrawerVariant.Persistent : DrawerVariant.Temporary)"
-                   Elevation="3" Width="420px">
+                   Elevation="3" Width="min(420px, 100vw)">
             <CopilotSidebar />
         </MudDrawer>
     }
@@ -323,6 +328,12 @@
             };
 
             _isWide = ui.Wide;
+            // Below the 960px gate the copilot is a Temporary (overlay) drawer
+            // that now spans the whole viewport; opening it by default would
+            // cover every page on load. Start closed there — the AppBar toggle
+            // opens it on demand (issue #47).
+            if (!_isWide)
+                Layout.SetCopilotOpen(false);
 
             _theme = BuildTheme(_selectedTheme);
             StateHasChanged();
