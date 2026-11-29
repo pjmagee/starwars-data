@@ -42,6 +42,49 @@ Branch `feat/046-b-evals`. How it works and how to run it: [evals.md](evals.md).
 
 Branch `feat/046-c-tools`. Decision record: [ADR-013](../../eng/adr/013-consolidated-agent-tool-surface.md). Results and follow-ups: [research.md Part 3](research.md#part-3-track-c-results-2026-11-28).
 
+## Track D — FR-6 prompts and playbooks, plus the failure modes integration left open
+
+Branch `feat/046-d-prompts` (from `feat/046-integration`). Decision records: [ADR-015](../../eng/adr/015-agent-core-prompts-and-playbooks.md) (prompts and playbooks), amendments to [ADR-013](../../eng/adr/013-consolidated-agent-tool-surface.md) (continuity clamp, tool additions) and [ADR-014](../../eng/adr/014-agent-pre-post-hooks-and-output-guardrails.md) (new hooks). How-to: [eng/docs/agent-prompts-and-playbooks.md](../../eng/docs/agent-prompts-and-playbooks.md). Results: [eval-track-d.md](eval-track-d.md).
+
+Prompts and playbooks
+
+- [x] D1 Core prompts rewritten in `AgentPrompts.cs` from shared sections (grounding, continuity, tool selection by intent, working with results incl. the follow-up rule) plus per-agent role, request tags and answer contract. Ask 237 → 69 lines (3,765 → 1,049 tokens), Copilot 247 → 80 lines (3,147 → 1,234 tokens).
+- [x] D2 Deleted: everything a hook enforces (repeated calls, invented pageIds, one pageId per entity, finish with a render, raw JSON, the budget numbers), every data fact tools return (label cheat-sheets, Clone Wars dates, calendar and facet explanations, the battles-per-era recipe), and the evaluator-tuned lines. `AgentPromptAndPlaybookTests` keeps them out.
+- [x] D3 Eight playbooks as embedded markdown files: Ask `charts`, `comparisons`, `family-trees`, `graphs-and-paths`, `raw-pages-fallback`, `timelines-and-periods`; Copilot `entity-linking`, `page-control`.
+- [x] D4 Agent Skills wiring (`AgentSkillsProvider` through `ChatClientAgentOptions.AIContextProviders`, the three approvals disabled, unused resource / script tools hidden, own skills prompt) and an `Inline` mode that appends the playbooks to the prompt. `Settings.AskPlaybookMode` / `CopilotPlaybookMode`; `EVAL_PLAYBOOKS` to measure either.
+- [x] D5 Skills versus inline measured on the golden set (three replicates each, judge on). Outcome and default: [eval-track-d.md](eval-track-d.md).
+
+Hooks (ADR-014 amendment)
+
+- [x] D6 A render that reached the page ends the Ask turn (`EndTurnAfterRender`): no model call after the answer, no markdown recap of a graph.
+- [x] D7 One corrected call for a render the model can fix (`RenderArgumentException` → `tool_budget:render_rejected`).
+- [x] D8 Playbook loads are outside the tool-call budget, are never link evidence, never make a render expected; a repeated load in a turn returns a pointer.
+- [x] D9 Follow-up context note (`ConversationHints`): the entities and playbooks earlier turns resolved, appended after the new question.
+- [x] D10 `semantic_search` limited to two calls per turn (`PerTurnCallLimits`).
+- [x] D10a The tool loop's step cap ends with an answer: data calls are refused one step before the cap (`UseToolCallBudget(iterationLimit)`), found by the golden set as a turn with tool results and no reply.
+- [x] D10b Empty-result streak: after three empty results from one tool in a turn, further calls to it are refused (`MaxEmptyResultsPerTool`).
+
+Tools (ADR-013 amendment)
+
+- [x] D11 Continuity clamp: under a Canon / Legends site filter only `search_entities` and `get_entity_details` may be widened by an argument (with a note); every other tool and every render descriptor keeps the site filter and reports the ignored argument. Hints that suggested `continuity="Both"` under a site filter were corrected.
+- [x] D12 `render_chart` normalisation (`ChartNormalizer`): `labels` ↔ `xAxisLabels`, length mismatch, 15-category cap with "Other", corrective rejection when nothing can be drawn. `render_graph` rejects an empty label list.
+- [x] D13 `get_relationships` path mode honours `labels` and the new `viaType`; an unmet constraint is reported (`constraintMet: false`), never dropped silently.
+- [x] D14 Resolver: "Name (Alias)" queries, family queries ("Skywalkers", "Skywalker family", "House of Organa"), and a Family match lists its `members` for rooting a tree.
+- [x] D15 Descriptions: `render_graph` takes a root of any type; `render_family_tree` says how to root a whole family.
+
+Frontend
+
+- [x] D16a `PageToolGuard`: a browser-side tool called with a missing or mistyped argument returns a corrective result instead of ending the Copilot turn in "Unexpected error" (found in the browser on `timeline_select_event`).
+- [x] D16b Timeline page: `timeline_select_event` pages forward for an event that matches the filters but is not on the loaded pages, and its miss message says what is loaded and which two calls load the event; `timeline_set_eras` accepts an era name copied with its year range and lists the valid names when nothing matches.
+- [x] D16 Page-control tools: every nullable parameter now has a default, so the schema no longer marks it required (`knowledge_graph_set_node_filters` and ten other lambdas, plus `sp4_open_wookieepedia_article`). `CopilotPageToolCatalogTests` fails on a nullable parameter without a default.
+
+Environment and measurement
+
+- [x] D17 `chunks_vector_index` created on `starwars-dev` through `ArticleChunkingService.CreateVectorIndexAsync` (READY, 808,042 chunks); migrations `0020` and `0021` applied to `starwars-dev` with `utils/migrate-dev.js`. `starwars-prod` was only read (its index definition, for comparison).
+- [x] D18 Eval harness: playbook loads are scored apart from data and render calls (`skillLoads`), model calls per turn is reported, `EVAL_PLAYBOOKS` knobs.
+- [x] D19 Runs: `integration-abc-vec` (integration code on the fixed index), `track-d` and `track-d-skills`, three replicates each.
+- [x] D20 Principle IV validation in the browser (Playwright MCP): results in [eval-track-d.md](eval-track-d.md).
+
 ## Integration — Tracks C, A, B on one branch
 
 Branch `feat/046-integration` (from `feat/agent-quality`; merged in the order C, A, B).

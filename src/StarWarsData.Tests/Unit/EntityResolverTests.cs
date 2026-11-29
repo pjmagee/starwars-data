@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using MongoDB.Bson;
 using StarWarsData.Models.Entities;
+using StarWarsData.Models.Queries;
 using StarWarsData.Services;
 using StarWarsData.Services.KnowledgeGraph;
 
@@ -439,6 +440,108 @@ public class EntityResolverTests
         Assert.AreEqual(-102, candidate.StartYear);
         Assert.IsNull(candidate.EndYear);
         CollectionAssert.AreEqual(new[] { "Dooku", "Darth Tyranus", "The Count" }, candidate.Aliases.ToList());
+    }
+
+    // ── Alternate readings (spec 046 Track D) ────────────────────────────
+
+    [TestMethod]
+    [DataRow("Darth Sidious (Emperor Palpatine)", "Darth Sidious", "Emperor Palpatine")]
+    [DataRow("  Anakin Skywalker ( Darth Vader ) ", "Anakin Skywalker", "Darth Vader")]
+    [DataRow("Ahsoka (novel)", "Ahsoka", "novel")] // split is offered; the caller only uses it when "Ahsoka (novel)" is not itself a name
+    public void SplitAlias_SeparatesTheNameFromTheNameInParentheses(string raw, string outer, string inner)
+    {
+        var split = EntityResolver.SplitAlias(raw);
+
+        Assert.IsNotNull(split);
+        Assert.AreEqual(outer, split.Value.Outer);
+        Assert.AreEqual(inner, split.Value.Inner);
+    }
+
+    [TestMethod]
+    [DataRow("Darth Sidious")]
+    [DataRow("(Emperor Palpatine)")]
+    [DataRow("Sidious ()")]
+    [DataRow("Sidious (Palpatine) the Emperor")]
+    [DataRow("")]
+    [DataRow(null)]
+    public void SplitAlias_IsNullWithoutATrailingSecondName(string? raw) => Assert.IsNull(EntityResolver.SplitAlias(raw));
+
+    [TestMethod]
+    public void MergeAlternatives_PutsEntitiesBothReadingsFoundFirst()
+    {
+        // "Darth Sidious (Emperor Palpatine)": the first half names the page exactly, the second
+        // reaches the same page through its anchor alias and also drags in the Legends page.
+        var sidious = Node(452800, "Darth Sidious");
+        var legends = Node(1100, "Palpatine/Legends", continuity: Continuity.Legends);
+        var novel = Node(9000, "Darth Sidious (novel)", type: "Book", realm: Realm.Real);
+        List<RankedEntity> first = [new(sidious, EntityMatchKind.ExactName, null, 290, 150), new(novel, EntityMatchKind.ExactSansQualifier, null, 4, 60)];
+        List<RankedEntity> second = [new(legends, EntityMatchKind.ExactAlias, "Palpatine", 120, 120), new(sidious, EntityMatchKind.ExactAlias, "Emperor Palpatine", 290, 140)];
+
+        var merged = EntityResolver.MergeAlternatives(first, second);
+
+        CollectionAssert.AreEqual(new[] { 452800, 1100, 9000 }, merged.Select(r => r.Candidate.PageId).ToList(), "the entity both names agree on leads; the rest by match kind, then score");
+        Assert.AreEqual(3, merged.Count, "no duplicates");
+        Assert.AreEqual(0, EntityResolver.MergeAlternatives([], []).Count);
+    }
+
+    [TestMethod]
+    [DataRow("Skywalkers", false, "skywalker family")]
+    [DataRow("the Skywalkers", false, "skywalker family")]
+    [DataRow("Skywalker family", true, "skywalker family")]
+    [DataRow("Skywalker family tree", true, "skywalker family")]
+    [DataRow("The Skywalkers family", true, "skywalkers family")]
+    [DataRow("House of Organa", true, "House of organa")]
+    [DataRow("House Organa", true, "House of organa")]
+    [DataRow("Clan Wren", true, "Clan wren")]
+    [DataRow("Skywalker clan", true, "skywalker family")]
+    [DataRow("Fetts", false, "fett family")]
+    public void ReadAsFamily_OffersTheFamilyPageSpellings(string raw, bool isExplicit, string firstExpectedForm)
+    {
+        var reading = EntityResolver.ReadAsFamily(raw);
+
+        Assert.IsNotNull(reading, $"'{raw}' names a family");
+        Assert.AreEqual(isExplicit, reading.Explicit);
+        CollectionAssert.Contains(reading.Forms.ToList(), firstExpectedForm);
+    }
+
+    [TestMethod]
+    public void ReadAsFamily_BarePlural_AlsoTriesThePluralItself_AndBothStems()
+    {
+        var fetts = EntityResolver.ReadAsFamily("Fetts")!;
+        CollectionAssert.Contains(fetts.Forms.ToList(), "fetts", "the Fett family's page is titled 'Fetts'");
+        CollectionAssert.Contains(fetts.Forms.ToList(), "House of fett");
+
+        var plural = EntityResolver.ReadAsFamily("the Skywalkers family")!;
+        CollectionAssert.Contains(plural.Forms.ToList(), "skywalker family", "a plural stem is tried in the singular too");
+    }
+
+    [TestMethod]
+    [DataRow("Yoda")]
+    [DataRow("Luke Skywalker")]
+    [DataRow("Jedi Order")]
+    [DataRow("Boss")] // -ss is not a plural
+    [DataRow("Rebel Alliance leaders")] // several words without a family word
+    [DataRow("family")]
+    [DataRow("")]
+    public void ReadAsFamily_IsNullForEverythingElse(string raw) => Assert.IsNull(EntityResolver.ReadAsFamily(raw));
+
+    [TestMethod]
+    public void FamilyMemberFilter_SelectsFamilyEdgesIntoTheFamily_ScopedByContinuity()
+    {
+        static BsonDocument Render(MongoDB.Driver.FilterDefinition<RelationshipEdge> filter) =>
+            filter.Render(
+                new MongoDB.Driver.RenderArgs<RelationshipEdge>(
+                    MongoDB.Bson.Serialization.BsonSerializer.SerializerRegistry.GetSerializer<RelationshipEdge>(),
+                    MongoDB.Bson.Serialization.BsonSerializer.SerializerRegistry
+                )
+            );
+
+        var canon = Render(KnowledgeGraphQueryService.BuildFamilyMemberFilter(524426, Continuity.Canon));
+        Assert.AreEqual(524426, canon["toId"].ToInt32());
+        Assert.AreEqual("family", canon["label"].AsString);
+        Assert.AreEqual("Canon", canon["continuity"].AsString, "one Family page is linked from Canon and Legends characters alike");
+
+        Assert.IsFalse(Render(KnowledgeGraphQueryService.BuildFamilyMemberFilter(524426, null)).Contains("continuity"));
     }
 
     [TestMethod]

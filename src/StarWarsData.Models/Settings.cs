@@ -142,6 +142,19 @@ public class SettingsOptions
     public bool AgentMongoReadToolsEnabled { get; set; } = false;
 
     /// <summary>
+    /// How the Ask agent receives its per-intent playbooks (spec 046 FR-6): <c>Inline</c> — all of
+    /// them appended to the system prompt; <c>Skills</c> — on demand through Agent Skills
+    /// (<c>load_skill</c>, one extra model round trip when a playbook is needed); <c>Off</c> — none.
+    /// The default is the mode that measured best on the golden set
+    /// (specs/046-agent-answer-quality/eval-track-d.md): same answer quality and cost in both,
+    /// Inline about one model call and one second per turn cheaper. Re-measure before changing it.
+    /// </summary>
+    public string AskPlaybookMode { get; set; } = "Inline";
+
+    /// <summary>Same as <see cref="AskPlaybookMode"/>, for the Copilot sidebar agent.</summary>
+    public string CopilotPlaybookMode { get; set; } = "Inline";
+
+    /// <summary>
     /// The model to use for character timeline generation (Phase 6). Was gpt-5.4 until the
     /// 2026-11-28 eval (ADR-012 amendment). The Admin <c>appsettings.json</c> also sets it.
     /// </summary>

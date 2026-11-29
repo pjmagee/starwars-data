@@ -311,6 +311,101 @@ public static class EntityResolver
         return new ResolverQuery(query?.Trim() ?? string.Empty, folded, StripHonorifics(folded));
     }
 
+    // ── Alternate readings of a query ────────────────────────────────────
+
+    /// <summary>
+    /// "Darth Sidious (Emperor Palpatine)" → ("Darth Sidious", "Emperor Palpatine"): a name with
+    /// a second name in trailing parentheses, which people write for "X, also known as Y". Null
+    /// when there is no trailing parenthetical or either side is empty. The caller only uses
+    /// this when the text as written is not itself an entity name ("Ahsoka (novel)" is).
+    /// </summary>
+    public static (string Outer, string Inner)? SplitAlias(string? raw)
+    {
+        var text = raw?.Trim() ?? string.Empty;
+        if (!text.EndsWith(')'))
+            return null;
+        var open = text.LastIndexOf('(');
+        if (open <= 0)
+            return null;
+        var outer = text[..open].Trim();
+        var inner = text[(open + 1)..^1].Trim();
+        return Fold(outer).Length == 0 || Fold(inner).Length == 0 ? null : (outer, inner);
+    }
+
+    /// <summary>How a query names a family, if it does.</summary>
+    /// <param name="Forms">Page-title spellings to try, most likely first ("Skywalker family", "House of Skywalker", …).</param>
+    /// <param name="Explicit">True when the query says family / clan / house; false for a bare plural surname ("Skywalkers").</param>
+    public sealed record FamilyReading(IReadOnlyList<string> Forms, bool Explicit);
+
+    static readonly string[] FamilyWords = ["family", "clan", "dynasty", "bloodline", "lineage"];
+
+    /// <summary>
+    /// Reads a query as a family name: "Skywalker family", "the Skywalkers", "Skywalker family tree",
+    /// "House of Organa", "Clan Wren", "Skywalker clan". Wookieepedia titles family pages
+    /// "X family", "House of X", "Clan X" or occasionally the bare plural ("Fetts"), so every
+    /// spelling is offered. Null when the query does not look like a family.
+    /// </summary>
+    public static FamilyReading? ReadAsFamily(string? raw)
+    {
+        var words = Words(StripContinuitySuffix(Fold(raw))).ToList();
+        if (words.Count > 1 && words[0] == "the")
+            words.RemoveAt(0);
+        if (words.Count > 1 && words[^1] == "tree")
+            words.RemoveAt(words.Count - 1);
+        if (words.Count == 0 || words.Count > 4)
+            return null;
+
+        string? stem = null;
+        var isExplicit = false;
+        if (words.Count >= 2 && FamilyWords.Contains(words[^1]))
+        {
+            stem = string.Join(' ', words.Take(words.Count - 1));
+            isExplicit = true;
+        }
+        else if (words.Count >= 3 && words[0] is "house" or "clan" && words[1] == "of")
+        {
+            stem = string.Join(' ', words.Skip(2));
+            isExplicit = true;
+        }
+        else if (words.Count >= 2 && words[0] is "house" or "clan")
+        {
+            stem = string.Join(' ', words.Skip(1));
+            isExplicit = true;
+        }
+        else if (words.Count == 1 && words[0].Length > 3 && words[0].EndsWith('s') && !words[0].EndsWith("ss", StringComparison.Ordinal))
+        {
+            stem = words[0][..^1];
+        }
+
+        if (string.IsNullOrEmpty(stem) || FamilyWords.Contains(stem))
+            return null;
+        // A plural stem ("the Skywalkers family") is tried in both forms.
+        var stems = stem.EndsWith('s') && stem.Length > 3 && !stem.Contains(' ') ? new[] { stem, stem[..^1] } : [stem];
+        var forms = stems.SelectMany(s => new[] { $"{s} family", $"House of {s}", $"Clan {s}", $"{s} clan" }).ToList();
+        if (!isExplicit)
+            forms.Add(words[0]); // a family page titled with the bare plural
+        return new FamilyReading(forms, isExplicit);
+    }
+
+    /// <summary>
+    /// Merge the rankings of two readings of one query (the two halves of "X (Y)"): entities
+    /// both readings found come first — that agreement is the strongest evidence — then the rest,
+    /// best match kind and score first.
+    /// </summary>
+    public static List<RankedEntity> MergeAlternatives(IReadOnlyList<RankedEntity> first, IReadOnlyList<RankedEntity> second)
+    {
+        var positionInSecond = second.Select((r, i) => (r.Candidate.PageId, i)).ToDictionary(x => x.PageId, x => x.i);
+        var both = first
+            .Select((r, i) => (Entity: r, Rank: i))
+            .Where(x => positionInSecond.ContainsKey(x.Entity.Candidate.PageId))
+            .OrderBy(x => x.Rank + positionInSecond[x.Entity.Candidate.PageId])
+            .Select(x => x.Entity)
+            .ToList();
+        var seen = both.Select(r => r.Candidate.PageId).ToHashSet();
+        var rest = first.Concat(second).Where(r => seen.Add(r.Candidate.PageId)).OrderBy(r => r.Match).ThenByDescending(r => r.Score);
+        return [.. both, .. rest];
+    }
+
     // ── Classification ───────────────────────────────────────────────────
 
     /// <summary>

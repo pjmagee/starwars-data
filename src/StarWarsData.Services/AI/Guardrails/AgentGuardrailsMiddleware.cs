@@ -170,7 +170,16 @@ public sealed partial class AgentGuardrailsMiddleware(AgentGuardrailOptions opti
             turn.VisualIntent = VisualIntentRx().IsMatch(EnvelopeTagRx().Replace(text, " "));
         }
 
-        turn.Evidence.AddMessages(list);
+        // Playbook text loaded in an earlier turn is instructions, not evidence.
+        turn.Evidence.AddMessages(list, AgentGuardrailOptions.IsSkillTool);
+
+        // Follow-up turns: say, right after the new question, what the conversation already
+        // resolved, so the model reuses those pageIds instead of searching again.
+        if (options.CarryConversationContext && ConversationHints.Build(list) is { } hint)
+        {
+            list.Add(new ChatMessage(ChatRole.System, hint));
+            GuardrailTelemetry.Record(logger, GuardrailTelemetry.Names.Input, "context_note", $"{hint.Length} chars", LogLevel.Information, turn);
+        }
         return list;
     }
 
@@ -220,8 +229,32 @@ public sealed partial class AgentGuardrailsMiddleware(AgentGuardrailOptions opti
         var name = context.Function.Name;
         if (AgentGuardrailOptions.IsRenderTool(name))
             return await InvokeRenderAsync(turn, name, context, next, cancellationToken);
+        if (AgentGuardrailOptions.IsSkillTool(name))
+            return await InvokeSkillAsync(turn, name, context, next, cancellationToken);
         if (options.NeverDeduplicate.Contains(name))
             return await InvokeAndRecordAsync(turn, name, context, next, cancellationToken);
+
+        // Per-tool limit: past it the call is not executed. Checked before the repeat cache so a
+        // reworded re-query (different arguments, same information) is what gets stopped.
+        if (options.PerTurnCallLimits.TryGetValue(name, out var limit) && turn.CountCallOf(name) > limit)
+        {
+            GuardrailTelemetry.Record(logger, GuardrailTelemetry.Names.ToolBudget, "per_tool_limit", $"{name} limit={limit}", turn: turn);
+            return GuardrailResult(
+                $"{name} was not run: it has already been called {limit} times this turn, and another query returns the same material. "
+                    + "Answer from the results you already have; if they do not cover the question, say what is missing."
+            );
+        }
+
+        // Empty-result streak: the tool has already come back empty several times this turn, each
+        // time listing what does exist. Another guess is refused so the turn answers instead.
+        if (options.MaxEmptyResultsPerTool > 0 && turn.EmptyResultsOf(name) >= options.MaxEmptyResultsPerTool)
+        {
+            GuardrailTelemetry.Record(logger, GuardrailTelemetry.Names.ToolBudget, "empty_streak", $"{name} empty×{turn.EmptyResultsOf(name)}", turn: turn);
+            return GuardrailResult(
+                $"{name} was not run: it has returned nothing {turn.EmptyResultsOf(name)} times this turn, so the data does not hold what is being asked for. "
+                    + "Stop retrying it. Answer with what you have, and say plainly what the data does not record."
+            );
+        }
 
         // Repeated identical call → serve the first call's result. A Lazy per key also covers two
         // identical calls issued in the SAME parallel batch: the second awaits the first.
@@ -272,7 +305,44 @@ public sealed partial class AgentGuardrailsMiddleware(AgentGuardrailOptions opti
         turn.Evidence.AddToolResult(result);
         if (options.RawPagesTools.Contains(name) && HasData(result))
             turn.RawPagesContributed = true;
+        if (options.MaxEmptyResultsPerTool > 0 && ToolResultHeuristics.IsEmpty(ResultText(result)))
+            turn.CountEmptyResultOf(name);
         return result;
+    }
+
+    /// <summary>
+    /// A skill tool returns INSTRUCTIONS, not data. Its text must never become link evidence (a
+    /// playbook that mentions an example id or name would make that id "verified"), and a second
+    /// load of the same skill in one turn is answered with a pointer instead of the text again.
+    /// </summary>
+    async ValueTask<object?> InvokeSkillAsync(
+        AgentTurnState turn,
+        string name,
+        FunctionInvocationContext context,
+        Func<FunctionInvocationContext, CancellationToken, ValueTask<object?>> next,
+        CancellationToken cancellationToken
+    )
+    {
+        var key = name + "\u001f" + CanonicalArguments(context.Arguments);
+        var mine = new Lazy<Task<object?>>(() => next(context, cancellationToken).AsTask(), LazyThreadSafetyMode.ExecutionAndPublication);
+        var entry = turn.CallCache.GetOrAdd(key, mine);
+        if (!ReferenceEquals(entry, mine))
+        {
+            GuardrailTelemetry.Record(logger, GuardrailTelemetry.Names.RepeatCall, "skill_already_loaded", name, LogLevel.Information, turn);
+            return JsonSerializer.SerializeToElement(new JsonObject { ["note"] = "This skill is already loaded in this turn — its instructions are above. Follow them; do not load it again." });
+        }
+
+        try
+        {
+            var result = await mine.Value;
+            GuardrailTelemetry.Record(logger, GuardrailTelemetry.Names.Skill, "loaded", $"{name}({Truncate(key[(name.Length + 1)..], 120)})", LogLevel.Information, turn);
+            return result;
+        }
+        catch
+        {
+            turn.CallCache.TryRemove(new KeyValuePair<string, Lazy<Task<object?>>>(key, mine));
+            throw;
+        }
     }
 
     async ValueTask<object?> InvokeRenderAsync(
@@ -318,8 +388,10 @@ public sealed partial class AgentGuardrailsMiddleware(AgentGuardrailOptions opti
         }
 
         turn.MarkRenderSucceeded(name);
-        if (turn.EndAfterNextRender)
-            context.Terminate = true; // corrective render follow-up: the render IS the end of the turn
+        // The render IS the end of the turn: always for an agent that answers through renders
+        // (EndTurnAfterRender), and for the corrective render follow-up of any agent.
+        if (options.EndTurnAfterRender || turn.EndAfterNextRender)
+            context.Terminate = true;
 
         return changed ? JsonSerializer.SerializeToElement(descriptor) : result;
     }
@@ -461,6 +533,29 @@ public sealed partial class AgentGuardrailsMiddleware(AgentGuardrailOptions opti
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────
+
+    /// <summary>The result as the JSON text <see cref="ToolResultHeuristics"/> reads (the same text a trace stores).</summary>
+    static string? ResultText(object? result)
+    {
+        switch (result)
+        {
+            case null:
+                return null;
+            case string s:
+                return s;
+            case JsonElement element:
+                return element.ValueKind == JsonValueKind.String ? element.GetString() : element.GetRawText();
+            default:
+                try
+                {
+                    return JsonSerializer.Serialize(result, AIJsonUtilities.DefaultOptions);
+                }
+                catch (Exception ex) when (ex is NotSupportedException or JsonException or InvalidOperationException)
+                {
+                    return result.ToString();
+                }
+        }
+    }
 
     /// <summary>True when a tool result carries data (as opposed to an empty list / "nothing found").</summary>
     internal static bool HasData(object? result) =>

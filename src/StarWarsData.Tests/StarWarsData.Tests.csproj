@@ -24,6 +24,7 @@
     <!-- Frontend is a Blazor web app (not referenceable without dragging in its Program);
          link the handler source so the 429 contract test exercises the real code. -->
     <Compile Include="..\StarWarsData.Frontend\Services\RateLimitMessageHandler.cs" Link="Linked\Frontend\RateLimitMessageHandler.cs" />
+    <Compile Include="..\StarWarsData.Frontend\Services\PageToolGuard.cs" Link="Linked\Frontend\PageToolGuard.cs" />
     <!-- Pure envelope helper ([EFFORT:] tag composition/stripping, issue #42 §3). -->
     <Compile Include="..\StarWarsData.Frontend\Services\ChatEnvelope.cs" Link="Linked\Frontend\ChatEnvelope.cs" />
     <Compile Include="..\StarWarsData.Frontend\Services\ReasoningSummaryAccumulator.cs" Link="Linked\Frontend\ReasoningSummaryAccumulator.cs" />

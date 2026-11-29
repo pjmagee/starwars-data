@@ -29,14 +29,18 @@ public class ComponentToolkit
     /// </param>
     public ComponentToolkit(IToolFilterContext? filterContext = null) => _filter = filterContext ?? FixedToolFilterContext.None;
 
-    /// <summary>Explicit Canon/Legends wins; otherwise the ambient filter; otherwise null (no filter).</summary>
-    string? ResolveContinuity(string? explicitArg) => _filter.ResolveContinuity(explicitArg).Arg;
+    /// <summary>
+    /// The continuity a graph descriptor is drawn with: the site filter when there is one (an
+    /// argument can never widen past it — ADR-013, amended 2026-11-28), otherwise an explicit
+    /// Canon/Legends, otherwise null (no filter).
+    /// </summary>
+    ContinuityScope ResolveContinuity(string? explicitArg) => _filter.ResolveContinuity(explicitArg);
 
     const string ReferencesParamDescription =
         "Sources: one entry per entity shown (every row, slice or node — not a curated subset). Prefer {pageId} copied from a tool "
         + "result; the name and links are resolved for you. Use {title, url} only for a source with no pageId. Never invent either.";
 
-    const string ContinuityParamDescription = "Canon or Legends. Omit to use the site's continuity filter.";
+    const string ContinuityParamDescription = "Omit: the site's continuity filter applies and cannot be widened. Canon or Legends narrows an unfiltered site.";
 
     const string MobileSummaryParamDescription = "Required. 3-6 markdown bullets with the actual numbers and key names in **bold** — shown instead of the visual on narrow screens.";
 
@@ -98,15 +102,18 @@ public class ComponentToolkit
         Render a chart from numbers you pass in. Every value must come from a tool result of this
         conversation (count_entities, count_by_year_range, top_connected_entities,
         get_entity_details.relationshipCounts) — never estimated.
-          Bar: ranking / top N · Pie, Donut, Rose: share of a whole · Line, TimeSeries: trend over
-          time · StackedBar: several series per category · Radar: entities compared on shared axes.
+          Bar: ranking / top N · Pie, Donut, Rose: share of a whole · Line: trend over years or
+          buckets · StackedBar: several series per category · Radar: entities compared on shared
+          axes · TimeSeries: real calendar dates only.
+        Category names go in xAxisLabels (Bar, Line, StackedBar, Radar) or labels (Pie, Donut,
+        Rose), one per data value. Beyond 15 categories the smallest are folded into "Other".
         """
     )]
     public ChartDescriptor RenderChart(
         [Description("Bar, Line, Pie, Donut, Rose, StackedBar, TimeSeries or Radar.")] string chartType,
         [Description("Chart title.")] string title,
-        [Description("Bar/Line/StackedBar: X-axis categories. Radar: axis names.")] List<string>? xAxisLabels = null,
-        [Description("Pie/Donut/Rose: slice labels.")] List<string>? labels = null,
+        [Description("Bar/Line/StackedBar: category names on the X axis, one per data value. Radar: axis names.")] List<string>? xAxisLabels = null,
+        [Description("Pie/Donut/Rose: slice names, one per data value.")] List<string>? labels = null,
         [Description("All types except TimeSeries: [{ name, data: number[] }], one value per label.")] List<ChartSeries>? series = null,
         [Description("TimeSeries only: [{ name, data: [{ x: ISO date, y: number }] }].")] List<TimeSeriesChartSeries>? timeSeries = null,
         [Description(ReferencesParamDescription)] List<Reference>? references = null,
@@ -116,7 +123,7 @@ public class ComponentToolkit
         if (!Enum.TryParse<AskChartType>(chartType, ignoreCase: true, out var parsedType))
             parsedType = AskChartType.Bar;
 
-        return new ChartDescriptor
+        var chart = new ChartDescriptor
         {
             Title = title,
             ChartType = parsedType,
@@ -127,24 +134,32 @@ public class ComponentToolkit
             MobileSummary = mobileSummary,
             References = references,
         };
+
+        // Repair what can be repaired (names in the wrong parameter, mismatched lengths, too many
+        // categories); reject — with the exact fix — what cannot. See ChartNormalizer.
+        var changes = ChartNormalizer.Normalize(chart);
+        if (changes.Count > 0)
+            chart.Note = string.Join(" ", changes);
+        return chart;
     }
 
     [Description(
         """
-        Render an interactive relationship graph around one entity; the frontend loads the edges
-        itself from the labels you pass. `labels` must exist on the root entity — take them from
+        Render an interactive relationship graph around one entity of ANY type (a Character, an
+        organisation, a government, a family, a battle …); the frontend loads the edges itself
+        from the labels you pass. `labels` must exist on the root entity — take them from
         get_entity_details.relationshipCounts or get_relationships.labelCounts — and include only
         those relevant to the question: every extra label widens the graph at each hop.
-        layoutMode Tree for hierarchies (command structures, org charts, successions), Force for
-        networks. For a Character's family tree use render_family_tree; for a shortest path use
-        render_path.
+        layoutMode Tree for hierarchies (command structures, org charts, successions, a family
+        drawn as a graph), Force for networks. The dedicated family-tree card is
+        render_family_tree; a shortest path is render_path.
         """
     )]
     public GraphDescriptor RenderGraph(
-        [Description("PageId of the root entity (from search_entities).")] int rootEntityId,
+        [Description("PageId of the root entity (from a tool result). Any entity type.")] int rootEntityId,
         [Description("Display name of the root entity.")] string rootEntityName,
         [Description("Graph title.")] string title,
-        [Description("Relationship labels to traverse — existing on the root and relevant to the question.")] List<string> labels,
+        [Description("Relationship labels to traverse — existing on the root and relevant to the question. At least one.")] List<string> labels,
         [Description("Hops from the root: 1 direct only, 2 default, 3 for deep hierarchies.")] int maxDepth = 2,
         [Description("Subset of labels switched on initially. Omit to enable all.")] List<string>? enabledLabels = null,
         [Description("Tree (top-down hierarchy) or Force (network, default).")] string layoutMode = "Force",
@@ -160,18 +175,27 @@ public class ComponentToolkit
         if (parsedMode == GraphLayoutMode.Path)
             parsedMode = GraphLayoutMode.Force;
 
+        // A graph with no labels loads no edges: an empty canvas. Reject it with the fix.
+        var cleanLabels = (labels ?? []).Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (cleanLabels.Count == 0)
+            throw new RenderArgumentException(
+                "render_graph was not rendered: `labels` is empty, so the graph would have no edges. Pass the relationship labels to draw — read them from get_entity_details.relationshipCounts for the root entity — and call render_graph again."
+            );
+
+        var scope = ResolveContinuity(continuity);
         return new GraphDescriptor
         {
             Title = title,
             RootEntityId = rootEntityId,
             RootEntityName = rootEntityName,
             MaxDepth = maxDepth,
-            Labels = labels,
+            Labels = cleanLabels,
             EnabledLabels = enabledLabels,
             LayoutMode = parsedMode,
-            Continuity = ResolveContinuity(continuity),
+            Continuity = scope.Arg,
             MobileSummary = mobileSummary,
             References = references,
+            Note = scope.PolicyNote,
         };
     }
 
@@ -193,6 +217,7 @@ public class ComponentToolkit
         [Description(MobileSummaryParamDescription)] string mobileSummary = ""
     )
     {
+        var scope = ResolveContinuity(continuity);
         return new GraphDescriptor
         {
             Title = title,
@@ -201,7 +226,8 @@ public class ComponentToolkit
             MaxDepth = pathSteps.Count,
             Labels = pathSteps.Select(s => s.Label).Distinct().ToList(),
             LayoutMode = GraphLayoutMode.Path,
-            Continuity = ResolveContinuity(continuity),
+            Continuity = scope.Arg,
+            Note = scope.PolicyNote,
             MobileSummary = mobileSummary,
             PathData = new PathData
             {
@@ -229,16 +255,17 @@ public class ComponentToolkit
 
     [Description(
         """
-        Render a generation-aligned family tree (spouses paired, children below) for ONE focal
+        Render a generation-aligned family tree (spouses paired, children below) around ONE focal
         Character — for kinship questions: family tree, ancestry, lineage, parents, children,
-        spouse. rootEntityId must be a Character from search_entities; if the entity is a Family,
-        Organization or any other type, answer with render_markdown instead. Kinship labels are
-        fixed server-side, so there is no labels parameter. Not for hierarchies or command
-        structures — those are render_graph with layoutMode Tree.
+        spouse. The tree grows outwards from that person, so for a whole family ("the
+        Skywalkers") root it on a central member: search_entities lists a Family's `members`,
+        most central first. A Family, organisation or story page itself cannot be the root.
+        Kinship labels are fixed server-side, so there is no labels parameter. Not for
+        hierarchies or command structures — those are render_graph with layoutMode Tree.
         """
     )]
     public FamilyTreeDescriptor RenderFamilyTree(
-        [Description("PageId of the focal Character (from search_entities).")] int rootEntityId,
+        [Description("PageId of the focal Character (from search_entities: a Character match, or one of a Family's `members`).")] int rootEntityId,
         [Description("Display name of the focal Character.")] string rootEntityName,
         [Description("Caption above the tree.")] string title,
         [Description(MobileSummaryParamDescription)] string mobileSummary,
@@ -256,15 +283,17 @@ public class ComponentToolkit
         // exactly the way RenderGraph hands off to AskGraphView. People/Kinship/Limitations
         // are populated client-side after the projection lands; the tool itself does not
         // call the endpoint or fabricate kinship data.
+        var scope = ResolveContinuity(continuity);
         return new FamilyTreeDescriptor
         {
             Title = title,
             RootEntityId = rootEntityId,
             RootEntityName = rootEntityName,
             MaxDepth = clampedDepth,
-            Continuity = ResolveContinuity(continuity),
+            Continuity = scope.Arg,
             MobileSummary = mobileSummary,
             References = references,
+            Note = scope.PolicyNote,
         };
     }
 

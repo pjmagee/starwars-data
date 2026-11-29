@@ -16,8 +16,10 @@ namespace StarWarsData.Tests.Unit;
 
 /// <summary>
 /// Spec 046 FR-3 — "continuity everywhere". With Canon selected on the site, every agent tool
-/// in every toolkit must query Canon only, without the model passing anything; an explicit
-/// argument still overrides. These tests need no database: the knowledge-graph toolkits run
+/// in every toolkit must query Canon only, without the model passing anything. An explicit
+/// argument cannot widen that (ADR-013, amended 2026-11-28): only the two entity lookups may
+/// look into another continuity, and every other tool keeps the site filter and says the
+/// argument was ignored. These tests need no database: the knowledge-graph toolkits run
 /// against a recording query service, the raw-pages toolkit against captured filters, and
 /// the MongoDB filter/pipeline builders are asserted directly.
 /// </summary>
@@ -32,30 +34,63 @@ public class ToolkitContinuityTests
     // ── The shared rule ──────────────────────────────────────────────────
 
     [TestMethod]
-    [DataRow(null, Continuity.Canon, ContinuitySource.Ambient)] // nothing passed → ambient
-    [DataRow("", Continuity.Canon, ContinuitySource.Ambient)]
-    [DataRow("Legends", Continuity.Legends, ContinuitySource.Explicit)] // explicit wins
-    [DataRow("legends", Continuity.Legends, ContinuitySource.Explicit)]
-    [DataRow("Canon", Continuity.Canon, ContinuitySource.Explicit)]
-    [DataRow("nonsense", Continuity.Canon, ContinuitySource.Ambient)] // a typo must not widen past the site filter
-    public void ResolveContinuity_WithCanonAmbient(string? argument, Continuity expected, ContinuitySource source)
+    [DataRow(null, ContinuitySource.Ambient)] // nothing passed → the site filter
+    [DataRow("", ContinuitySource.Ambient)]
+    [DataRow("Canon", ContinuitySource.Explicit)] // asking for what the site already shows
+    [DataRow("nonsense", ContinuitySource.Ambient)] // a typo must not widen past the site filter
+    public void ResolveContinuity_WithCanonAmbient_StaysCanon(string? argument, ContinuitySource source)
     {
-        var scope = new FixedToolFilterContext(Continuity.Canon).ResolveContinuity(argument);
-        Assert.AreEqual(expected, scope.Filter);
-        Assert.AreEqual(source, scope.Source);
-        Assert.AreEqual(expected.ToString(), scope.Arg);
+        foreach (var use in new[] { ContinuityUse.Scoped, ContinuityUse.Lookup })
+        {
+            var scope = new FixedToolFilterContext(Continuity.Canon).ResolveContinuity(argument, use);
+            Assert.AreEqual(Continuity.Canon, scope.Filter);
+            Assert.AreEqual(source, scope.Source);
+            Assert.AreEqual("Canon", scope.Arg);
+            Assert.IsTrue(scope.SiteFiltered);
+            Assert.IsNull(scope.PolicyNote, "nothing was ignored or widened, so there is nothing to report");
+        }
     }
 
     [TestMethod]
-    [DataRow("Both")]
-    [DataRow("all")]
-    [DataRow("Any")]
-    public void ResolveContinuity_ExplicitBoth_OverridesTheAmbientFilter(string argument)
+    [DataRow("Both", "Both")]
+    [DataRow("all", "Both")]
+    [DataRow("Any", "Both")]
+    [DataRow("Legends", "Legends")]
+    [DataRow("legends", "Legends")]
+    public void ResolveContinuity_ScopedTool_NeverLeavesTheSiteFilter(string argument, string reportedAs)
     {
         var scope = new FixedToolFilterContext(Continuity.Canon).ResolveContinuity(argument);
-        Assert.IsNull(scope.Filter);
-        Assert.IsNull(scope.Arg);
+
+        Assert.AreEqual(Continuity.Canon, scope.Filter, "a count, list, search or render under a Canon site filter is Canon whatever the model passes");
+        Assert.AreEqual(ContinuitySource.Ambient, scope.Source);
+        Assert.AreEqual(reportedAs, scope.IgnoredArgument);
+        StringAssert.Contains(scope.PolicyNote, $"continuity=\"{reportedAs}\" was ignored");
+        StringAssert.Contains(scope.PolicyNote, "Canon only");
+        Assert.AreEqual("kept " + scope.PolicyNote, scope.WithPolicyNote("kept"));
+    }
+
+    [TestMethod]
+    [DataRow("Both", null)]
+    [DataRow("Any", null)]
+    [DataRow("Legends", Continuity.Legends)]
+    public void ResolveContinuity_Lookup_MayLeaveTheSiteFilter_AndSaysSo(string argument, Continuity? expected)
+    {
+        var scope = new FixedToolFilterContext(Continuity.Canon).ResolveContinuity(argument, ContinuityUse.Lookup);
+
+        Assert.AreEqual(expected, scope.Filter);
         Assert.AreEqual(ContinuitySource.Explicit, scope.Source);
+        Assert.AreEqual(Continuity.Canon, scope.WidenedPast);
+        Assert.IsNull(scope.IgnoredArgument);
+        StringAssert.Contains(scope.PolicyNote, "site is filtered to Canon");
+        StringAssert.Contains(scope.PolicyNote, "which continuity");
+    }
+
+    [TestMethod]
+    public void ResolveContinuity_FilterHint_IsTruthfulAboutWhetherAnArgumentCouldHelp()
+    {
+        StringAssert.Contains(new FixedToolFilterContext(Continuity.Legends).ResolveContinuity(null).FilterHint, "site is filtered to Legends");
+        StringAssert.Contains(FixedToolFilterContext.None.ResolveContinuity("Canon").FilterHint, "omit it to include every continuity");
+        Assert.AreEqual("", FixedToolFilterContext.None.ResolveContinuity(null).FilterHint);
     }
 
     [TestMethod]
@@ -65,6 +100,9 @@ public class ToolkitContinuityTests
         Assert.IsNull(((IToolFilterContext?)null).ResolveContinuity(null).Filter);
         Assert.IsNull(new FixedToolFilterContext(Continuity.Both).ResolveContinuity(null).Filter, "Both / Unknown are not filters");
         Assert.AreEqual(Continuity.Legends, FixedToolFilterContext.None.ResolveContinuity("Legends").Filter);
+        Assert.IsNull(FixedToolFilterContext.None.ResolveContinuity("Both").Filter);
+        Assert.IsNull(FixedToolFilterContext.None.ResolveContinuity("Legends").PolicyNote, "with no site filter an explicit argument simply applies");
+        Assert.IsFalse(FixedToolFilterContext.None.ResolveContinuity("Legends").SiteFiltered);
     }
 
     [TestMethod]
@@ -176,30 +214,51 @@ public class ToolkitContinuityTests
         );
     }
 
+    /// <summary>The only tools whose explicit continuity argument may look past the site filter (owner decision, ADR-013 amendment).</summary>
+    static readonly string[] LookupTools = [ToolNames.GraphRAG.SearchEntities, ToolNames.GraphRAG.GetEntityDetails];
+
     [TestMethod]
     [DynamicData(nameof(AllToolCalls))]
-    public async Task ExplicitLegends_OverridesCanonAmbient(string toolName, string argumentsJson)
+    public async Task ExplicitOtherContinuity_UnderACanonSiteFilter_OnlyLookupsFollowIt(string toolName, string argumentsJson)
     {
-        var (tools, kg, search) = BuildKnowledgeGraphTools(Continuity.Canon);
+        foreach (var argument in new[] { "Legends", "Both" })
+        {
+            var (tools, kg, search) = BuildKnowledgeGraphTools(Continuity.Canon);
 
-        await InvokeAsync(tools[toolName], argumentsJson, continuity: "Legends");
+            var result = await InvokeAsync(tools[toolName], argumentsJson, continuity: argument);
 
-        var seen = kg.Continuities.Concat(search.Continuities).ToList();
-        Assert.IsTrue(seen.Count > 0);
-        Assert.IsTrue(seen.All(c => c == "Legends"), $"{toolName}: explicit Legends must win; queried with [{string.Join(", ", seen.Select(c => c ?? "none"))}]");
+            var seen = kg.Continuities.Concat(search.Continuities).ToList();
+            Assert.IsTrue(seen.Count > 0);
+            var note = result.TryGetProperty("note", out var n) ? n.GetString() ?? "" : "";
+            if (LookupTools.Contains(toolName))
+            {
+                var expected = argument == "Both" ? null : "Legends";
+                Assert.IsTrue(seen.All(c => c == expected), $"{toolName}: a lookup may be widened to {argument}; queried with [{string.Join(", ", seen.Select(c => c ?? "none"))}]");
+                StringAssert.Contains(note, "site is filtered to Canon", $"{toolName}: a widened lookup must say so");
+            }
+            else
+            {
+                Assert.IsTrue(
+                    seen.All(c => c == "Canon"),
+                    $"{toolName}: continuity={argument} must NOT leave the Canon site filter; queried with [{string.Join(", ", seen.Select(c => c ?? "none"))}] via {string.Join(", ", kg.Methods)}"
+                );
+                StringAssert.Contains(note, $"continuity=\"{argument}\" was ignored", $"{toolName}: an ignored argument must be reported in the result");
+            }
+        }
     }
 
     [TestMethod]
     [DynamicData(nameof(AllToolCalls))]
-    public async Task ExplicitBoth_RemovesTheFilter(string toolName, string argumentsJson)
+    public async Task NoSiteFilter_ExplicitContinuity_StillNarrows(string toolName, string argumentsJson)
     {
-        var (tools, kg, search) = BuildKnowledgeGraphTools(Continuity.Canon);
+        var (tools, kg, search) = BuildKnowledgeGraphTools(ambient: null);
 
-        await InvokeAsync(tools[toolName], argumentsJson, continuity: "Both");
+        var result = await InvokeAsync(tools[toolName], argumentsJson, continuity: "Legends");
 
         var seen = kg.Continuities.Concat(search.Continuities).ToList();
         Assert.IsTrue(seen.Count > 0);
-        Assert.IsTrue(seen.All(c => c is null), $"{toolName}: continuity=Both must query every continuity; queried with [{string.Join(", ", seen.Select(c => c ?? "none"))}]");
+        Assert.IsTrue(seen.All(c => c == "Legends"), $"{toolName}: with the site showing both, an explicit Legends narrows; queried with [{string.Join(", ", seen.Select(c => c ?? "none"))}]");
+        Assert.IsFalse(result.TryGetProperty("note", out var n) && (n.GetString() ?? "").Contains("was ignored"), "nothing was ignored");
     }
 
     [TestMethod]
@@ -239,8 +298,119 @@ public class ToolkitContinuityTests
 
         var result = await InvokeAsync(tools[ToolNames.KGAnalytics.CountEntities], """{"groupBy":"favourite_colour","entityType":"Character"}""");
 
-        StringAssert.Contains(result.GetProperty("note").GetString(), "Canon continuity filter was applied");
+        StringAssert.Contains(result.GetProperty("note").GetString(), "Canon continuity filter was applied (site setting)");
+        Assert.IsFalse(result.GetProperty("note").GetString()!.Contains("pass continuity"), "under a site filter no argument can widen a count, so the note must not suggest one");
         StringAssert.Contains(result.GetProperty("suggestions")[0].GetString(), "species (10518)");
+    }
+
+    [TestMethod]
+    public async Task CountEntities_ContinuityBothUnderCanon_CountsCanon_AndTheResultSaysSo()
+    {
+        // The integration run's one continuity leak: a chart titled "(Canon)" built from
+        // count_entities(continuity: "Both") under a Canon site filter counted Legends battles.
+        var (tools, kg, _) = BuildKnowledgeGraphTools(Continuity.Canon);
+
+        var result = await InvokeAsync(tools[ToolNames.KGAnalytics.CountEntities], """{"groupBy":"Outcome","entityType":"Battle"}""", continuity: "Both");
+
+        Assert.IsTrue(kg.Continuities.All(c => c == "Canon"));
+        Assert.IsTrue(result.GetProperty("rows").GetArrayLength() > 0, "the clamp returns the Canon counts, it does not refuse");
+        StringAssert.Contains(result.GetProperty("note").GetString(), "Canon only");
+    }
+
+    // ── get_relationships path constraints ───────────────────────────────
+
+    [TestMethod]
+    public async Task PathMode_PassesLabelsAndViaTypeToTheQuery()
+    {
+        var (tools, kg, _) = BuildKnowledgeGraphTools(ambient: null);
+
+        var result = await InvokeAsync(tools[ToolNames.GraphRAG.GetRelationships], """{"entityId":1,"mode":"path","targetEntityId":2,"viaType":"character","labels":["master_of"]}""");
+
+        CollectionAssert.AreEqual(new[] { ("master_of", (string?)"Character") }, kg.PathConstraints, "the type name is canonicalised and the labels reach the query");
+        Assert.IsTrue(result.GetProperty("connected").GetBoolean());
+        Assert.IsTrue(result.GetProperty("constraintMet").GetBoolean());
+    }
+
+    [TestMethod]
+    public async Task PathMode_UnmetConstraint_ReturnsTheUnconstrainedPath_MarkedAsSuch()
+    {
+        var (tools, kg, _) = BuildKnowledgeGraphTools(ambient: null);
+        kg.PathOnlyWithoutConstraint = true;
+
+        var result = await InvokeAsync(tools[ToolNames.GraphRAG.GetRelationships], """{"entityId":1,"mode":"path","targetEntityId":2,"viaType":"Character"}""");
+
+        Assert.IsTrue(result.GetProperty("connected").GetBoolean());
+        Assert.IsFalse(result.GetProperty("constraintMet").GetBoolean(), "the model must be able to tell the path does not meet the constraint");
+        Assert.AreEqual(1, result.GetProperty("path").GetArrayLength());
+        StringAssert.Contains(result.GetProperty("note").GetString(), "only Character-to-Character steps");
+        StringAssert.Contains(result.GetProperty("note").GetString(), "UNCONSTRAINED");
+        CollectionAssert.AreEqual(new[] { ("", (string?)"Character"), ("", (string?)null) }, kg.PathConstraints, "constrained first, then the unconstrained fallback");
+    }
+
+    [TestMethod]
+    public async Task PathMode_Unconstrained_HasNoConstraintFlag()
+    {
+        var (tools, _, _) = BuildKnowledgeGraphTools(ambient: null);
+
+        var result = await InvokeAsync(tools[ToolNames.GraphRAG.GetRelationships], """{"entityId":1,"mode":"path","targetEntityId":2}""");
+
+        Assert.IsFalse(result.TryGetProperty("constraintMet", out _));
+    }
+
+    [TestMethod]
+    public void PathConstraintFilter_RestrictsLabelsAndBothEndTypes()
+    {
+        Assert.IsNull(KnowledgeGraphQueryService.BuildPathConstraintFilter(null, null));
+        Assert.IsNull(KnowledgeGraphQueryService.BuildPathConstraintFilter([], " "));
+
+        var rendered = Render(KnowledgeGraphQueryService.BuildPathConstraintFilter(["apprentice_of"], "Character")!);
+
+        Assert.AreEqual("Character", rendered["fromType"].AsString);
+        Assert.AreEqual("Character", rendered["toType"].AsString, "both ends of every step must be of the type — that is what keeps a government out of a character path");
+        var labels = rendered["label"]["$in"].AsBsonArray.Select(l => l.AsString).ToList();
+        CollectionAssert.Contains(labels, "apprentice_of");
+        CollectionAssert.Contains(labels, "master_of", "the reverse spelling of a label is the same relationship");
+    }
+
+    static BsonDocument Render(FilterDefinition<RelationshipEdge> filter) =>
+        filter.Render(
+            new RenderArgs<RelationshipEdge>(
+                MongoDB.Bson.Serialization.BsonSerializer.SerializerRegistry.GetSerializer<RelationshipEdge>(),
+                MongoDB.Bson.Serialization.BsonSerializer.SerializerRegistry
+            )
+        );
+
+    // ── search_entities: a Family lists the people a tree can be rooted on ──
+
+    [TestMethod]
+    public async Task SearchEntities_FamilyMatch_ListsItsMembers_ScopedToTheFamilysContinuity()
+    {
+        var (tools, kg, _) = BuildKnowledgeGraphTools(ambient: null);
+        kg.ResolveAsFamily = true;
+
+        var result = await InvokeAsync(tools[ToolNames.GraphRAG.SearchEntities], """{"names":["Skywalkers"]}""");
+
+        var lookup = result.GetProperty("results")[0];
+        var family = lookup.GetProperty("matches")[0];
+        Assert.AreEqual("Family", family.GetProperty("type").GetString());
+        var members = family.GetProperty("members");
+        Assert.AreEqual(2, members.GetArrayLength());
+        Assert.AreEqual(452390, members[0].GetProperty("pageId").GetInt32(), "most central member first — the one to root a family tree on");
+        Assert.AreEqual("Anakin Skywalker", members[0].GetProperty("name").GetString());
+        StringAssert.Contains(lookup.GetProperty("note").GetString(), "is a Family, not a person");
+        Assert.AreEqual(Continuity.Canon, kg.FamilyMemberScopes.Single(), "one Family page is linked from Canon and Legends characters; default to the family's own continuity");
+        Assert.IsFalse(lookup.GetProperty("matches")[1].TryGetProperty("members", out _), "only the family carries members");
+    }
+
+    [TestMethod]
+    public async Task SearchEntities_CharacterMatch_HasNoMembers()
+    {
+        var (tools, kg, _) = BuildKnowledgeGraphTools(ambient: null);
+
+        var result = await InvokeAsync(tools[ToolNames.GraphRAG.SearchEntities], """{"names":["Yoda"]}""");
+
+        Assert.IsFalse(result.GetProperty("results")[0].GetProperty("matches")[0].TryGetProperty("members", out _));
+        Assert.AreEqual(0, kg.FamilyMemberScopes.Count, "no family, no member query");
     }
 
     [TestMethod]
@@ -431,11 +601,22 @@ public class ToolkitContinuityTests
         Assert.IsTrue(toolkit.TypeScopedMatches.Count > 0);
         Assert.IsTrue(toolkit.TypeScopedMatches.All(m => ContinuityOf(m) == "Canon"), "raw-page fallbacks must honour the Canon filter too");
 
-        var legends = new RecordingDataExplorer(new FixedToolFilterContext(Continuity.Canon));
-        await InvokeAsync(legends.AsAIFunctions(Json).OfType<AIFunction>().Single(t => t.Name == ToolNames.DataExplorer.SearchPages), argumentsJson, continuity: "Legends");
-        Assert.IsTrue(legends.TypeScopedMatches.All(m => ContinuityOf(m) == "Legends"), "explicit argument overrides");
+        // The raw-pages fallback is not an entity lookup: under a site filter it is clamped like
+        // every other scoped tool, and the result says the argument was ignored.
+        foreach (var argument in new[] { "Legends", "Both" })
+        {
+            var clamped = new RecordingDataExplorer(new FixedToolFilterContext(Continuity.Canon));
+            var result = await InvokeAsync(clamped.AsAIFunctions(Json).OfType<AIFunction>().Single(t => t.Name == ToolNames.DataExplorer.SearchPages), argumentsJson, continuity: argument);
+            Assert.IsTrue(clamped.TypeScopedMatches.All(m => ContinuityOf(m) == "Canon"), $"continuity={argument} must not leave the Canon site filter");
+            StringAssert.Contains(result.GetProperty("note").GetString(), $"continuity=\"{argument}\" was ignored");
+        }
 
-        var both = new RecordingDataExplorer(new FixedToolFilterContext(Continuity.Canon));
+        // With no site filter the argument still narrows, or leaves everything in.
+        var legends = new RecordingDataExplorer(FixedToolFilterContext.None);
+        await InvokeAsync(legends.AsAIFunctions(Json).OfType<AIFunction>().Single(t => t.Name == ToolNames.DataExplorer.SearchPages), argumentsJson, continuity: "Legends");
+        Assert.IsTrue(legends.TypeScopedMatches.All(m => ContinuityOf(m) == "Legends"), "no site filter → an explicit argument narrows");
+
+        var both = new RecordingDataExplorer(FixedToolFilterContext.None);
         await InvokeAsync(both.AsAIFunctions(Json).OfType<AIFunction>().Single(t => t.Name == ToolNames.DataExplorer.SearchPages), argumentsJson, continuity: "Both");
         Assert.IsTrue(both.TypeScopedMatches.All(m => ContinuityOf(m) is null));
     }
@@ -477,8 +658,29 @@ public class ToolkitContinuityTests
         Assert.AreEqual("Canon", canon.RenderGraph(1, "Yoda", "t", ["master_of"]).Continuity, "AskGraphView sends no continuity for a blank value, so the descriptor must carry it");
         Assert.AreEqual("Canon", canon.RenderPath("t", 1, "A", 2, "B", []).Continuity);
         Assert.AreEqual("Canon", canon.RenderFamilyTree(1, "Anakin", "t", "summary").Continuity);
-        Assert.AreEqual("Legends", canon.RenderGraph(1, "Yoda", "t", ["master_of"], continuity: "Legends").Continuity, "explicit argument overrides");
+        Assert.IsNull(canon.RenderGraph(1, "Yoda", "t", ["master_of"]).Note, "nothing ignored, nothing to report");
         Assert.IsNull(new ComponentToolkit().RenderGraph(1, "Yoda", "t", ["master_of"]).Continuity, "no site filter → unchanged behaviour");
+        Assert.AreEqual("Legends", new ComponentToolkit().RenderGraph(1, "Yoda", "t", ["master_of"], continuity: "Legends").Continuity, "no site filter → an explicit argument narrows");
+    }
+
+    [TestMethod]
+    [DataRow("Both")]
+    [DataRow("Legends")]
+    public void RenderGraphDescriptors_NeverLeaveTheSiteFilter(string argument)
+    {
+        // A graph drawn under a Canon site filter must load Canon edges whatever the model passes
+        // (the frontend sends the descriptor's continuity verbatim to the graph endpoint).
+        var canon = new ComponentToolkit(new FixedToolFilterContext(Continuity.Canon));
+
+        var graph = canon.RenderGraph(1, "Yoda", "t", ["master_of"], continuity: argument);
+        var path = canon.RenderPath("t", 1, "A", 2, "B", [], continuity: argument);
+        var tree = canon.RenderFamilyTree(1, "Anakin", "t", "summary", continuity: argument);
+
+        foreach (var (continuity, note) in new[] { (graph.Continuity, graph.Note), (path.Continuity, path.Note), (tree.Continuity, tree.Note) })
+        {
+            Assert.AreEqual("Canon", continuity);
+            StringAssert.Contains(note, $"continuity=\"{argument}\" was ignored");
+        }
     }
 
     // ── Recording doubles ────────────────────────────────────────────────
@@ -521,6 +723,16 @@ public class ToolkitContinuityTests
         public List<string> Methods { get; } = [];
         public List<(Continuity? Continuity, bool IncludeUnclassified)> TimeCalls { get; } = [];
 
+        /// <summary>(labels joined by ",", nodeType) of every shortest-path query.</summary>
+        public List<(string Labels, string? NodeType)> PathConstraints { get; } = [];
+
+        /// <summary>The only path that exists violates any label / node-type constraint.</summary>
+        public bool PathOnlyWithoutConstraint { get; set; }
+
+        /// <summary>Resolve every name to a Family first, with a Character second.</summary>
+        public bool ResolveAsFamily { get; set; }
+        public List<Continuity?> FamilyMemberScopes { get; } = [];
+
         void Record(string method, string? continuity)
         {
             Methods.Add(method);
@@ -551,8 +763,19 @@ public class ToolkitContinuityTests
         public override Task<EntityResolution> ResolveEntitiesAsync(string query, string? type, Continuity? continuity, Realm? realm, int limit, CancellationToken ct = default)
         {
             Record(nameof(ResolveEntitiesAsync), continuity);
-            IReadOnlyList<RankedEntity> candidates = Empty ? [] : [new RankedEntity(Yoda, EntityMatchKind.ExactName, null, 222, 148)];
+            IReadOnlyList<RankedEntity> candidates =
+                Empty ? []
+                : ResolveAsFamily ? [new RankedEntity(SkywalkerFamily, EntityMatchKind.ExactName, null, 123, 150), new RankedEntity(Yoda, EntityMatchKind.Partial, null, 222, 40)]
+                : [new RankedEntity(Yoda, EntityMatchKind.ExactName, null, 222, 148)];
             return Task.FromResult(new EntityResolution(query, candidates, []));
+        }
+
+        static readonly EntityCandidate SkywalkerFamily = new(524426, "Skywalker family", "Family", Continuity.Canon, Realm.Starwars, [], "https://starwars.fandom.com/wiki/Skywalker_family");
+
+        public override Task<List<FamilyMember>> GetFamilyMembersAsync(int familyPageId, Continuity? continuity, int limit, CancellationToken ct = default)
+        {
+            FamilyMemberScopes.Add(continuity);
+            return Task.FromResult(new List<FamilyMember> { new(452390, "Anakin Skywalker", Continuity.Canon, 11), new(452217, "Luke Skywalker", Continuity.Canon, 6) });
         }
 
         public override Task<List<GraphNode>> GetEnrichedNodesAsync(IReadOnlyCollection<int> pageIds, CancellationToken ct = default) =>
@@ -680,14 +903,18 @@ public class ToolkitContinuityTests
             string? continuity,
             int? yearFrom = null,
             int? yearTo = null,
+            IReadOnlyCollection<string>? labels = null,
+            string? nodeType = null,
             CancellationToken ct = default
         )
         {
             Record(nameof(FindConnectionsAsync), continuity);
-            List<(int from, int to, string label, string evidence, string fromName, string fromType, string toName, string toType)> path = Empty
-                ? []
-                : [(1, 2, "master_of", "Infobox field 'Apprentices'", "Yoda", "Character", "Dooku", "Character")];
-            return Task.FromResult((!Empty, path));
+            PathConstraints.Add((labels is null ? "" : string.Join(",", labels), nodeType));
+            var found = !Empty && !(PathOnlyWithoutConstraint && (labels is not null || nodeType is not null));
+            List<(int from, int to, string label, string evidence, string fromName, string fromType, string toName, string toType)> path = found
+                ? [(1, 2, "master_of", "Infobox field 'Apprentices'", "Yoda", "Character", "Dooku", "Character")]
+                : [];
+            return Task.FromResult((found, path));
         }
 
         public override Task<List<(int pageId, string name, string type, string semantic, int year, string text, string calendar)>> FindByLifecycleTransitionAsync(

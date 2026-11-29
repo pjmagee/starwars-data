@@ -177,6 +177,46 @@ public partial class KnowledgeGraphQueryService
             }
         }
 
+        // "Darth Sidious (Emperor Palpatine)": when the text as written is not an entity name
+        // (a real qualifier such as "Ahsoka (novel)" is, and stops here), read it as two names
+        // for one entity and resolve both.
+        if (!HasExactHit(ranked) && EntityResolver.SplitAlias(parsed.Raw) is var (outer, inner))
+        {
+            var halves = await Task.WhenAll(
+                RankCandidatesAsync(EntityResolver.Parse(outer), typeFilter, continuity, realm, ct),
+                RankCandidatesAsync(EntityResolver.Parse(inner), typeFilter, continuity, realm, ct)
+            );
+            var merged = EntityResolver.MergeAlternatives(halves[0], halves[1]);
+            if (merged.Count == 0 && typeFilter is not null)
+            {
+                halves = await Task.WhenAll(
+                    RankCandidatesAsync(EntityResolver.Parse(outer), null, continuity, realm, ct),
+                    RankCandidatesAsync(EntityResolver.Parse(inner), null, continuity, realm, ct)
+                );
+                merged = EntityResolver.MergeAlternatives(halves[0], halves[1]);
+            }
+            if (merged.Count > 0)
+            {
+                ranked = merged;
+                notes.Add($"Read '{parsed.Raw}' as two names for one entity ('{outer}' and '{inner}'); entities matching both are listed first.");
+            }
+        }
+
+        // "Skywalkers" / "Skywalker family" / "House of Organa": prefer the Family entity. A bare
+        // plural only wins when nothing in-universe is exactly named that ("Skywalkers" is
+        // otherwise a 2004 comic story), an explicit "family" always does.
+        if (EntityResolver.ReadAsFamily(parsed.Raw) is { } familyReading && (familyReading.Explicit || !HasExactHit(ranked) || ranked[0].Candidate.Realm == Realm.Real))
+        {
+            var perForm = await Task.WhenAll(familyReading.Forms.Select(form => RankCandidatesAsync(EntityResolver.Parse(form), KgNodeTypes.Family, continuity, realm, ct)));
+            var families = perForm.SelectMany(r => r).Where(r => r.Match <= EntityMatchKind.ExactAlias).DistinctBy(r => r.Candidate.PageId).ToList();
+            if (families.Count > 0 && (ranked.Count == 0 || ranked[0].Candidate.PageId != families[0].Candidate.PageId))
+            {
+                var familyIds = families.Select(f => f.Candidate.PageId).ToHashSet();
+                ranked = [.. families, .. ranked.Where(r => !familyIds.Contains(r.Candidate.PageId))];
+                notes.Add($"Read '{parsed.Raw}' as the family '{families[0].Candidate.Name}'.");
+            }
+        }
+
         if (ranked.Count == 0 && continuity is not null)
         {
             ranked = await RankCandidatesAsync(parsed, null, null, realm, ct);
@@ -186,6 +226,9 @@ public partial class KnowledgeGraphQueryService
 
         return new EntityResolution(parsed.Raw, ranked.Take(limit).ToList(), notes);
     }
+
+    /// <summary>True when the best candidate is the query itself (name, alias, or minus a title / qualifier) rather than a partial match.</summary>
+    static bool HasExactHit(IReadOnlyList<RankedEntity> ranked) => ranked.Count > 0 && ranked[0].Match <= EntityMatchKind.ExactSansQualifier;
 
     async Task<List<RankedEntity>> RankCandidatesAsync(EntityResolver.ResolverQuery query, string? type, Continuity? continuity, Realm? realm, CancellationToken ct)
     {
@@ -565,6 +608,9 @@ public partial class KnowledgeGraphQueryService
 
     /// <summary>One bucket of a relationship aggregation: the linked entity and how many counted entities point at it.</summary>
     public sealed record LinkedCount(string Name, int PageId, string Type, int Count);
+
+    /// <summary>A Character belonging to a Family node, with the number of kinship edges it has (its centrality in the family).</summary>
+    public sealed record FamilyMember(int PageId, string Name, Continuity Continuity, int KinshipLinks);
 
     /// <summary>What a relationship aggregation actually ran, so the tool can report it.</summary>
     public sealed record RelationshipCountResult(List<LinkedCount> Rows, string Label, EdgeSide CountedSide);

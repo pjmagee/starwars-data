@@ -19,9 +19,11 @@ namespace StarWarsData.Services;
 /// (time series) and <c>describe_schema</c> (types, labels, dated events — read from the data).
 ///
 /// Every count comes from a real MongoDB aggregation, never from the model. Continuity
-/// defaults from the ambient site filter (<see cref="IToolFilterContext"/>). Aggregations are
-/// never silently widened to another continuity — an empty result explains why and lists
-/// what does exist instead.
+/// defaults from the ambient site filter (<see cref="IToolFilterContext"/>) and is clamped to
+/// it: with Canon selected on the site no argument can make a count include Legends (ADR-013,
+/// amended 2026-11-28) — an ignored argument is reported in <c>note</c>. Aggregations are
+/// never silently widened to another continuity either — an empty result explains why and
+/// lists what does exist instead.
 /// </summary>
 public partial class KGAnalyticsToolkit
 {
@@ -56,8 +58,11 @@ public partial class KGAnalyticsToolkit
         : year == 0 ? "0 BBY/ABY"
         : $"{year} ABY";
 
+    /// <summary>Sentence appended to an empty result: which filter applied, and (truthfully) whether an argument could change it.</summary>
     static string ContinuitySuffix(ContinuityScope scope) =>
-        scope.Filter is { } c ? $" The {c} continuity filter was applied{(scope.IsAmbient ? " (site setting)" : "")}; pass continuity=\"Both\" to count every continuity." : "";
+        scope.Filter is not { } c ? ""
+        : scope.SiteFiltered ? $" The {c} continuity filter was applied (site setting); counts never include other continuities under it — say so instead of retrying."
+        : $" The {c} continuity filter was applied (your argument); omit continuity to count every continuity.";
 
     /// <summary>
     /// Canonical type name, or an error message when the name matches nothing. A synonym that
@@ -102,6 +107,12 @@ public partial class KGAnalyticsToolkit
     )
     {
         var scope = _filter.ResolveContinuity(continuity);
+        var result = await CountEntitiesAsync(groupBy, entityType, scopeEntityId, scopeLabel, linkedType, limit, maxSources, scope);
+        return scope.PolicyNote is null ? result : result with { Note = scope.WithPolicyNote(result.Note) };
+    }
+
+    async Task<CountResultDto> CountEntitiesAsync(string groupBy, string? entityType, int? scopeEntityId, string? scopeLabel, string? linkedType, int limit, int maxSources, ContinuityScope scope)
+    {
         limit = Math.Clamp(limit, 1, 50);
         maxSources = Math.Clamp(maxSources, 1, 10);
         groupBy = MongoSafe.Sanitize(groupBy).Trim();
@@ -312,17 +323,20 @@ public partial class KGAnalyticsToolkit
 
         var ranked = await _kg.RankEntitiesByEdgesAsync(type, label, scope.Filter, limit);
         if (ranked.Count > 0)
-            return new RankingResultDto(ranked.Select(r => new NamedDegreeDto(r.name, r.id, r.type, r.degree)).ToList(), Join(notes));
+            return new RankingResultDto(ranked.Select(r => new NamedDegreeDto(r.name, r.id, r.type, r.degree)).ToList(), scope.WithPolicyNote(Join(notes)));
 
         if (!string.IsNullOrWhiteSpace(label) && type is not null)
         {
             var outgoing = await _kg.GetEdgeLabelsForSourceTypeAsync(type, scope.Arg);
             var incoming = await _kg.GetEdgeLabelsForTargetTypeAsync(type, scope.Filter);
             var known = outgoing.Concat(incoming).GroupBy(l => l.label).Select(g => (label: g.Key, count: g.Sum(x => x.count))).OrderByDescending(l => l.count).Take(15).ToList();
-            return new RankingResultDto([], $"No '{label}' edge touches a {type}. Labels on {type}: {string.Join(", ", known.Select(l => $"{l.label} ({l.count})"))}." + ContinuitySuffix(scope));
+            return new RankingResultDto(
+                [],
+                scope.WithPolicyNote($"No '{label}' edge touches a {type}. Labels on {type}: {string.Join(", ", known.Select(l => $"{l.label} ({l.count})"))}." + ContinuitySuffix(scope))
+            );
         }
 
-        return new RankingResultDto([], "No relationships matched." + ContinuitySuffix(scope));
+        return new RankingResultDto([], scope.WithPolicyNote("No relationships matched." + ContinuitySuffix(scope)));
     }
 
     // ── count_by_year_range ──────────────────────────────────────────────
@@ -386,7 +400,7 @@ public partial class KGAnalyticsToolkit
 
         var rows = buckets.Select(b => new YearCountDto(b.year, YearDisplay(b.year), b.count)).ToList();
         if (rows.Count > 0)
-            return new YearCountResultDto(rows, rows.Sum(r => r.Count), countedBy, Join(notes));
+            return new YearCountResultDto(rows, rows.Sum(r => r.Count), countedBy, scope.WithPolicyNote(Join(notes)));
 
         var recorded = await _kg.GetTemporalSemanticsAsync(type, scope.Filter);
         notes.Add($"Nothing counted by {countedBy} between {YearDisplay(start)} and {YearDisplay(end)}." + ContinuitySuffix(scope));
@@ -394,7 +408,7 @@ public partial class KGAnalyticsToolkit
             [],
             0,
             countedBy,
-            Join(notes),
+            scope.WithPolicyNote(Join(notes)),
             recorded.Count > 0 ? [$"events recorded for {type ?? "all types"}: " + string.Join(", ", recorded.Take(15).Select(r => $"{r.semantic} ({r.count})"))] : null
         );
     }
@@ -428,7 +442,11 @@ public partial class KGAnalyticsToolkit
 
         var nothingRequested = string.IsNullOrWhiteSpace(entityType) && cleanLabels.Count == 0 && string.IsNullOrWhiteSpace(category);
         if (nothingRequested)
-            return await OverviewAsync(scope);
+        {
+            // The overview is cached per continuity; the policy note belongs to this call only.
+            var overview = await OverviewAsync(scope);
+            return scope.PolicyNote is null ? overview : overview with { Note = scope.WithPolicyNote(overview.Note) };
+        }
 
         EntityTypeSchemaDto? typeSchema = null;
         List<TypePairLabelDto>? connecting = null;
@@ -482,7 +500,13 @@ public partial class KGAnalyticsToolkit
 
         var labelInfo = cleanLabels.Count > 0 ? await DescribeLabelsAsync(cleanLabels, scope, notes) : null;
 
-        return new SchemaDto(LabelCategories: categories, EntityType: typeSchema, ConnectingLabels: connecting, Labels: labelInfo, Note: notes.Count > 0 ? string.Join(" ", notes) : null);
+        return new SchemaDto(
+            LabelCategories: categories,
+            EntityType: typeSchema,
+            ConnectingLabels: connecting,
+            Labels: labelInfo,
+            Note: scope.WithPolicyNote(notes.Count > 0 ? string.Join(" ", notes) : null)
+        );
     }
 
     async Task<EntityTypeSchemaDto> DescribeTypeAsync(string type, ContinuityScope scope)
@@ -598,7 +622,7 @@ public partial class KGAnalyticsToolkit
                 "Years are sort keys: negative = BBY, positive = ABY (-19 = 19 BBY). Real-world dates (publications, real people) use CE years (2015).",
                 "A dated event is dimension.role, e.g. lifespan.start/end, conflict.start/end/point, institutional.start/end/reorganized, publication.release.",
                 "Relationship labels are read from the entity's side; an inbound edge appears under its reverse label.",
-                "The site's continuity filter (Canon or Legends) applies by default; pass continuity=\"Both\" to span both.",
+                "The site's continuity filter (Canon or Legends) applies to every tool. Counts, lists and graphs never leave it; only an entity lookup may look in another continuity when the question asks for one.",
                 "Entity types shown are the 50 most common; any type name returned by a tool is valid.",
             ],
             Note: scope.Filter is { } c ? $"Counts are for {c}." : null

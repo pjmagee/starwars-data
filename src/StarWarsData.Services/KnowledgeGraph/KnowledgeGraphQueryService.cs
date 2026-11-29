@@ -1722,6 +1722,8 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
         string? continuity,
         int? yearFrom = null,
         int? yearTo = null,
+        IReadOnlyCollection<string>? labels = null,
+        string? nodeType = null,
         CancellationToken ct = default
     )
     {
@@ -1746,6 +1748,11 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
         }
 
         var edgeFilter = contFilter is not null && temporalFilter is not null ? Builders<RelationshipEdge>.Filter.And(contFilter, temporalFilter) : contFilter ?? temporalFilter;
+
+        // Optional path constraints (spec 046 Track D): only these labels (either spelling), and/or
+        // only edges whose two ends are both of one entity type ("a path through characters only").
+        if (BuildPathConstraintFilter(labels, nodeType) is { } constraint)
+            edgeFilter = edgeFilter is null ? constraint : Builders<RelationshipEdge>.Filter.And(edgeFilter, constraint);
 
         if (entityId1 == entityId2)
             return (true, []);
@@ -1813,6 +1820,28 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
 
         pathFromE1.AddRange(path);
         return (true, pathFromE1);
+    }
+
+    /// <summary>
+    /// Edge filter for a constrained shortest path: <paramref name="labels"/> keeps only those
+    /// relationship labels (forward and reverse spellings), <paramref name="nodeType"/> keeps only
+    /// edges whose source AND target are of that entity type. Null when nothing is constrained.
+    /// </summary>
+    internal static FilterDefinition<RelationshipEdge>? BuildPathConstraintFilter(IReadOnlyCollection<string>? labels, string? nodeType)
+    {
+        var b = Builders<RelationshipEdge>.Filter;
+        var clauses = new List<FilterDefinition<RelationshipEdge>>();
+        if (labels is { Count: > 0 })
+        {
+            var spellings = labels.SelectMany(LabelVariants).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            clauses.Add(b.In(e => e.Label, spellings));
+        }
+        if (!string.IsNullOrWhiteSpace(nodeType))
+        {
+            clauses.Add(b.Eq(e => e.FromType, nodeType));
+            clauses.Add(b.Eq(e => e.ToType, nodeType));
+        }
+        return clauses.Count == 0 ? null : b.And(clauses);
     }
 
     async Task<HashSet<int>> ExpandFrontierAsync(
@@ -3016,6 +3045,58 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
         };
     }
 
+    /// <summary>The kinship labels that make someone central to a family (the family-membership label itself is excluded).</summary>
+    static readonly string[] s_kinshipLabels = ["parent_of", "child_of", "sibling_of", "partner_of", "spouse_of", "married_to"];
+
+    /// <summary>
+    /// The Characters that belong to a Family node, most central first. Members are the
+    /// Characters with a <c>family</c> edge pointing at the family (stored Character → Family);
+    /// centrality is the member's kinship-edge count (parent / child / sibling / partner), ties
+    /// broken on the lowest pageId so the order is stable.
+    /// <para>
+    /// One Family page is referenced by Canon and Legends characters alike, so pass the
+    /// continuity to scope by (callers default it to the family node's own continuity).
+    /// </para>
+    /// Used by the <c>/family-trees</c> page to pick the focal Character and by the agent's
+    /// <c>search_entities</c> to tell the model who a family tree can be rooted on.
+    /// </summary>
+    public virtual async Task<List<FamilyMember>> GetFamilyMembersAsync(int familyPageId, Continuity? continuity, int limit, CancellationToken ct = default)
+    {
+        var memberEdges = await _edges.Find(BuildFamilyMemberFilter(familyPageId, continuity)).ToListAsync(ct);
+        var byId = memberEdges.GroupBy(e => e.FromId).ToDictionary(g => g.Key, g => g.First());
+        if (byId.Count == 0)
+            return [];
+
+        // "Internal" degree would ideally count only edges between two members; counting every
+        // kinship edge a member has picks the family's central figure reliably enough.
+        var memberIds = byId.Keys.ToList();
+        var degreeFilter = Builders<RelationshipEdge>.Filter.And(
+            Builders<RelationshipEdge>.Filter.Or(Builders<RelationshipEdge>.Filter.In(e => e.FromId, memberIds), Builders<RelationshipEdge>.Filter.In(e => e.ToId, memberIds)),
+            Builders<RelationshipEdge>.Filter.In(e => e.Label, s_kinshipLabels)
+        );
+        var kinshipEdges = await _edges.Find(degreeFilter).Project(e => new { e.FromId, e.ToId }).ToListAsync(ct);
+        var degree = memberIds.ToDictionary(id => id, _ => 0);
+        foreach (var e in kinshipEdges)
+        {
+            if (degree.ContainsKey(e.FromId))
+                degree[e.FromId]++;
+            if (degree.ContainsKey(e.ToId))
+                degree[e.ToId]++;
+        }
+
+        return memberIds.OrderByDescending(id => degree[id]).ThenBy(id => id).Take(Math.Max(limit, 1)).Select(id => new FamilyMember(id, byId[id].FromName, byId[id].Continuity, degree[id])).ToList();
+    }
+
+    /// <summary><c>family</c> edges into one Family node (stored Character → Family), optionally of one continuity.</summary>
+    internal static FilterDefinition<RelationshipEdge> BuildFamilyMemberFilter(int familyPageId, Continuity? continuity)
+    {
+        var b = Builders<RelationshipEdge>.Filter;
+        var clauses = new List<FilterDefinition<RelationshipEdge>> { b.Eq(e => e.ToId, familyPageId), b.Eq(e => e.Label, "family") };
+        if (continuity is { } scope)
+            clauses.Add(b.Eq(e => e.Continuity, scope));
+        return b.And(clauses);
+    }
+
     /// <summary>
     /// Family-tree projection rooted on a <em>Family aggregate</em> node rather
     /// than a single Character. Used by the standalone <c>/family-trees</c>
@@ -3060,45 +3141,11 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
                 scopeContinuity = familyNode.Continuity.ToString();
         }
 
-        var memberClauses = new List<FilterDefinition<RelationshipEdge>>
-        {
-            Builders<RelationshipEdge>.Filter.Eq(e => e.ToId, familyPageId),
-            Builders<RelationshipEdge>.Filter.Eq(e => e.Label, "family"),
-        };
-        if (!string.IsNullOrWhiteSpace(scopeContinuity) && Enum.TryParse<Continuity>(scopeContinuity, true, out var parsedScope))
-        {
-            memberClauses.Add(Builders<RelationshipEdge>.Filter.Eq(e => e.Continuity, parsedScope));
-        }
-        var memberFilter = Builders<RelationshipEdge>.Filter.And(memberClauses);
-        var memberEdges = await _edges.Find(memberFilter).ToListAsync(ct);
-        var memberIds = memberEdges.Select(e => e.FromId).Distinct().ToList();
-        if (memberIds.Count == 0)
+        Continuity? memberScope = !string.IsNullOrWhiteSpace(scopeContinuity) && Enum.TryParse<Continuity>(scopeContinuity, true, out var parsedScope) ? parsedScope : null;
+        var members = await GetFamilyMembersAsync(familyPageId, memberScope, limit: 1, ct);
+        if (members.Count == 0)
             return null;
-
-        // Score each member by its internal kinship-edge count. "Internal"
-        // here just means kinship edges where the member is on either side —
-        // we'd ideally restrict to edges where *both* sides are members of
-        // the same family, but in practice this approximation picks the
-        // family's central figure (the highest-degree spouse/parent) reliably
-        // enough for a renderer focal. The kinship labels match the family
-        // tree projection (excluding the family-membership label itself).
-        var kinshipLabels = new[] { "parent_of", "child_of", "sibling_of", "partner_of", "spouse_of", "married_to" };
-        var degreeFilter = Builders<RelationshipEdge>.Filter.And(
-            Builders<RelationshipEdge>.Filter.Or(Builders<RelationshipEdge>.Filter.In(e => e.FromId, memberIds), Builders<RelationshipEdge>.Filter.In(e => e.ToId, memberIds)),
-            Builders<RelationshipEdge>.Filter.In(e => e.Label, kinshipLabels)
-        );
-        var kinshipEdges = await _edges.Find(degreeFilter).ToListAsync(ct);
-        var degree = memberIds.ToDictionary(id => id, _ => 0);
-        foreach (var e in kinshipEdges)
-        {
-            if (degree.ContainsKey(e.FromId))
-                degree[e.FromId]++;
-            if (degree.ContainsKey(e.ToId))
-                degree[e.ToId]++;
-        }
-        // Pick the highest-degree member; tie-break on lowest PageId for
-        // determinism so the chosen focal is stable across runs.
-        var focalId = memberIds.OrderByDescending(id => degree.GetValueOrDefault(id, 0)).ThenBy(id => id).First();
+        var focalId = members[0].PageId;
 
         // Propagate the resolved continuity (caller-supplied OR family-derived)
         // into the projection so the BFS doesn't widen out of scope after the

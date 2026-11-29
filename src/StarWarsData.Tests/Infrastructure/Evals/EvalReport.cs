@@ -150,6 +150,10 @@ public sealed record EvalSummary
     public double? JudgePassRate { get; init; }
     public double? OverSoftBudgetRate { get; init; }
     public int RepeatedCalls { get; init; }
+
+    /// <summary>Playbook (Agent Skills) loads, and the share of turns that made at least one.</summary>
+    public int SkillLoads { get; init; }
+    public double SkillLoadTurnRate { get; init; }
     public int ErrorResults { get; init; }
     public int BudgetExceededTurns { get; init; }
     public double RawFirstRate { get; init; }
@@ -221,6 +225,8 @@ public sealed record EvalSummary
             JudgePassRate = Rate(judged, r => r.Run.JudgePass == true),
             OverSoftBudgetRate = Rate(budgeted, t => t.Turn.OverSoftBudget == true),
             RepeatedCalls = turns.Sum(t => t.Turn.RepeatedCalls),
+            SkillLoads = turns.Sum(t => t.Turn.SkillLoads),
+            SkillLoadTurnRate = Rate(turns, t => t.Turn.SkillLoads > 0)!.Value,
             ErrorResults = turns.Sum(t => t.Turn.ErrorResults),
             BudgetExceededTurns = turns.Count(t => t.Turn.BudgetExceeded),
             RawFirstRate = Rate(withTools, t => t.Turn.FirstToolFamily == "raw") ?? 0,
@@ -273,6 +279,10 @@ public sealed record EvalMetric(string Key, string Label, Func<EvalSummary, doub
         new("judgeMean", "LLM judge mean (1–5)", s => s.JudgeMean, true, "0.00", "no regression"),
         new("medianFirstCallInputTokens", "Prompt + tool-schema tokens / call (median first call)", s => s.MedianFirstCallInputTokens, false, "N0", "−40% vs baseline"),
         new("meanInputTokensPerTurn", "Input tokens / turn — mean", s => s.MeanInputTokensPerTurn, false, "N0"),
+        // Model round trips: a playbook load and the (former) empty reply after a render each cost one.
+        new("meanModelCallsPerTurn", "Model calls / turn — mean", s => s.MeanModelCallsPerTurn, false, "0.00"),
+        // Not counted as tool calls above (instructions, not data); listed so their cost is visible.
+        new("skillLoadTurnRate", "Turns that loaded a playbook (load_skill)", s => s.SkillLoadTurnRate, false, "P0"),
         new("overSoftBudgetRate", "Turns over their soft call budget", s => s.OverSoftBudgetRate, false, "P0"),
         new("repeatedCalls", "Repeated identical tool calls", s => s.RepeatedCalls, false, "0"),
         new("rawFirstRate", "Turns whose first tool is a raw-pages tool", s => s.RawFirstRate, false, "P0"),

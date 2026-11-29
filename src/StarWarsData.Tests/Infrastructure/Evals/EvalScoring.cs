@@ -44,8 +44,19 @@ public sealed record TurnScore
     public List<string> Failures { get; init; } = [];
     public string? Error { get; init; }
 
-    /// <summary>Server-side tool calls (data + render) — comparable with the chat.sessions trace statistics.</summary>
+    /// <summary>
+    /// Server-side tool calls (data + render) — comparable with the chat.sessions trace statistics.
+    /// Playbook loads (<see cref="SkillLoads"/>) are not included: they return instructions, not
+    /// data, and the tool-call budget does not count them either. Their cost shows up in
+    /// <see cref="ModelCalls"/>, tokens and latency.
+    /// </summary>
     public int ToolCalls { get; init; }
+
+    /// <summary>Agent Skills calls this turn (<c>load_skill</c>): playbooks fetched on demand.</summary>
+    public int SkillLoads { get; init; }
+
+    /// <summary>The playbooks loaded this turn, by name (the <c>skillName</c> argument).</summary>
+    public List<string> SkillsLoaded { get; init; } = [];
     public int DataToolCalls { get; init; }
     public int ClientToolCalls { get; init; }
     public List<string> ToolSequence { get; init; } = [];
@@ -135,8 +146,15 @@ public static partial class EvalScoring
 
     public static bool IsRender(string tool) => tool.StartsWith("render_", StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>An Agent Skills tool (<c>load_skill</c> …): instructions for the model, neither a data nor a render call.</summary>
+    public static bool IsSkill(string tool) => StarWarsData.Services.AI.Guardrails.AgentGuardrailOptions.IsSkillTool(tool);
+
+    [GeneratedRegex("""\\?"skillName\\?"\s*:\s*\\?"([^"\\]+)""", RegexOptions.IgnoreCase)]
+    private static partial Regex SkillNameRegex();
+
     public static string Family(ToolCallTrace call) =>
         call.ClientSide ? "page"
+        : IsSkill(call.Name) ? "skill"
         : IsRender(call.Name) ? "render"
         : McpTools.Contains(call.Name) ? "mcp"
         : call.Name.Equals(ToolNames.GraphRAG.SemanticSearch, StringComparison.OrdinalIgnoreCase) ? "semantic"
@@ -174,7 +192,9 @@ public static partial class EvalScoring
             foreach (var n in Integers(trace.Prompt))
                 knownIds.Add(n);
 
-            var server = trace.ToolCalls.Where(c => !c.ClientSide).ToList();
+            // Playbook loads are set apart: they are not data or render calls (see TurnScore.ToolCalls).
+            var skills = trace.ToolCalls.Where(c => !c.ClientSide && IsSkill(c.Name)).ToList();
+            var server = trace.ToolCalls.Where(c => !c.ClientSide && !IsSkill(c.Name)).ToList();
             var client = trace.ToolCalls.Where(c => c.ClientSide).ToList();
             // A render the server short-circuited ({ "blocked": true } — duplicate render, unverified
             // entity id, bad arguments; ADR-014) never reaches the page, so it is not a render.
@@ -197,7 +217,8 @@ public static partial class EvalScoring
             foreach (var c in client)
             foreach (var n in Integers(c.Result))
                 knownIds.Add(n);
-            foreach (var c in trace.ToolCalls.Where(c => c.ClientSide || !IsRender(c.Name)))
+            // Playbook text is instructions, not evidence: it must not make a name or id "returned by a tool".
+            foreach (var c in trace.ToolCalls.Where(c => c.ClientSide || (!IsRender(c.Name) && !IsSkill(c.Name))))
                 resultText.Append(c.Result).Append('\n');
 
             var visible = VisibleOutput(trace);
@@ -308,10 +329,13 @@ public static partial class EvalScoring
                     Failures = failures,
                     Error = trace.Error,
                     ToolCalls = server.Count,
+                    SkillLoads = skills.Count,
+                    SkillsLoaded = [.. skills.Select(c => SkillNameRegex().Match(c.Arguments) is { Success: true } m ? m.Groups[1].Value : c.Name)],
                     DataToolCalls = data.Count,
                     ClientToolCalls = client.Count,
                     ToolSequence = [.. trace.ToolCalls.Select(c => c.Name)],
-                    FirstToolFamily = trace.ToolCalls.FirstOrDefault() is { } first ? Family(first) : "none",
+                    // The first tool that fetched or showed something; a playbook load before it is not "the first tool".
+                    FirstToolFamily = trace.ToolCalls.FirstOrDefault(c => c.ClientSide || !IsSkill(c.Name)) is { } first ? Family(first) : "none",
                     EmptyResults = data.Count(c => IsEmptyResult(c.Result)),
                     EmptyResultTools = [.. data.Where(c => IsEmptyResult(c.Result)).Select(c => c.Name)],
                     ErrorResults = server.Count(c => IsErrorResult(c.Result)),

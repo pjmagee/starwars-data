@@ -39,6 +39,12 @@ public static class GuardrailTelemetry
         public const string RepeatCall = "repeat_call";
         public const string ToolBudget = "tool_budget";
         public const string MongoRead = "mongo_read";
+
+        /// <summary>A playbook (Agent Skill) was loaded — informational, not an intervention.</summary>
+        public const string Skill = "skill";
+
+        /// <summary>The model's continuity argument asked to leave the site filter: <c>clamped</c> (ignored) or <c>lookup_widened</c>.</summary>
+        public const string Continuity = "continuity";
     }
 
     /// <summary>

@@ -119,3 +119,48 @@ A tool that would return nothing because of an over-narrow argument retries the 
 - `HostedToolSearchTool` is verified on the production model and round-trips through AG-UI — re-evaluate deferring the render tools.
 - The Ask surface needs to exceed ~25 tools or 40,000 schema characters — split by agent before growing the list.
 - The frontend starts sending `[REALM:]` — realm is resolved by the same context but only the resolver, time-window and semantic-search queries apply it today.
+
+## Amendment — 2026-11-28: the site's continuity filter is a hard bound, except for entity lookups
+
+Spec 046 Track D. Code: `ToolFilterContextExtensions.ResolveContinuity(explicitArg, ContinuityUse)` in `src/StarWarsData.Services/AI/RequestContext/ToolFilterContext.cs`; tests `ToolkitContinuityTests`.
+
+### Why
+
+Section 2 let an explicit `continuity: "Both"` override the site filter on every tool. The integration run on the golden set showed what that costs: the model passes `continuity` on about 80 % of data calls (it mirrors the `[CONTINUITY: …]` tag), and in 1 of 30 filtered turns it passed `"Both"` to `count_entities` under a Canon filter. The chart was titled "(Canon)" and counted Legends battles. The prompt already said not to pass the argument. A rule the user can see broken on a chart must not depend on the model.
+
+### Change 1: rule 2 of section 2 is replaced (owner decision)
+
+When the site is filtered to Canon or Legends:
+
+| Tool | An argument that asks for more than the site filter (`Both`, or the other continuity) |
+| --- | --- |
+| `search_entities`, `get_entity_details` (`ContinuityUse.Lookup`) | Honoured. The result carries a note: the site is filtered, the lookup was widened at the model's request, say which continuity each result is from. |
+| Everything else (`ContinuityUse.Scoped`, the default): `count_entities`, `count_by_year_range`, `top_connected_entities`, `describe_schema`, `get_relationships`, `find_entities_by_year`, `semantic_search`, `search_pages`, and the `render_graph` / `render_path` / `render_family_tree` descriptors | **Ignored.** The call runs with the site filter, and the result (for a render, the descriptor's `note`) says the argument was ignored and that the result is that continuity only. |
+
+With no site filter, an explicit `Canon` / `Legends` still narrows and `Both` means no filter, as before. An unrecognised value still falls back to the site filter. Asking for the continuity the site already shows is not reported.
+
+`Scoped` is the default of `ResolveContinuity`, so a new tool is clamped unless it opts in to `Lookup`. A lookup is the one place widening is harmless: it returns named entities with their continuity, and the answer can label them. An aggregate cannot be labelled after the fact.
+
+Tool-initiated recovery from section 4 is unchanged: a lookup that finds nothing in the active continuity may still return the other one with a note; an aggregation is still never widened.
+
+### Change 2: the hints tell the truth
+
+Empty-result notes used to end with `pass continuity="Both" to count every continuity`. Under a site filter that is now false, so the note says the filter is a site setting and that the model should say so rather than retry (`ContinuityScope.FilterHint`, `KGAnalyticsToolkit.ContinuitySuffix`). The `continuity` parameter description differs between the two lookups and the scoped tools for the same reason.
+
+Each ignored or widened argument is recorded as guardrail event `continuity:clamped` / `continuity:lookup_widened` ([ADR-014](014-agent-pre-post-hooks-and-output-guardrails.md) telemetry), so the eval suite and dashboards can count them.
+
+### Change 3: smaller additions to the surface (no new tools)
+
+- **`get_relationships` path mode takes `labels` and `viaType`.** `viaType: "Character"` allows only steps whose two ends are both of that type, which is how "a path through people only" is expressed. Before, `labels` was silently ignored in path mode and the model was handed the same unconstrained path twice. A constraint that cannot be met is not dropped silently: the result carries `constraintMet: false`, the unconstrained path, and a note naming what it passes through.
+- **`search_entities` lists a Family's `members`.** The family-tree renderer is rooted on a Character, and the model used to answer "a Family cannot be drawn". A Family match now carries its people, most central first (`KnowledgeGraphQueryService.GetFamilyMembersAsync`, the same ranking the `/family-trees` page uses to pick its focal person).
+- **Resolver readings.** "Darth Sidious (Emperor Palpatine)" is read as two names for one entity when the text as written is not itself a page name (`EntityResolver.SplitAlias`). "Skywalkers", "the Skywalker family", "House of Organa" prefer the Family entity (`EntityResolver.ReadAsFamily`); a bare plural only wins when nothing in-universe is exactly named that.
+- **`render_chart` repairs its arguments** (`ChartNormalizer`): category names sent in the wrong parameter are moved (`labels` ↔ `xAxisLabels`), mismatched lengths are cut to the shorter, and more than 15 unordered categories become the 14 largest plus "Other". A chart with no category names or no data, and a `render_graph` with no labels, are rejected with the exact fix (`RenderArgumentException`); the model gets one corrected call (ADR-014 amendment).
+- **Description corrections.** `render_graph` takes a root of any entity type; `render_family_tree` says how to root a whole family.
+
+Schema budget after these changes: Ask 23 tools, Copilot 11 tools, unchanged; descriptions stay within the 900-character rule.
+
+### Revisit when (amendment)
+
+- A real question class needs a cross-continuity aggregate under a site filter (for example "Canon versus Legends battle counts" asked with Canon selected) — add an explicit, separately named mode rather than letting `continuity` widen again.
+- `continuity:clamped` stays above a few percent of calls after the prompt rewrite — the model is still mirroring the tag, and removing the parameter from the scoped tools' schemas becomes the cheaper fix.
+

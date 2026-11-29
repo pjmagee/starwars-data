@@ -1321,7 +1321,7 @@
         // group alias (the alias hits CS8917 "delegate type could not be
         // inferred"). One static using would also work; this keeps it local.
         var navigate = Microsoft.Extensions.AI.AIFunctionFactory.Create(
-            (int pageId, string? name) =>
+            (int pageId, string? name = null) =>
             {
                 var display = string.IsNullOrWhiteSpace(name) ? $"page #{pageId}" : name!;
                 Nav.NavigateTo($"/galaxy-map/{pageId}");
@@ -1448,7 +1448,7 @@
         );
 
         var toggleFullscreen = Microsoft.Extensions.AI.AIFunctionFactory.Create(
-            (bool? fullscreen) =>
+            (bool? fullscreen = null) =>
             {
                 var target = fullscreen ?? !Layout.IsFullscreen;
                 Layout.SetFullscreen(target);
@@ -1495,7 +1495,7 @@
         );
 
         var playTimeline = Microsoft.Extensions.AI.AIFunctionFactory.Create(
-            (bool playing, int? fromYear) =>
+            (bool playing, int? fromYear = null) =>
             {
                 if (fromYear is int y)
                     _ = JumpToYear(y);

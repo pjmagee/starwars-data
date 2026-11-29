@@ -197,6 +197,12 @@ public class DataExplorerToolkit
     )
     {
         var scope = _filter.ResolveContinuity(continuity);
+        var result = await SearchPagesAsync(infoboxType, name, label, value, linksTo, limit, scope);
+        return scope.PolicyNote is null ? result : result with { Note = scope.WithPolicyNote(result.Note) };
+    }
+
+    async Task<PageSearchResultDto> SearchPagesAsync(string infoboxType, string? name, string? label, string? value, string? linksTo, int limit, ContinuityScope scope)
+    {
         limit = Math.Clamp(limit, 1, 25);
         infoboxType = (infoboxType ?? "").Trim();
         label = string.IsNullOrWhiteSpace(label) ? null : MongoSafe.Sanitize(label).Trim();

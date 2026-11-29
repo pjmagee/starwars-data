@@ -41,7 +41,8 @@ public sealed class EvalRunner(EvalHost host)
             var script = new PageToolScript(page?.ToolResults);
             var clientTools = @case.Surface == EvalSurface.Copilot ? ClientTools(page, script) : [];
             var clientToolNames = clientTools.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
-            ChatOptions? options = clientTools.Count > 0 ? new ChatOptions { Tools = [.. clientTools] } : null;
+            // Wrapped exactly as CopilotSidebar does: a call with bad arguments returns a corrective result.
+            ChatOptions? options = clientTools.Count > 0 ? new ChatOptions { Tools = StarWarsData.Frontend.Services.PageToolGuard.Wrap(clientTools) } : null;
 
             var updates = new List<ChatResponseUpdate>();
             string? error = null;

@@ -33,10 +33,23 @@ public sealed class ToolCallBudgetMiddleware
 {
     readonly int _softWarnAt;
     readonly int _hardLimit;
+    readonly int? _lastDataIteration;
     readonly ILogger _logger;
 
-    public ToolCallBudgetMiddleware(int softWarnAt, int hardLimit, ILogger logger)
+    /// <param name="iterationLimit">
+    /// The tool loop's <see cref="FunctionInvokingChatClient.MaximumIterationsPerRequest"/>, when it
+    /// should be honoured gracefully. A model that makes one call per step reaches that cap before
+    /// the call budget, and the loop then simply stops: tool results and no answer on the page.
+    /// With the limit known, data calls are refused from the step before the last, so the last
+    /// step is spent answering (the same "refuse, then one more iteration" rule as the hard limit).
+    /// </param>
+    public ToolCallBudgetMiddleware(int softWarnAt, int hardLimit, ILogger logger, int? iterationLimit = null)
     {
+        if (iterationLimit is < 3)
+            throw new ArgumentOutOfRangeException(nameof(iterationLimit));
+        // Iterations are 0-based: with a limit of N the last step that can still act is N-1, so
+        // the last step that may fetch data is N-3 and step N-2 is where the refusal lands.
+        _lastDataIteration = iterationLimit - 3;
         if (hardLimit < 1)
             throw new ArgumentOutOfRangeException(nameof(hardLimit));
         if (softWarnAt < 1 || softWarnAt > hardLimit)
@@ -102,7 +115,13 @@ public sealed class ToolCallBudgetMiddleware
         if (!_logger.IsEnabled(LogLevel.Information))
             return;
 
-        _logger.LogInformation("ToolCallBudget: run summary — {Count} tool call(s): [{Calls}]. Render tools: [{Renders}]", count, calls, renders);
+        _logger.LogInformation(
+            "ToolCallBudget: run summary — {Count} tool call(s): [{Calls}]. Render tools: [{Renders}]. Skills loaded: [{Skills}]",
+            count,
+            calls,
+            renders,
+            string.Join(", ", turn.SkillCalls)
+        );
     }
 
     public async ValueTask<object?> InvokeAsync(
@@ -115,6 +134,17 @@ public sealed class ToolCallBudgetMiddleware
         // Outside an agent run (a tool invoked directly) there is no turn; count against a throwaway one.
         var turn = AgentTurnState.Current ?? new AgentTurnState();
         var name = context.Function.Name;
+
+        // Loading a playbook (Agent Skills) is not a data call: it is not counted, never refused
+        // by the hard limit and never blocks a render. Repeats are served from the guardrail's
+        // cache, and the tool loop's own iteration cap still bounds a model that only loads skills.
+        if (AgentGuardrailOptions.IsSkillTool(name))
+        {
+            turn.RegisterSkillCall(name);
+            _logger.LogDebug("Skill call (not budgeted): {ToolName}", name);
+            return await next(context, cancellationToken);
+        }
+
         var count = turn.RegisterToolCall(name);
 
         // Duplicate render guard: every visualization render tool is expected to be called at most
@@ -147,6 +177,20 @@ public sealed class ToolCallBudgetMiddleware
         // are the Ask page's answer channel and read no data (the duplicate-render guard above
         // still bounds them). A data call in a LATER iteration means the model ignored the
         // refusal, and only then is the loop terminated.
+        // Iteration cap: the same graceful stop, triggered by steps instead of calls.
+        if (_lastDataIteration is { } lastDataIteration && context.Iteration > lastDataIteration && !name.StartsWith("render_", StringComparison.Ordinal))
+        {
+            _logger.LogWarning(
+                "ToolCallBudget: step {Iteration} is past the last data step {Last}; refusing {ToolName} so the turn can answer. Calls so far: {Calls}",
+                context.Iteration,
+                lastDataIteration,
+                name,
+                turn.BudgetSnapshot().Calls
+            );
+            GuardrailTelemetry.Record(null, GuardrailTelemetry.Names.ToolBudget, "iteration_limit", name, turn: turn);
+            return new BlockedResult("This turn is out of steps. No further data tool calls will run. Answer now with what you already have.");
+        }
+
         if (count > _hardLimit && !name.StartsWith("render_", StringComparison.Ordinal))
         {
             var ignoredRefusal = context.Iteration > turn.MarkBudgetStop(context.Iteration);
@@ -210,6 +254,18 @@ public sealed class ToolCallBudgetMiddleware
             // Non-render tools keep the original rethrow — their failures are real bugs we
             // want surfaced, not model-arg-shape noise.
             var inner = ex is System.Reflection.TargetInvocationException { InnerException: { } tie } ? tie : ex;
+
+            // A render tool that says exactly what is wrong with its arguments (missing category
+            // names, a graph with no labels) gets ONE corrected call this turn: the first call is
+            // released from the duplicate-render guard and the loop continues. Ending the turn
+            // here would leave the page with no answer for a mistake the model can fix.
+            if (inner is RenderArgumentException && turn.TryUseRenderCorrection(name))
+            {
+                turn.ReleaseRender(name);
+                GuardrailTelemetry.Record(null, GuardrailTelemetry.Names.ToolBudget, "render_rejected", name, turn: turn);
+                return new BlockedResult(inner.Message);
+            }
+
             if (name.StartsWith("render_", StringComparison.Ordinal))
             {
                 GuardrailTelemetry.Record(null, GuardrailTelemetry.Names.ToolBudget, "render_failed", name, turn: turn);
@@ -249,9 +305,9 @@ public static class ToolCallBudgetExtensions
     /// <paramref name="hardLimit"/> terminates the function loop; <paramref name="softWarnAt"/>
     /// emits a warning log without stopping.
     /// </summary>
-    public static AIAgentBuilder UseToolCallBudget(this AIAgentBuilder builder, int softWarnAt, int hardLimit, ILogger logger)
+    public static AIAgentBuilder UseToolCallBudget(this AIAgentBuilder builder, int softWarnAt, int hardLimit, ILogger logger, int? iterationLimit = null)
     {
-        var middleware = new ToolCallBudgetMiddleware(softWarnAt, hardLimit, logger);
+        var middleware = new ToolCallBudgetMiddleware(softWarnAt, hardLimit, logger, iterationLimit);
         // Two layers stacked: agent-run middleware (resets counter, logs end-of-turn summary)
         // wraps the function-call middleware (per-call enforcement of budget + duplicate guard).
         return builder.Use(runFunc: middleware.RunAsync, runStreamingFunc: middleware.RunStreamingAsync).Use(middleware.InvokeAsync);

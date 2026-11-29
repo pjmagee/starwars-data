@@ -94,27 +94,27 @@ public class ComponentToolkitTests
     }
 
     [TestMethod]
-    public void RenderChart_NullSeries_DoesNotCrash()
+    public void RenderChart_NullSeries_IsRejectedWithTheFix_NotRenderedEmpty()
     {
         var toolkit = new ComponentToolkit();
 
-        var result = toolkit.RenderChart(chartType: "Bar", title: "Empty Chart");
+        // An empty chart used to reach the page as a blank card. It is now a corrective error the
+        // tool-call budget turns into one retry (ToolCallBudgetMiddleware, RenderArgumentException).
+        var ex = Assert.ThrowsExactly<RenderArgumentException>(() => toolkit.RenderChart(chartType: "Bar", title: "Empty Chart"));
 
-        Assert.IsNotNull(result);
-        Assert.IsNull(result.Series);
-        Assert.IsNull(result.XAxisLabels);
+        StringAssert.Contains(ex.Message, "`series` is empty");
     }
 
     [TestMethod]
-    public void RenderChart_MismatchedLengths_StillCreatesDescriptor()
+    public void RenderChart_MismatchedLengths_AreCutToTheShorter_SoTheChartIsAligned()
     {
         var toolkit = new ComponentToolkit();
 
         var result = toolkit.RenderChart(chartType: "Bar", title: "Mismatched", xAxisLabels: ["A", "B"], series: [new ChartSeries { Name = "S1", Data = [1, 2, 3, 4] }]);
 
-        Assert.IsNotNull(result);
         Assert.AreEqual(2, result.XAxisLabels!.Count);
-        Assert.AreEqual(4, result.Series![0].Data.Count);
+        CollectionAssert.AreEqual(new double[] { 1, 2 }, result.Series![0].Data, "values beyond the last label had nothing to be drawn against");
+        StringAssert.Contains(result.Note, "cut to the first 2");
     }
 
     [TestMethod]

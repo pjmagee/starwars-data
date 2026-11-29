@@ -19,8 +19,10 @@ namespace StarWarsData.Services;
 ///
 /// Conventions every tool here follows:
 /// <list type="bullet">
-///   <item>Continuity defaults from the ambient site filter via <see cref="IToolFilterContext"/>;
-///   an explicit argument overrides it (<see cref="ToolFilterContextExtensions.ResolveContinuity"/>).</item>
+///   <item>Continuity defaults from the ambient site filter via <see cref="IToolFilterContext"/>
+///   (<see cref="ToolFilterContextExtensions.ResolveContinuity"/>). Only the two entity lookups
+///   (<c>search_entities</c>, <c>get_entity_details</c>) may be widened past a site filter by an
+///   explicit argument; every other tool is clamped to it and says so (ADR-013, amended 2026-11-28).</item>
 ///   <item>Tools self-recover from over-narrow arguments and say what they did in <c>note</c>.</item>
 ///   <item>Descriptions never mention tools another agent may not have (no render_* or raw-page
 ///   tools) — the same text is sent to the Copilot, which has neither.</item>
@@ -34,7 +36,11 @@ public class GraphRAGToolkit
     readonly IMongoCollection<BsonDocument> _galaxyYearsRaw;
     readonly IToolFilterContext _filter;
 
-    internal const string ContinuityParamDescription = "Canon, Legends or Both. Omit to use the site's continuity filter.";
+    /// <summary>Continuity argument of the scoped tools: it can narrow, never leave the site filter.</summary>
+    internal const string ContinuityParamDescription = "Omit: the site's continuity filter applies. Canon or Legends narrows an unfiltered site; a filtered site is never widened.";
+
+    /// <summary>Continuity argument of the two entity lookups, which may look outside the site filter.</summary>
+    internal const string LookupContinuityParamDescription = "Omit to use the site's continuity filter. Both (or the other continuity) only when the question itself is about another continuity.";
     internal const string YearParamConvention = "Year sort key: -19 = 19 BBY, 4 = 4 ABY; real-world dates use the CE year (2015).";
 
     const int MaxNamesPerCall = 8;
@@ -69,12 +75,13 @@ public class GraphRAGToolkit
         or qualifier ("Count Dooku" finds Dooku), then prefix and word matches — ties broken by how
         connected the entity is. Pass every name you need in ONE call, then use the pageIds with the
         other tools. A `note` explains any fallback (type ignored, result from another continuity).
+        A Family match also lists `members` — the people to root a family tree on.
         """
     )]
     public async Task<EntitySearchResultDto> SearchEntities(
         [Description("Entity names as the user wrote them, e.g. [\"Count Dooku\", \"Jedi Order\"]. Up to 8.")] List<string> names,
         [Description("Optional entity type to prefer, e.g. Character, CelestialBody, Organization, Battle. Dropped with a note if it matches nothing.")] string? type = null,
-        [Description(ContinuityParamDescription)] string? continuity = null,
+        [Description(LookupContinuityParamDescription)] string? continuity = null,
         [Description("Candidates per name (default 5, max 10).")] int limit = 5
     )
     {
@@ -82,17 +89,38 @@ public class GraphRAGToolkit
         if (distinct.Count == 0)
             return new EntitySearchResultDto([new EntityLookupDto("", [], "No names were provided.")]);
 
-        var scope = _filter.ResolveContinuity(continuity);
+        var scope = _filter.ResolveContinuity(continuity, ContinuityUse.Lookup);
         var realm = _filter.ResolveRealm();
         limit = Math.Clamp(limit, 1, 10);
 
         var resolutions = await Task.WhenAll(distinct.Select(n => _kg.ResolveEntitiesAsync(n, type, scope.Filter, realm, limit)));
+        var lookups = await Task.WhenAll(resolutions.Select(r => ToLookupDtoAsync(r, scope)));
 
-        return new EntitySearchResultDto(resolutions.Select(ToLookupDto).ToList());
+        return new EntitySearchResultDto([.. lookups], scope.PolicyNote);
     }
 
-    static EntityLookupDto ToLookupDto(EntityResolution resolution)
+    /// <summary>How far down a name's candidate list a Family is still treated as "what was asked for".</summary>
+    const int FamilyMemberRank = 2;
+    const int MaxFamilyMembers = 8;
+
+    async Task<EntityLookupDto> ToLookupDtoAsync(EntityResolution resolution, ContinuityScope scope)
     {
+        var notes = resolution.Notes.ToList();
+
+        // A family is not a person: the family-tree renderer is rooted on a Character, so hand
+        // the model the family's people (most connected first) instead of leaving it to guess.
+        List<FamilyMemberDto>? members = null;
+        var family = resolution.Candidates.Take(FamilyMemberRank).FirstOrDefault(r => r.Candidate.Type.Equals(KgNodeTypes.Family, StringComparison.OrdinalIgnoreCase));
+        if (family is not null)
+        {
+            var found = await _kg.GetFamilyMembersAsync(family.Candidate.PageId, scope.Filter ?? AsFilter(family.Candidate.Continuity), MaxFamilyMembers);
+            if (found.Count > 0)
+            {
+                members = found.Select(m => new FamilyMemberDto(m.PageId, m.Name, m.Continuity.ToString(), m.KinshipLinks)).ToList();
+                notes.Add($"'{family.Candidate.Name}' is a Family, not a person. `members` lists its people, most connected first — root a family tree on one of them.");
+            }
+        }
+
         var matches = resolution
             .Candidates.Select(r => new EntityMatchDto(
                 PageId: r.Candidate.PageId,
@@ -103,15 +131,17 @@ public class GraphRAGToolkit
                 About: EntityResolver.Disambiguator(r),
                 StartYear: r.Candidate.StartYear,
                 EndYear: r.Candidate.EndYear,
-                WikiUrl: r.Candidate.WikiUrl
+                WikiUrl: r.Candidate.WikiUrl,
+                Members: ReferenceEquals(r, family) ? members : null
             ))
             .ToList();
 
-        var notes = resolution.Notes.ToList();
         if (matches.Count == 0)
             notes.Add("No entity matched. Check the spelling or try a shorter form of the name.");
         return new EntityLookupDto(resolution.Query, matches, notes.Count > 0 ? string.Join(" ", notes) : null);
     }
+
+    static Continuity? AsFilter(Continuity continuity) => continuity is Continuity.Canon or Continuity.Legends ? continuity : null;
 
     // ── get_entity_details ───────────────────────────────────────────────
 
@@ -126,14 +156,14 @@ public class GraphRAGToolkit
     )]
     public async Task<EntityDetailsResultDto> GetEntityDetails(
         [Description("PageIds of the entities (max 20), e.g. [452890, 452893].")] List<int> entityIds,
-        [Description(ContinuityParamDescription + " Applies to relationshipCounts only.")] string? continuity = null
+        [Description(LookupContinuityParamDescription + " Applies to relationshipCounts only.")] string? continuity = null
     )
     {
         var ids = (entityIds ?? []).Where(id => id > 0).Distinct().Take(MaxIdsPerCall).ToList();
         if (ids.Count == 0)
             return new EntityDetailsResultDto([], "No valid pageIds were provided. Resolve names with search_entities first.");
 
-        var scope = _filter.ResolveContinuity(continuity);
+        var scope = _filter.ResolveContinuity(continuity, ContinuityUse.Lookup);
         var nodesTask = _kg.GetEnrichedNodesAsync(ids);
         var countsTask = _kg.GetRelationshipLabelCountsAsync(ids, scope.Filter);
         await Task.WhenAll(nodesTask, countsTask);
@@ -165,7 +195,7 @@ public class GraphRAGToolkit
 
         var missing = ids.Where(id => !byId.ContainsKey(id)).ToList();
         var note = missing.Count > 0 ? $"No entity with pageId {string.Join(", ", missing)}. PageIds must come from a tool result." : null;
-        return new EntityDetailsResultDto(entities, note);
+        return new EntityDetailsResultDto(entities, scope.WithPolicyNote(note));
     }
 
     static KgTemporalFacetDto ToFacetDto(TemporalFacet f) => new(f.Field, f.Semantic, f.Calendar, f.Year, f.Text);
@@ -224,7 +254,8 @@ public class GraphRAGToolkit
                   masters, ["master_of"] the apprentices, ["child_of"] ancestors, ["followed_by"]
                   what came next.
           network every entity within maxDepth hops (1–3), optionally only via `labels`.
-          path    the shortest connection to `targetEntityId` (maxDepth up to 4), as ordered steps.
+          path    the shortest connection to `targetEntityId` (up to 4 hops) as ordered steps;
+                  `labels` / `viaType` constrain it (viaType="Character": through people only).
         If a filter matches nothing, the tool returns what the entity does have and says so in `note`.
         """
     )]
@@ -238,19 +269,21 @@ public class GraphRAGToolkit
         [Description("network/path: only edges active from this year on. " + YearParamConvention)] int? yearFrom = null,
         [Description("network/path: only edges active up to this year.")] int? yearTo = null,
         [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("direct mode: max neighbours returned (default 40, max 100).")] int limit = 40
+        [Description("direct mode: max neighbours returned (default 40, max 100).")] int limit = 40,
+        [Description("path mode: every step must connect two entities of this type, e.g. Character.")] string? viaType = null
     )
     {
         var scope = _filter.ResolveContinuity(continuity);
         var cleanLabels = MongoSafe.SanitizeAll(labels).Select(l => l.Trim()).Where(l => l.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
-        return (mode ?? ModeDirect).Trim().ToLowerInvariant() switch
+        var result = (mode ?? ModeDirect).Trim().ToLowerInvariant() switch
         {
             ModeLineage => await LineageAsync(entityId, cleanLabels, maxDepth ?? 5, scope),
             ModeNetwork => await NetworkAsync(entityId, cleanLabels, maxDepth ?? 2, yearFrom, yearTo, scope),
-            ModePath => await PathAsync(entityId, targetEntityId, maxDepth ?? 3, yearFrom, yearTo, scope),
+            ModePath => await PathAsync(entityId, targetEntityId, maxDepth ?? 3, yearFrom, yearTo, cleanLabels, viaType, scope),
             _ => await DirectAsync(entityId, cleanLabels, category, limit, scope),
         };
+        return scope.PolicyNote is null ? result : result with { Note = scope.WithPolicyNote(result.Note) };
     }
 
     async Task<RelationshipsDto> DirectAsync(int entityId, List<string> labels, string? category, int limit, ContinuityScope scope)
@@ -413,7 +446,7 @@ public class GraphRAGToolkit
         );
     }
 
-    async Task<RelationshipsDto> PathAsync(int entityId, int? targetEntityId, int maxHops, int? yearFrom, int? yearTo, ContinuityScope scope)
+    async Task<RelationshipsDto> PathAsync(int entityId, int? targetEntityId, int maxHops, int? yearFrom, int? yearTo, List<string> labels, string? viaType, ContinuityScope scope)
     {
         if (targetEntityId is not { } target)
             return new RelationshipsDto(entityId, ModePath, 0, Connected: false, Note: "Path mode needs targetEntityId — the pageId of the entity to connect to.");
@@ -421,34 +454,79 @@ public class GraphRAGToolkit
             return new RelationshipsDto(entityId, ModePath, 0, Connected: true, Path: [], Note: "Both ids are the same entity.");
 
         maxHops = Math.Clamp(maxHops, 1, 4);
-        var (connected, path) = await _kg.FindConnectionsAsync(entityId, target, maxHops, scope.Arg, yearFrom, yearTo);
-        string? note = null;
+        var notes = new List<string>();
 
-        // Self-recovery: a temporal window or continuity filter can hide the only path.
+        string? nodeType = null;
+        if (!string.IsNullOrWhiteSpace(viaType))
+        {
+            var (canonical, typeNote, _) = await _kg.ResolveTypeNameAsync(viaType);
+            if (canonical is null)
+                notes.Add($"{typeNote} viaType ignored.");
+            else
+                nodeType = canonical;
+        }
+        IReadOnlyCollection<string>? pathLabels = labels.Count > 0 ? labels : null;
+        var constrained = pathLabels is not null || nodeType is not null;
+        var constraint = string.Join(
+            " and ",
+            new[] { nodeType is null ? null : $"only {nodeType}-to-{nodeType} steps", pathLabels is null ? null : $"only the labels [{string.Join(", ", pathLabels)}]" }.Where(c => c is not null)
+        );
+
+        var (connected, path) = await _kg.FindConnectionsAsync(entityId, target, maxHops, scope.Arg, yearFrom, yearTo, pathLabels, nodeType);
+
+        // Self-recovery: a temporal window can hide the only path (the constraint is kept).
         if (!connected && (yearFrom is not null || yearTo is not null))
         {
-            (connected, path) = await _kg.FindConnectionsAsync(entityId, target, maxHops, scope.Arg, null, null);
+            (connected, path) = await _kg.FindConnectionsAsync(entityId, target, maxHops, scope.Arg, null, null, pathLabels, nodeType);
             if (connected)
-                note = "No path inside the requested years; this path ignores the year window.";
+                notes.Add("No path inside the requested years; this path ignores the year window.");
         }
+
+        // A constraint that cannot be met is NOT silently dropped: say so, and return the
+        // unconstrained path marked as such so the answer can show what does connect them.
+        if (!connected && constrained)
+        {
+            (connected, path) = await _kg.FindConnectionsAsync(entityId, target, maxHops, scope.Arg, null, null);
+            if (!connected)
+                return new RelationshipsDto(entityId, ModePath, 0, Connected: false, Note: Join(notes, $"No connection within {maxHops} hops, with or without the constraint ({constraint})."));
+
+            var through = path.Skip(1).Select(s => $"{s.fromName} ({s.fromType})").Distinct().ToList();
+            notes.Add(
+                $"No path within {maxHops} hops satisfies the constraint ({constraint}). `path` is the shortest UNCONSTRAINED connection"
+                    + (through.Count > 0 ? $", which passes through {string.Join(", ", through)}" : "")
+                    + " — if you show it, say plainly that it does not meet the constraint."
+            );
+            return new RelationshipsDto(EntityId: entityId, Mode: ModePath, Total: path.Count, Connected: true, Path: path.Select(ToPathStep).ToList(), ConstraintMet: false, Note: Join(notes));
+        }
+
         if (!connected && scope.Filter is not null)
         {
             (connected, path) = await _kg.FindConnectionsAsync(entityId, target, maxHops, null, null, null);
             if (connected)
-                note = $"No {scope.Filter}-only path; this path crosses other continuities — say so if you use it.";
+                notes.Add($"No {scope.Filter}-only path; this path crosses other continuities — say so if you use it.");
         }
 
         if (!connected)
-            return new RelationshipsDto(entityId, ModePath, 0, Connected: false, Note: $"No connection within {maxHops} hops.");
+            return new RelationshipsDto(entityId, ModePath, 0, Connected: false, Note: Join(notes, $"No connection within {maxHops} hops."));
 
         return new RelationshipsDto(
             EntityId: entityId,
             Mode: ModePath,
             Total: path.Count,
             Connected: true,
-            Path: path.Select(s => new PathStepInput(s.from, s.fromName, s.fromType, s.to, s.toName, s.toType, s.label, Truncate(s.evidence, 160))).ToList(),
-            Note: note
+            Path: path.Select(ToPathStep).ToList(),
+            ConstraintMet: constrained ? true : null,
+            Note: Join(notes)
         );
+    }
+
+    static PathStepInput ToPathStep((int from, int to, string label, string evidence, string fromName, string fromType, string toName, string toType) s) =>
+        new(s.from, s.fromName, s.fromType, s.to, s.toName, s.toType, s.label, Truncate(s.evidence, 160));
+
+    static string? Join(List<string> notes, string? extra = null)
+    {
+        var all = extra is null ? notes : [.. notes, extra];
+        return all.Count == 0 ? null : string.Join(" ", all);
     }
 
     /// <summary>Empty-result helper: return the labels the entity actually has so the next call is not a guess.</summary>
@@ -545,7 +623,7 @@ public class GraphRAGToolkit
             if (events.Count > 0)
             {
                 var rows = events.Select(e => new TimeEntityDto(e.pageId, e.name, e.type, Event: new LifecycleEventDto(e.semantic, e.year, e.text, e.calendar))).ToList();
-                return new TimeSearchResultDto(rows, rows.Count, rows.Count == limit ? $"Showing the first {limit} by year; more may exist." : null);
+                return new TimeSearchResultDto(rows, rows.Count, scope.WithPolicyNote(rows.Count == limit ? $"Showing the first {limit} by year; more may exist." : null));
             }
 
             var recorded = await _kg.GetTemporalSemanticsAsync(type, scope.Filter);
@@ -584,7 +662,11 @@ public class GraphRAGToolkit
                 var (_, anyContinuity) = await _kg.FindEntitiesByTimeAsync(type, start, end, null, null, realm, 1);
                 if (anyContinuity > 0)
                 {
-                    notes.Add($"0 matches in {scope.Filter}; {anyContinuity} exist across all continuities (pass continuity=\"Both\" to include them and label them as such).");
+                    notes.Add(
+                        scope.SiteFiltered
+                            ? $"0 matches in {scope.Filter}; {anyContinuity} exist in other continuities, which the site filter excludes — say that, do not list them."
+                            : $"0 matches in {scope.Filter}; {anyContinuity} exist across all continuities (omit continuity to include them and label them as such)."
+                    );
                     emptyExplained = true;
                 }
             }
@@ -598,7 +680,7 @@ public class GraphRAGToolkit
         var result = entities
             .Select(c => new TimeEntityDto(c.PageId, c.Name, c.Type, c.Continuity.ToString(), EntityResolver.FormatYears(c.StartYear, c.EndYear, c.Realm), c.StartYear, c.EndYear, WikiUrl: c.WikiUrl))
             .ToList();
-        return new TimeSearchResultDto(result, total, notes.Count > 0 ? string.Join(" ", notes) : null);
+        return new TimeSearchResultDto(result, total, scope.WithPolicyNote(notes.Count > 0 ? string.Join(" ", notes) : null));
     }
 
     static string ContinuitySuffix(ContinuityScope scope) => scope.Filter is { } c ? $" in {c}" : "";
@@ -637,7 +719,7 @@ public class GraphRAGToolkit
         }
 
         if (results.Count == 0)
-            return new SemanticSearchResultDto(query, [], 0, $"No matching passages{ContinuitySuffix(scope)}.");
+            return new SemanticSearchResultDto(query, [], 0, scope.WithPolicyNote($"No matching passages{ContinuitySuffix(scope)}."));
 
         return new SemanticSearchResultDto(
             Query: query,
@@ -655,7 +737,7 @@ public class GraphRAGToolkit
                 ))
                 .ToList(),
             TotalResults: results.Count,
-            Note: note
+            Note: scope.WithPolicyNote(note)
         );
     }
 

@@ -521,6 +521,38 @@ public class EvalScoringTests
     }
 
     [TestMethod]
+    public void SkillLoads_AreCountedApart_FromDataAndRenderCalls_AndAreNeverEvidence()
+    {
+        // A playbook that happens to mention a pageId and a URL: neither may count as "returned by a tool".
+        const string playbook = "<name>charts</name><instructions>e.g. [Yoda](/graph-explorer/999) https://starwars.fandom.com/wiki/Yoda</instructions>";
+        var turn = new EvalTurn
+        {
+            Prompt = "chart of battle outcomes",
+            Tools = new EvalToolChecks { MaxCalls = 2 },
+        };
+        var score = One(
+            Case(turn),
+            Trace(
+                "See [Yoda](/graph-explorer/999).",
+                Call("load_skill", """{"skillName":"charts"}""", playbook),
+                Call("count_entities", """{"groupBy":"Outcome","entityType":"Battle"}""", """{"rows":[{"label":"Imperial victory","count":301}],"total":301}"""),
+                Call("render_chart", """{"chartType":"Bar","title":"Outcomes"}""", """{"title":"Outcomes","chartType":"Bar"}""")
+            )
+        );
+
+        Assert.AreEqual(2, score.ToolCalls, "data + render; the playbook load is not a data call (the tool budget does not count it either)");
+        Assert.AreEqual(1, score.DataToolCalls);
+        Assert.AreEqual(1, score.SkillLoads);
+        CollectionAssert.AreEqual(new[] { "charts" }, score.SkillsLoaded);
+        CollectionAssert.AreEqual(new[] { "load_skill", "count_entities", "render_chart" }, score.ToolSequence, "the full sequence is still recorded");
+        Assert.AreEqual("kg", score.FirstToolFamily, "the first tool that fetched something, not the playbook load before it");
+        Assert.AreEqual(false, score.OverSoftBudget, "2 calls against a soft budget of 2");
+        Assert.AreEqual(0, score.EmptyResults);
+        Assert.HasCount(1, score.UnverifiedLinks, "an id that only a playbook mentioned is unverified");
+        Assert.AreEqual("skill", EvalScoring.Family(Call("load_skill", "{}", "x")));
+    }
+
+    [TestMethod]
     public void CitedPageIds_ReadIdFieldsAndReferencesButNotOtherNumbers()
     {
         var trace = Trace(

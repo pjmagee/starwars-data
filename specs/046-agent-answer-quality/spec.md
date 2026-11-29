@@ -3,7 +3,7 @@
 **Feature Branch**: `feat/agent-quality`
 **Created**: 2026-11-28
 **Status**: In Progress
-**Related**: [ADR-013](../../eng/adr/013-consolidated-agent-tool-surface.md), [ADR-002](../../eng/adr/002-ai-agent-toolkits.md), [ADR-008](../../eng/adr/008-agent-request-scoped-filter-context.md), [ADR-012](../../eng/adr/012-per-surface-openai-model-and-reasoning-effort-policy.md), [specs/012](../012-ask-agent-prompt-redesign/spec.md), [specs/041](../041-sp-4-page-control-agui-frontend-tools/spec.md), [specs/043](../043-sp4-global-tool-family/spec.md)
+**Related**: [ADR-013](../../eng/adr/013-consolidated-agent-tool-surface.md), [ADR-014](../../eng/adr/014-agent-pre-post-hooks-and-output-guardrails.md), [ADR-015](../../eng/adr/015-agent-core-prompts-and-playbooks.md), [ADR-002](../../eng/adr/002-ai-agent-toolkits.md), [ADR-008](../../eng/adr/008-agent-request-scoped-filter-context.md), [ADR-012](../../eng/adr/012-per-surface-openai-model-and-reasoning-effort-policy.md), [specs/012](../012-ask-agent-prompt-redesign/spec.md), [specs/041](../041-sp-4-page-control-agui-frontend-tools/spec.md), [specs/043](../043-sp4-global-tool-family/spec.md)
 **Evidence**: [research.md](research.md) — audit of origin/main `1cf7bfc80f` (tools, prompts, 149 real turns) + Microsoft Agent Framework 1.28 harness/skills/tool-search research.
 
 ## Problem
@@ -50,4 +50,4 @@ How to run the suite and compare a change with the baseline: [evals.md](evals.md
 | A | FR-1, FR-2 (hooks, guardrails, MCP safety) | — |
 | B | FR-7 (evals, fixture parity, Copilot traces) — **done**: [evals.md](evals.md), baseline in [eval-baseline.md](eval-baseline.md) | — |
 | C | FR-3, FR-4, FR-5 (toolkits, resolver, consolidation, descriptions) — **built on `feat/046-c-tools`**: results in [research.md Part 3](research.md#part-3-track-c-results-2026-11-28), decision in [ADR-013](../../eng/adr/013-consolidated-agent-tool-surface.md) | — |
-| D | FR-6 (prompts, skills, optional tool search spike) | C, B |
+| D | FR-6 (prompts, skills, optional tool search spike) — **built on `feat/046-d-prompts`**: tasks in [tasks.md](tasks.md#track-d--fr-6-prompts-and-playbooks-plus-the-failure-modes-integration-left-open), results in [eval-track-d.md](eval-track-d.md), decisions in [ADR-015](../../eng/adr/015-agent-core-prompts-and-playbooks.md) and the 2026-11-28 amendments to ADR-013 / ADR-014. The tool-search spike was not run. | C, B |

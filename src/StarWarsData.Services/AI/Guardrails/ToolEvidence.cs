@@ -76,19 +76,29 @@ public sealed partial class ToolEvidence
         }
     }
 
-    /// <summary>Seeds the evidence from the conversation the client posted: prior tool results, tool arguments and message text.</summary>
-    public void AddMessages(IEnumerable<ChatMessage> messages)
+    /// <summary>
+    /// Seeds the evidence from the conversation the client posted: prior tool results, tool
+    /// arguments and message text. Calls to a tool matching <paramref name="skipTool"/> are left
+    /// out entirely (skill tools return instructions, which must not count as evidence).
+    /// </summary>
+    public void AddMessages(IEnumerable<ChatMessage> messages, Func<string, bool>? skipTool = null)
     {
-        foreach (var message in messages)
+        var list = messages as IReadOnlyCollection<ChatMessage> ?? [.. messages];
+        var skipped = skipTool is null ? null : list.SelectMany(m => m.Contents).OfType<FunctionCallContent>().Where(c => skipTool(c.Name)).Select(c => c.CallId).ToHashSet(StringComparer.Ordinal);
+
+        foreach (var message in list)
         {
             foreach (var content in message.Contents)
             {
                 switch (content)
                 {
                     case FunctionResultContent result:
-                        AddToolResult(result.Result);
+                        if (skipped?.Contains(result.CallId) != true)
+                            AddToolResult(result.Result);
                         break;
-                    case FunctionCallContent { Arguments: { } args }:
+                    case FunctionCallContent { Arguments: { } args } call:
+                        if (skipped?.Contains(call.CallId) == true)
+                            break;
                         foreach (var value in args.Values)
                             AddToolResult(value);
                         break;

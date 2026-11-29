@@ -76,6 +76,15 @@ public abstract class RenderDescriptor
     [JsonPropertyName("disclaimer")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Disclaimer { get; set; }
+
+    /// <summary>
+    /// What the server changed about the model's render arguments (an ignored continuity
+    /// argument, category names moved to the right parameter, categories folded into "Other").
+    /// For the model and for traces — the Ask page does not display it. Null when nothing changed.
+    /// </summary>
+    [JsonPropertyName("note")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Note { get; set; }
 }
 
 [Description("Table component configuration — the frontend fetches paginated data from the API")]

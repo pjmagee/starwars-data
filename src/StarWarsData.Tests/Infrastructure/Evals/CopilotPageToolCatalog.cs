@@ -35,7 +35,7 @@ public static class CopilotPageToolCatalog
     static IReadOnlyList<AIFunction> GalaxyMap(PageToolScript s) =>
         [
             AIFunctionFactory.Create(
-                (int pageId, string? name) => s.Invoke("galaxy_map_navigate", ("pageId", pageId), ("name", name)),
+                (int pageId, string? name = null) => s.Invoke("galaxy_map_navigate", ("pageId", pageId), ("name", name)),
                 name: "galaxy_map_navigate",
                 description: "Centre the galaxy map on a System, CelestialBody (planet/moon), Sector, Region, or TradeRoute. Provide the entity's pageId (look it up first via search_entities) and optionally its display name for the confirmation message. Use this when the user asks you to take them to, show, or navigate to a place on the map — do not just describe it in prose."
             ),
@@ -73,7 +73,7 @@ public static class CopilotPageToolCatalog
             ),
             AIFunctionFactory.Create(() => s.Invoke("galaxy_map_close_details"), name: "galaxy_map_close_details", description: "Close the right-hand details panel."),
             AIFunctionFactory.Create(
-                (bool? fullscreen) => s.Invoke("galaxy_map_toggle_fullscreen", ("fullscreen", fullscreen)),
+                (bool? fullscreen = null) => s.Invoke("galaxy_map_toggle_fullscreen", ("fullscreen", fullscreen)),
                 name: "galaxy_map_toggle_fullscreen",
                 description: "Enter or exit fullscreen for the galaxy map. Optional arg 'fullscreen' (true/false); omit to toggle."
             ),
@@ -88,7 +88,7 @@ public static class CopilotPageToolCatalog
                 description: "Filter the Timeline mode's event overlay by lens (Battles, Politics, Trade, etc.) or 'All' to clear. Auto-switches to Timeline mode first if needed. Arg: lens (name)."
             ),
             AIFunctionFactory.Create(
-                (bool playing, int? fromYear) => s.Invoke("galaxy_map_play_timeline", ("playing", playing), ("fromYear", fromYear)),
+                (bool playing, int? fromYear = null) => s.Invoke("galaxy_map_play_timeline", ("playing", playing), ("fromYear", fromYear)),
                 name: "galaxy_map_play_timeline",
                 description: "Start or pause the Timeline mode's per-year autoplay. Args: playing (true/false), optional fromYear (int) to jump first."
             ),
@@ -102,7 +102,16 @@ public static class CopilotPageToolCatalog
                 description: "Switch between the 'nodes' (entities) and 'edges' (relationship labels) tabs. Arg: tab ('nodes' or 'edges')."
             ),
             AIFunctionFactory.Create(
-                (string? search, string? type, string? relationship, string? semantic, string? calendar, int? yearFrom, int? yearTo, bool? temporalOnly) =>
+                (
+                    string? search = null,
+                    string? type = null,
+                    string? relationship = null,
+                    string? semantic = null,
+                    string? calendar = null,
+                    int? yearFrom = null,
+                    int? yearTo = null,
+                    bool? temporalOnly = null
+                ) =>
                     s.Invoke(
                         "knowledge_graph_set_node_filters",
                         ("search", search),
@@ -118,7 +127,7 @@ public static class CopilotPageToolCatalog
                 description: "Apply any combination of Nodes-tab filters. All args optional; pass only what should change. search: text matched against entity names. type: entity type (e.g. 'Starship', 'Character', 'Battle') — resolved by substring. relationship: edge label (e.g. 'affiliated_with', 'destroyed') — resolved by substring. semantic: temporal dimension ('lifespan', 'conflict', 'construction', 'creation', 'institutional', 'publication', 'usage'). calendar: 'galactic' (in-universe BBY/ABY), 'real' (real-world year), or empty for both. yearFrom / yearTo: SIGNED years — negative = BBY, positive = ABY in galactic mode; absolute in real/all. temporalOnly: when true, only nodes with temporal data are returned. Pass an empty string to clear an individual text filter."
             ),
             AIFunctionFactory.Create(
-                (string? search, string? fromType, string? toType, long? minCount) =>
+                (string? search = null, string? fromType = null, string? toType = null, long? minCount = null) =>
                     s.Invoke("knowledge_graph_set_edge_filters", ("search", search), ("fromType", fromType), ("toType", toType), ("minCount", minCount)),
                 name: "knowledge_graph_set_edge_filters",
                 description: "Apply any combination of Edges-tab filters (relationship-label statistics). search: substring of the label name. fromType / toType: entity types on either side of the relationship (resolved by substring). minCount: hide labels with fewer than this many edges. Pass an empty string to clear an individual text filter."
@@ -129,17 +138,17 @@ public static class CopilotPageToolCatalog
                 description: "Reset every filter on both the Nodes and Edges tabs to its default."
             ),
             AIFunctionFactory.Create(
-                (int? limit) => s.Invoke("knowledge_graph_list_nodes", ("limit", limit)),
+                (int? limit = null) => s.Invoke("knowledge_graph_list_nodes", ("limit", limit)),
                 name: "knowledge_graph_list_nodes",
                 description: "Read the first page of nodes matching the current Nodes-tab filters. Each line includes the pageId, name, type, continuity, and temporal range. Use this to find the right node by reading the list and picking the one that matches the user's phrasing. Optional 'limit' caps the output (default 20, max 50)."
             ),
             AIFunctionFactory.Create(
-                (int? limit) => s.Invoke("knowledge_graph_list_edges", ("limit", limit)),
+                (int? limit = null) => s.Invoke("knowledge_graph_list_edges", ("limit", limit)),
                 name: "knowledge_graph_list_edges",
                 description: "Read the most common relationship labels matching the current Edges-tab filters. Each line includes the label, edge count, and dominant from/to entity types. Optional 'limit' caps the output (default 20, max 50)."
             ),
             AIFunctionFactory.Create(
-                (int pageId, string? name) => s.Invoke("knowledge_graph_open_node", ("pageId", pageId), ("name", name)),
+                (int pageId, string? name = null) => s.Invoke("knowledge_graph_open_node", ("pageId", pageId), ("name", name)),
                 name: "knowledge_graph_open_node",
                 description: "Navigate to a node's detail page by pageId. Get the pageId from knowledge_graph_list_nodes. Optional 'name' is used in the confirmation message."
             ),
@@ -158,7 +167,7 @@ public static class CopilotPageToolCatalog
                 description: "List every available era and its year range on the Star Wars tab. CALL THIS ONLY when you don't already know the era names the user mentioned. Do not call it every turn."
             ),
             AIFunctionFactory.Create(
-                (string? fromEra, string? toEra) => s.Invoke("timeline_set_eras", ("fromEra", fromEra), ("toEra", toEra)),
+                (string? fromEra = null, string? toEra = null) => s.Invoke("timeline_set_eras", ("fromEra", fromEra), ("toEra", toEra)),
                 name: "timeline_set_eras",
                 description: "Set the era range (From / To inclusive) on the Star Wars tab, then reload events. Args: fromEra (string, optional) and toEra (string, optional). Pass both null to clear. Use the user's era phrasing — e.g. 'Republic Era', 'High Republic Era', 'Imperial Era'. If you don't already know what's valid, call timeline_list_eras first."
             ),
@@ -175,7 +184,7 @@ public static class CopilotPageToolCatalog
             AIFunctionFactory.Create(
                 (int pageId) => s.Invoke("timeline_select_event", ("pageId", pageId)),
                 name: "timeline_select_event",
-                description: "Focus a specific event on the active timeline by its KG pageId. Scrolls it into view, outlines it, and updates the SUBJECT envelope so follow-up questions resolve against that event. Arg: pageId (int). The event must already be loaded (run timeline_set_categories / timeline_set_eras first if not)."
+                description: "Open (focus) a specific event on the active timeline by its KG pageId. Scrolls it into view, outlines it, and updates the SUBJECT envelope so follow-up questions resolve against that event. Arg: pageId (int). Call it directly; if the event is not in the loaded slice the reply names the filters to set (timeline_set_categories / timeline_set_eras) before calling it again."
             ),
         ];
 
@@ -207,7 +216,8 @@ public static class CopilotPageToolCatalog
     public static IReadOnlyList<AIFunction> Global(PageToolScript s) =>
         [
             AIFunctionFactory.Create(
-                (int? pageId, string? title, CancellationToken cancellationToken) => Task.FromResult(s.Invoke(Sp4OpenWookieepediaArticle, ("pageId", pageId), ("title", title))),
+                (int? pageId = null, string? title = null, CancellationToken cancellationToken = default) =>
+                    Task.FromResult(s.Invoke(Sp4OpenWookieepediaArticle, ("pageId", pageId), ("title", title))),
                 Sp4OpenWookieepediaArticle,
                 Sp4OpenWookieepediaArticleDescription,
                 serializerOptions: WebOptions

@@ -1249,7 +1249,7 @@ else
         );
 
         var open = Microsoft.Extensions.AI.AIFunctionFactory.Create(
-            (int pageId, string? name) =>
+            (int pageId, string? name = null) =>
             {
                 Navigation.NavigateTo($"/character-timelines/{pageId}");
                 var display = string.IsNullOrWhiteSpace(name) ? $"pageId {pageId}" : name!;
@@ -1303,7 +1303,7 @@ else
         );
 
         var listEvents = Microsoft.Extensions.AI.AIFunctionFactory.Create(
-            (string? eventType, int? limit) =>
+            (string? eventType = null, int? limit = null) =>
             {
                 if (_timeline is null || _timeline.Events.Count == 0)
                     return "No timeline loaded — open a character first via character_timelines_open.";

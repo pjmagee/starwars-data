@@ -36,6 +36,7 @@ Useful knobs (all environment variables; full list in the XML doc on [`GoldenSet
 | `EVAL_MODEL`, `EVAL_REASONING_EFFORT`, `EVAL_SERVICE_TIER`, `EVAL_EVALUATOR_MODEL` | As in ADR-012; applied to the hosted ApiService as `Settings` overrides. |
 | `EVAL_MCP` | `off` (do not start the sidecar), or the URL of an already-running MongoDB MCP server. `EVAL_REQUIRE_MCP=1` makes a missing sidecar fatal. |
 | `EVAL_MONGO_READ_TOOLS=1` | Turn `Settings.AgentMongoReadToolsEnabled` on for the run, to measure the guarded `find` / `aggregate` / `count` tools (ADR-014 "Revisit when"). Needs the sidecar. |
+| `EVAL_PLAYBOOKS` | `inline`, `skills` or `off`: how both agents get their playbooks for the run ([ADR-015](../../eng/adr/015-agent-core-prompts-and-playbooks.md)). `EVAL_ASK_PLAYBOOKS` / `EVAL_COPILOT_PLAYBOOKS` set one agent. Default: the `Settings` defaults. |
 
 Fast inner loop while changing one thing:
 
@@ -132,7 +133,9 @@ Scoring is pure and unit-tested ([`EvalScoring`](../../src/StarWarsData.Tests/In
 
 | Metric | Definition |
 | --- | --- |
-| Tool calls / turn | Server-side calls, data and render. Comparable with the `chat.sessions` statistics in research.md. Client-side page tools are counted separately. The maximum is reported next to the agents' hard budgets (Ask 15, Copilot 10). |
+| Tool calls / turn | Server-side calls, data and render. Comparable with the `chat.sessions` statistics in research.md. Client-side page tools are counted separately. The maximum is reported next to the agents' hard budgets (Ask 15, Copilot 10). A call a hook refused (`"blocked": true`) still counts: the model made it. Playbook loads (`load_skill`) do not: they return instructions, and the server's tool budget does not count them either. |
+| Playbook loads | Share of turns that called `load_skill`, and per turn which playbooks (`skillsLoaded`). Zero in `Inline` mode. Their cost is in the next row, in tokens and in latency. |
+| Model calls / turn | Agent model round trips per turn (the topic classifier is not included). The number that latency and input tokens follow; a playbook load costs one, and so did the empty reply after a render before a render ended the turn. |
 | Empty-result turns | Turns with at least one data tool result that found nothing (`ToolResultHeuristics.IsEmpty`, shared with production traces). A result is judged by its row list (`results[].matches`, `pages`, `rows`, `entities`), not by the suggestions attached to it; a repeated-call wrapper is judged by the result it repeats. A tool that recovered by itself (ADR-013 section 4) returned data and is not empty. |
 | Correct entity on first lookup | Of the lookups for an expected entity (any data tool call whose arguments mention one of its terms, so the metric survives tool renames), the share whose first call returned an acceptable pageId. "Ranked first" additionally requires it to be the first pageId in that result. `search_entities` resolves several names per call and returns one ranked group per name; an entity is judged on its own group. |
 | Render when expected | Render-required turns in which an acceptable `render_*` tool put a descriptor on the page. A render the server short-circuited (`"blocked": true`: duplicate render, unverified entity id, bad arguments) does not count. No presentation fallback is applied; a render produced by the server's one corrective follow-up (ADR-014) does count, and is reported under *Guardrail interventions*. |
@@ -149,7 +152,7 @@ Scoring is pure and unit-tested ([`EvalScoring`](../../src/StarWarsData.Tests/In
 
 Known limits: answer checks are substring matches, so they catch a missing fact but not a wrong one; that is what the judge is for. The mislabeled-link check is a heuristic. Scripted page tools return the page's success strings, not real page state.
 
-**Environment limit: no vector index on `starwars-dev`.** `search.chunks` holds the article chunks (about 808k) but the dev database has no `chunks_vector_index` (checked 2026-11-28: `listSearchIndexes` is empty, and `$vectorSearch` with a stored chunk's own vector returns nothing), so `semantic_search` returns "No matching passages" for every query. That is true for the baseline and for every run since, so comparisons stay fair, but it inflates the absolute empty-result rate and the call count on why/how questions (the model retries, then falls back to `keyword_search`). `summary.md` lists empty results by tool so this share can be read off; build the index on dev (ETL phase 4) and re-baseline to get a true number.
+**Environment: the vector index on `starwars-dev`.** Until 2026-11-28 the dev database had no `chunks_vector_index` on `search.chunks`, so `semantic_search` returned "No matching passages" for every query. The baseline of record ([eval-baseline.md](eval-baseline.md)) and the first integration run were taken in that state: their empty-result rate (33 % / 31 %) and their call counts on why/how questions are inflated by it. The index now exists (created with `ArticleChunkingService.CreateVectorIndexAsync`, the same definition as production, 808,042 chunks, READY). Run `integration-abc-vec` re-measured the integration code on the fixed index and is the like-for-like reference for anything after it ([eval-track-d.md](eval-track-d.md)). Check `db.getCollection("search.chunks").getSearchIndexes()` before trusting an empty-result number on a restored snapshot.
 
 ## Copilot trace persistence
 

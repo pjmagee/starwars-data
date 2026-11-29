@@ -37,6 +37,8 @@ public sealed class AgentTurnState
     readonly List<string> _calls = [];
     readonly HashSet<string> _renderToolsUsed = new(StringComparer.Ordinal);
     readonly HashSet<string> _renderToolsSucceeded = new(StringComparer.Ordinal);
+    readonly HashSet<string> _renderCorrections = new(StringComparer.Ordinal);
+    readonly List<string> _skillCalls = [];
     int _toolCallCount;
     int _leakRetries;
     int _renderFollowUps;
@@ -100,6 +102,62 @@ public sealed class AgentTurnState
             _calls.Add(name);
             return ++_toolCallCount;
         }
+    }
+
+    /// <summary>
+    /// Records a skill (playbook) load. Kept apart from <see cref="RegisterToolCall"/>: loading
+    /// instructions is not a data call, so it neither spends the tool-call budget nor makes a
+    /// render expected.
+    /// </summary>
+    public void RegisterSkillCall(string name)
+    {
+        lock (_gate)
+            _skillCalls.Add(name);
+    }
+
+    /// <summary>Skill tool calls made this turn, in order.</summary>
+    public IReadOnlyList<string> SkillCalls
+    {
+        get
+        {
+            lock (_gate)
+                return [.. _skillCalls];
+        }
+    }
+
+    /// <summary>
+    /// Claims the single "your render arguments cannot be drawn — fix them" correction a render
+    /// tool gets per turn; false once it is spent (a second bad call ends the turn as before).
+    /// </summary>
+    public bool TryUseRenderCorrection(string name)
+    {
+        lock (_gate)
+            return _renderCorrections.Add(name);
+    }
+
+    readonly Dictionary<string, int> _callsByTool = new(StringComparer.Ordinal);
+
+    /// <summary>Counts a call of <paramref name="name"/> that is about to execute and returns how many this turn has now made.</summary>
+    public int CountCallOf(string name)
+    {
+        lock (_gate)
+            return _callsByTool[name] = _callsByTool.GetValueOrDefault(name) + 1;
+    }
+
+    readonly Dictionary<string, int> _emptyResultsByTool = new(StringComparer.Ordinal);
+
+    /// <summary>Records an empty result of <paramref name="name"/>.</summary>
+    public void CountEmptyResultOf(string name)
+    {
+        lock (_gate)
+            _emptyResultsByTool[name] = _emptyResultsByTool.GetValueOrDefault(name) + 1;
+    }
+
+    /// <summary>Empty results <paramref name="name"/> has returned this turn.</summary>
+    public int EmptyResultsOf(string name)
+    {
+        lock (_gate)
+            return _emptyResultsByTool.GetValueOrDefault(name);
     }
 
     /// <summary>Marks a render tool as used; false when it was already used this turn (duplicate render).</summary>

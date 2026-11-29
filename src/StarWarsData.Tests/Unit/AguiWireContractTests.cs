@@ -17,6 +17,7 @@ using StarWarsData.Frontend.Services;
 using StarWarsData.Models.Entities;
 using StarWarsData.Services;
 using StarWarsData.Services.AI;
+using StarWarsData.Services.AI.Agents;
 using StarWarsData.Services.AI.Guardrails;
 using StarWarsData.Services.AI.RequestContext;
 
@@ -622,6 +623,215 @@ public class AguiWireContractTests
         }
     }
 
+    // ---------------------------------------------------------------------
+    // 8. Agent Skills (playbooks) over the wire — spec 046 FR-6
+    // ---------------------------------------------------------------------
+
+    /// <summary>
+    /// <c>load_skill</c> is a server tool added by <c>AgentSkillsProvider</c>, not one of ours: it
+    /// returns a plain (non-JSON) string and, by default, asks for approval. This is the full
+    /// round trip the browser makes — load a playbook, call a data tool, answer — and then the
+    /// second turn with that history re-posted, which is where a wire mismatch has bitten before
+    /// (specs/041). The skills tools must cross as ordinary paired tool calls: no approval
+    /// request, no unparseable result, nothing a page-control (client) tool could trip over.
+    /// </summary>
+    [TestMethod]
+    [DataRow(AgentPlaybooks.Ask)]
+    [DataRow(AgentPlaybooks.Copilot)]
+    public async Task LoadSkill_RoundTrip_CrossesTheWire_AndTheHistoryReplaysOnTheNextTurn(string agentName)
+    {
+        var skillName = AgentPlaybooks.For(agentName)[0].Name;
+        // The real search_entities result shape: one ranked group per name.
+        var search = AIFunctionFactory.Create(
+            (string query) =>
+                new
+                {
+                    results = new[]
+                    {
+                        new
+                        {
+                            name = query,
+                            matches = new[]
+                            {
+                                new
+                                {
+                                    pageId = 100,
+                                    name = "Yoda",
+                                    type = "Character",
+                                    continuity = "Canon",
+                                },
+                            },
+                        },
+                    },
+                },
+            "search_entities",
+            "Search."
+        );
+        var model = new ScriptedChatClient(
+            (call, _, _) =>
+                call switch
+                {
+                    0 => Call("call_skill", AgentSkillsProvider.LoadSkillToolName, new Dictionary<string, object?> { ["skillName"] = skillName }),
+                    1 => Call("call_search", "search_entities", new Dictionary<string, object?> { ["query"] = "Yoda" }),
+                    2 => Text("[Yoda](/graph-explorer/100) it is."),
+                    _ => Text("Turn two."),
+                }
+        );
+        await using var host = await AguiTestHost.StartAsync(model, serverTools: [search], contextProviders: [AgentPlaybooks.CreateSkillsProvider(agentName)!]);
+        var client = host.CreateAguiClient();
+        var history = new List<ChatMessage> { new(ChatRole.User, "[CONTINUITY: Both] who is Yoda?") };
+
+        var turn1 = await CollectAsync(client, history, null, Ct);
+
+        Assert.AreEqual(3, model.Calls.Count, "skill load, data call, answer — one request, no approval pause");
+        Assert.AreEqual(1, host.RequestCount, "an approval request would have ended the response and needed a second POST the browser never sends");
+        Assert.Contains("[Yoda](/graph-explorer/100) it is.", turn1.Text);
+
+        // What the model was offered: load_skill only (no resource / script tools), with the playbook list in the instructions.
+        var offered = model.Options[0]!.Tools!.Select(t => t.Name).ToList();
+        CollectionAssert.Contains(offered, AgentSkillsProvider.LoadSkillToolName);
+        CollectionAssert.DoesNotContain(offered, AgentSkillsProvider.ReadSkillResourceToolName);
+        CollectionAssert.DoesNotContain(offered, AgentSkillsProvider.RunSkillScriptToolName);
+        StringAssert.Contains(model.Options[0]!.Instructions, $"<name>{skillName}</name>");
+
+        // On the wire: a paired call + result; the result is JSON text holding the playbook as a string.
+        var contents = turn1.Messages.SelectMany(m => m.Contents).ToList();
+        Assert.IsTrue(contents.OfType<FunctionCallContent>().Any(f => f.CallId == "call_skill" && f.Name == AgentSkillsProvider.LoadSkillToolName));
+        var skillResult = contents.OfType<FunctionResultContent>().Single(f => f.CallId == "call_skill");
+        Assert.IsInstanceOfType<string>(skillResult.Result, "wire contract: tool results arrive as JSON text");
+        StringAssert.Contains(DecodeJsonText(skillResult.Result), AgentPlaybooks.For(agentName)[0].Instructions[..60]);
+
+        // The model saw the playbook before its next step.
+        var seenByModel = model.Calls[1].SelectMany(m => m.Contents).OfType<FunctionResultContent>().Single(f => f.CallId == "call_skill");
+        StringAssert.Contains(ResultAsString(seenByModel.Result), "<instructions>");
+
+        // Second turn: the re-posted history (skill call + result included) is fully paired and accepted.
+        history.AddRange(turn1.Messages);
+        history.Add(new ChatMessage(ChatRole.User, "[CONTINUITY: Both] and where was he born?"));
+        var turn2 = await CollectAsync(client, history, null, Ct);
+
+        Assert.Contains("Turn two.", turn2.Text);
+        var replayed = model.Calls[^1].SelectMany(m => m.Contents).ToList();
+        var fcc = replayed.OfType<FunctionCallContent>().Select(f => f.CallId).ToHashSet();
+        var frc = replayed.OfType<FunctionResultContent>().Select(f => f.CallId).ToHashSet();
+        Assert.IsTrue(fcc.SetEquals(frc), $"unpaired tool calls in turn-2 history: FCC=[{string.Join(",", fcc)}] FRC=[{string.Join(",", frc)}]");
+        Assert.Contains("call_skill", fcc);
+
+        // …and the follow-up note tells the model the playbook and the entity are already there.
+        var note = model.Calls[^1].Last(m => m.Role == ChatRole.System).Text;
+        StringAssert.Contains(note, "Yoda = pageId 100");
+        StringAssert.Contains(note, skillName);
+    }
+
+    /// <summary>
+    /// A playbook load in the same model step as a page-control (client) tool call and a server
+    /// data call: the mixed batch must stay paired (see scenario 3b), i.e. the skill tool behaves
+    /// like any other server tool next to an approval-wrapped client tool.
+    /// </summary>
+    [TestMethod]
+    public async Task LoadSkill_InTheSameStepAsAClientTool_AllCallsPaired()
+    {
+        var skillName = AgentPlaybooks.For(AgentPlaybooks.Copilot).Single(p => p.Name == "page-control").Name;
+        var clientTool = AIFunctionFactory.Create((int pageId) => $"centred on {pageId}", "galaxy_map_navigate", "Navigate the map.");
+        var model = new ScriptedChatClient(
+            (call, _, _) =>
+                call == 0
+                    ?
+                    [
+                        new(ChatRole.Assistant, [new FunctionCallContent("call_skill", AgentSkillsProvider.LoadSkillToolName, new Dictionary<string, object?> { ["skillName"] = skillName })])
+                        {
+                            MessageId = "msg_mixed",
+                        },
+                        new(ChatRole.Assistant, [new FunctionCallContent("call_nav", "galaxy_map_navigate", new Dictionary<string, object?> { ["pageId"] = 4321 })])
+                        {
+                            MessageId = "msg_mixed",
+                            FinishReason = ChatFinishReason.ToolCalls,
+                        },
+                    ]
+                    : Text("Centred the map on Tatooine.")
+        );
+        await using var host = await AguiTestHost.StartAsync(model, contextProviders: [AgentPlaybooks.CreateSkillsProvider(AgentPlaybooks.Copilot)!]);
+        var client = new ChatClientBuilder(host.CreateAguiClient()).UseFunctionInvocation().Build();
+
+        var response = await CollectAsync(
+            client,
+            [new(ChatRole.User, "[CONTINUITY: Both][PAGE: galaxy-map][SUBJECT: Planet #4321 \"Tatooine\"] take me there")],
+            new ChatOptions { Tools = [clientTool] },
+            Ct
+        );
+
+        Assert.Contains("Centred the map on Tatooine.", response.Text);
+        var last = model.Calls[^1].SelectMany(m => m.Contents).ToList();
+        var fcc = last.OfType<FunctionCallContent>().Select(f => f.CallId).ToHashSet();
+        var frc = last.OfType<FunctionResultContent>().Select(f => f.CallId).ToHashSet();
+        Assert.IsTrue(fcc.SetEquals(frc), $"unpaired tool calls: FCC=[{string.Join(",", fcc)}] FRC=[{string.Join(",", frc)}]");
+        CollectionAssert.AreEquivalent(new[] { "call_skill", "call_nav" }, fcc.ToList());
+        StringAssert.Contains(ResultAsString(last.OfType<FunctionResultContent>().Single(f => f.CallId == "call_nav").Result), "centred on 4321", "the browser ran the page tool");
+    }
+
+    // ---------------------------------------------------------------------
+    // 9. A page tool called with bad arguments — the turn must survive
+    // ---------------------------------------------------------------------
+
+    /// <summary>
+    /// Seen in the browser (spec 046 Track D): the model called <c>timeline_select_event</c>
+    /// without <c>pageId</c>, argument binding threw inside the client-side tool loop, and the
+    /// whole Copilot turn ended in "Unexpected error". With the Frontend's <see cref="PageToolGuard"/>
+    /// the failure is an ordinary tool result: it crosses the wire, the model corrects the call,
+    /// and the page action runs once with the right argument.
+    /// </summary>
+    [TestMethod]
+    [DataRow(true, DisplayName = "guarded (as CopilotSidebar wires it): the model corrects the call")]
+    [DataRow(false, DisplayName = "unguarded: a bare 'function failed', repeated until the turn dies")]
+    public async Task ClientTool_MissingRequiredArgument_IsCorrectable_WhenGuarded(bool guarded)
+    {
+        var selected = new ConcurrentBag<int>();
+        var selectEvent = AIFunctionFactory.Create(
+            (int pageId) =>
+            {
+                selected.Add(pageId);
+                return $"Focused the event with pageId {pageId}.";
+            },
+            "timeline_select_event",
+            "Focus an event."
+        );
+        var model = new ScriptedChatClient(
+            (call, msgs, _) =>
+                // A model that is told what is wrong fixes the call; one that only sees "function failed" repeats it.
+                msgs.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Any(r => ResultAsString(r.Result).Contains("pageId (integer, required)"))
+                    ? call == 1
+                        ? Call("call_good", "timeline_select_event", new Dictionary<string, object?> { ["pageId"] = 452305 })
+                        : Text("Focused the Battle of Yavin on the timeline.")
+                    : Call($"call_bad{call}", "timeline_select_event") // no pageId
+        );
+        await using var host = await AguiTestHost.StartAsync(model);
+        var client = new ChatClientBuilder(host.CreateAguiClient()).UseFunctionInvocation().Build();
+        IList<AITool> tools = guarded ? PageToolGuard.Wrap([selectEvent]) : [selectEvent];
+        var messages = new List<ChatMessage> { new(ChatRole.User, "[CONTINUITY: Canon][PAGE: timeline] open the Battle of Yavin") };
+
+        if (!guarded)
+        {
+            // The client-side tool loop tolerates a few consecutive failures (each one a bare
+            // "Error: Function failed." the model cannot act on), then lets the exception out:
+            // CopilotSidebar shows "Unexpected error" and the turn is lost.
+            await Assert.ThrowsAsync<ArgumentException>(() => CollectAsync(client, messages, new ChatOptions { Tools = tools }, Ct));
+            Assert.IsEmpty(selected);
+            return;
+        }
+
+        var response = await CollectAsync(client, messages, new ChatOptions { Tools = tools }, Ct);
+
+        Assert.Contains("Focused the Battle of Yavin", response.Text);
+        CollectionAssert.AreEqual(new[] { 452305 }, selected.ToArray(), "the page action ran once, with the corrected argument");
+
+        // The guard must be invisible on the wire: the server is told about the tool, with its schema.
+        var declared = model.Options[0]!.Tools!.Single(t => t.Name == "timeline_select_event");
+        StringAssert.Contains(((AIFunctionDeclaration)declared).JsonSchema.GetRawText(), "pageId", "the wrapped tool's declaration reaches the model on the first request");
+        var corrective = model.Calls[1].SelectMany(m => m.Contents).OfType<FunctionResultContent>().Single(f => f.CallId == "call_bad0");
+        StringAssert.Contains(ResultAsString(corrective.Result), "timeline_select_event did not run");
+        StringAssert.Contains(ResultAsString(corrective.Result), "pageId (integer, required)");
+    }
+
     // =====================================================================
     // Helpers
     // =====================================================================
@@ -741,7 +951,13 @@ public class AguiWireContractTests
         public CurrentRequestContext? LastRequestContext { get; private set; }
         public int RequestCount => _requestCount;
 
-        public static async Task<AguiTestHost> StartAsync(IChatClient model, IList<AITool>? serverTools = null, bool rateLimit = false, AgentGuardrailOptions? guardrails = null)
+        public static async Task<AguiTestHost> StartAsync(
+            IChatClient model,
+            IList<AITool>? serverTools = null,
+            bool rateLimit = false,
+            AgentGuardrailOptions? guardrails = null,
+            IEnumerable<AIContextProvider>? contextProviders = null
+        )
         {
             // Production runs the hooks on both agents; default to the Copilot policy (streamed text).
             guardrails ??= AgentGuardrailOptions.Copilot;
@@ -758,6 +974,7 @@ public class AguiWireContractTests
             // ChatClientAgent(as-is) → agent middleware (guardrail hooks, then tool-call budget).
             var defaults = new StarWarsData.Models.SettingsOptions();
             var chatClient = new ChatClientBuilder(model)
+                .UseAgentPlaybookTools()
                 .UseFunctionInvocation(configure: c => c.AllowConcurrentInvocation = true)
                 .UseOutputGuardrails(guardrails, NullLogger.Instance)
                 .Use(inner => new ReasoningEffortChatClient(inner, defaults.AskReasoningEffort, httpContextAccessor, defaults.MaxRequestReasoningEffort))
@@ -767,6 +984,7 @@ public class AguiWireContractTests
                 {
                     ChatOptions = new ChatOptions { Instructions = "test", Tools = serverTools ?? [] },
                     UseProvidedChatClientAsIs = true,
+                    AIContextProviders = contextProviders,
                 }
             );
             // Mirror CopilotAgent's function-level middleware (guardrail omitted: needs OpenAI).

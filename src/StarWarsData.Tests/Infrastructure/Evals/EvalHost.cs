@@ -147,6 +147,23 @@ public sealed class EvalHost : IAsyncDisposable
             overrides["Settings:AgentMongoReadToolsEnabled"] = "true";
             notes.Add("EVAL_MONGO_READ_TOOLS=1 overrides Settings.AgentMongoReadToolsEnabled (production default: false)");
         }
+        // Spec 046 FR-6: how each agent gets its playbooks. EVAL_PLAYBOOKS sets both agents;
+        // EVAL_ASK_PLAYBOOKS / EVAL_COPILOT_PLAYBOOKS set one. Values: skills | inline | off.
+        var defaults = new SettingsOptions();
+        foreach (
+            var (variable, setting, productionDefault) in new[]
+            {
+                ("EVAL_ASK_PLAYBOOKS", "AskPlaybookMode", defaults.AskPlaybookMode),
+                ("EVAL_COPILOT_PLAYBOOKS", "CopilotPlaybookMode", defaults.CopilotPlaybookMode),
+            }
+        )
+        {
+            if ((Env(variable) ?? Env("EVAL_PLAYBOOKS")) is not { } mode)
+                continue;
+            overrides[$"Settings:{setting}"] = mode;
+            if (!mode.Equals(productionDefault, StringComparison.OrdinalIgnoreCase))
+                notes.Add($"{(Env(variable) is null ? "EVAL_PLAYBOOKS" : variable)}={mode} overrides Settings.{setting} (production default: {productionDefault})");
+        }
         if (Env("EVAL_MODEL") is { } model)
         {
             overrides["Settings:OpenAiModel"] = model;

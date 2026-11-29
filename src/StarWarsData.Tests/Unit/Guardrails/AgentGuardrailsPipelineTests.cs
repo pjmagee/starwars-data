@@ -5,7 +5,9 @@ using System.Text.Json;
 using Microsoft.Agents.AI;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Logging.Abstractions;
+using StarWarsData.Models.Queries;
 using StarWarsData.Services;
+using StarWarsData.Services.AI.Agents;
 using StarWarsData.Services.AI.Guardrails;
 
 namespace StarWarsData.Tests.Unit.Guardrails;
@@ -719,23 +721,597 @@ public class AgentGuardrailsPipelineTests
         Assert.IsTrue(seen.All(s => ReferenceEquals(s, turn)), "every pull of the inner stream must see the turn");
     }
 
+    // ── h2. Per-tool call limit ─────────────────────────────────────────
+
+    [TestMethod]
+    public async Task PerTurnCallLimit_ThirdSemanticSearch_IsNotRun_AndTheModelIsToldToAnswer()
+    {
+        var executed = 0;
+        var semantic = AIFunctionFactory.Create(
+            (string query) =>
+            {
+                Interlocked.Increment(ref executed);
+                return new
+                {
+                    results = new[]
+                    {
+                        new
+                        {
+                            pageId = 7,
+                            title = "Order 66",
+                            text = query,
+                        },
+                    },
+                };
+            },
+            ToolNames.GraphRAG.SemanticSearch,
+            "Passages."
+        );
+        var other = AIFunctionFactory.Create((int n) => $"r{n}", "lookup", "Lookup.");
+        // Five reworded queries (so the repeat cache does not apply), one per step, then a lookup.
+        var model = new ScriptedModel(
+            (call, _, _) =>
+                call < 5 ? Call($"s{call}", ToolNames.GraphRAG.SemanticSearch, new() { ["query"] = $"why did the Jedi miss Palpatine, attempt {call}" })
+                : call == 5 ? Call("l", "lookup", new() { ["n"] = 1 })
+                : Text("answer")
+        );
+        var metrics = new GuardrailMetrics();
+        var options = Options();
+
+        var run = await RunAsync(BuildAgent(model, options, [semantic, other]), "why did the Jedi miss Palpatine?");
+
+        Assert.AreEqual(2, executed, "the default limit for semantic_search is 2 per turn");
+        var refused = run.Results.Where(r => r.CallId.StartsWith('s')).Skip(2).Select(r => JsonDocument.Parse(Raw(r.Result)).RootElement).ToList();
+        Assert.AreEqual(3, refused.Count);
+        Assert.IsTrue(refused.All(r => r.GetProperty("blocked").GetBoolean()));
+        StringAssert.Contains(refused[0].GetProperty("message").GetString(), "Answer from the results you already have");
+        Assert.AreEqual("r1", Raw(run.Results.Single(r => r.CallId == "l").Result).Trim('"'), "other tools are unaffected");
+        Assert.AreEqual(3, metrics.Count(options.AgentName, GuardrailTelemetry.Names.ToolBudget, "per_tool_limit"));
+        Assert.AreEqual("answer", run.Text);
+    }
+
+    // ── h3. Step cap and empty-result streak: the turn must still answer ─
+
+    /// <summary>
+    /// Found by the golden set (track D): a model that makes ONE call per step reached the tool
+    /// loop's step cap (12) before the call budget (15); the loop stopped and the page showed
+    /// nothing. With the cap known to the budget, data calls are refused one step early and the
+    /// last step is the answer.
+    /// </summary>
+    [TestMethod]
+    [DataRow(false, DisplayName = "cap unknown to the budget: tool results, no answer (the bug)")]
+    [DataRow(true, DisplayName = "cap honoured: refused one step early, the last step answers")]
+    public async Task StepCap_OneCallPerStep_StillEndsWithAnAnswer(bool honourIterationLimit)
+    {
+        var executed = 0;
+        var lookup = AIFunctionFactory.Create(
+            (int n) =>
+            {
+                Interlocked.Increment(ref executed);
+                return new { rows = new[] { new { label = "x", count = n + 1 } } };
+            },
+            "lookup",
+            "Lookup."
+        );
+        var render = AIFunctionFactory.Create((string title) => new { title }, "render_markdown", "Render.");
+        // Keeps fetching, one call per step, until a result tells it the turn is out of steps.
+        var model = new ScriptedModel(
+            (call, msgs, _) =>
+                msgs.SelectMany(m => m.Contents).OfType<FunctionResultContent>().Any(r => Raw(r.Result).Contains("out of steps"))
+                    ? Call("r", "render_markdown", new() { ["title"] = "Answer" })
+                    : Call($"c{call}", "lookup", new() { ["n"] = call })
+        );
+        var metrics = new GuardrailMetrics();
+        var options = Options(AssistantTextMode.Buffered, expectRender: true, endTurnAfterRender: true);
+
+        var run = await RunAsync(BuildAgent(model, options, [lookup, render], softWarnAt: 20, hardLimit: 30, honourIterationLimit: honourIterationLimit), "go");
+
+        var rendered = run.Results.Any(r => r.CallId == "r" && Raw(r.Result).Contains("Answer"));
+        if (!honourIterationLimit)
+        {
+            Assert.IsFalse(rendered, "without the fix the loop runs out of steps mid-research");
+            Assert.AreEqual(12, executed);
+            return;
+        }
+
+        Assert.IsTrue(rendered, "the answer render ran in the last step");
+        Assert.AreEqual(10, executed, "steps 1–10 fetch, step 11 is refused, step 12 answers");
+        Assert.AreEqual(1, metrics.Count(options.AgentName, GuardrailTelemetry.Names.ToolBudget, "iteration_limit"));
+    }
+
+    [TestMethod]
+    public async Task EmptyResultStreak_FourthGuessIsRefused_OtherToolsAndNonEmptyResultsAreNot()
+    {
+        var counted = 0;
+        // count_entities-shaped: empty unless grouped by "species".
+        var count = AIFunctionFactory.Create(
+            (string groupBy) =>
+            {
+                Interlocked.Increment(ref counted);
+                return groupBy == "species"
+                    ? (object)new { rows = new[] { new { label = "Human", count = 12 } }, total = 12 }
+                    : new
+                    {
+                        rows = Array.Empty<object>(),
+                        total = 0,
+                        note = "No Character has that property.",
+                        suggestions = new[] { "relationships: species (10518)" },
+                    };
+            },
+            ToolNames.KGAnalytics.CountEntities,
+            "Count."
+        );
+        var lookup = AIFunctionFactory.Create((int n) => $"r{n}", "lookup", "Lookup.");
+        string[] guesses = ["race", "kind", "people", "ethnicity", "species"];
+        var model = new ScriptedModel(
+            (call, _, _) =>
+                call < 5 ? Call($"c{call}", ToolNames.KGAnalytics.CountEntities, new() { ["groupBy"] = guesses[call] })
+                : call == 5 ? Call("l", "lookup", new() { ["n"] = 1 })
+                : Text("answer")
+        );
+        var metrics = new GuardrailMetrics();
+        var options = Options();
+
+        var run = await RunAsync(BuildAgent(model, options, [count, lookup]), "species of the Jedi");
+
+        Assert.AreEqual(3, counted, "three empty results, then the tool is closed for the turn — even for the guess that would have worked");
+        var refused = JsonDocument.Parse(Raw(run.Results.Single(r => r.CallId == "c3").Result)).RootElement;
+        Assert.IsTrue(refused.GetProperty("blocked").GetBoolean());
+        StringAssert.Contains(refused.GetProperty("message").GetString(), "returned nothing 3 times");
+        StringAssert.Contains(Raw(run.Results.Single(r => r.CallId == "l").Result), "r1", "another tool is unaffected");
+        Assert.AreEqual(2, metrics.Count(options.AgentName, GuardrailTelemetry.Names.ToolBudget, "empty_streak"));
+        Assert.AreEqual("answer", run.Text);
+    }
+
+    [TestMethod]
+    public async Task EmptyResultStreak_DoesNotCountResultsThatCarryData()
+    {
+        var count = AIFunctionFactory.Create((string groupBy) => new { rows = new[] { new { label = groupBy, count = 1 } }, total = 1 }, ToolNames.KGAnalytics.CountEntities, "Count.");
+        var model = new ScriptedModel((call, _, _) => call < 6 ? Call($"c{call}", ToolNames.KGAnalytics.CountEntities, new() { ["groupBy"] = $"g{call}" }) : Text("answer"));
+
+        var run = await RunAsync(BuildAgent(model, Options(), [count]), "many counts");
+
+        Assert.IsFalse(run.Results.Any(r => Raw(r.Result).Contains("\"blocked\"")), "six successful aggregations are legitimate");
+    }
+
+    // ── i. Playbooks (Agent Skills): instructions, not data ─────────────
+
+    static AgentSkillsProvider TestSkills() => AgentPlaybooks.CreateSkillsProvider(AgentPlaybooks.Ask)!;
+
+    static Dictionary<string, object?> Skill(string name) => new() { ["skillName"] = name };
+
+    [TestMethod]
+    public async Task Skills_AreAdvertisedInThePrompt_AndOnlyLoadSkillIsOffered()
+    {
+        var model = new ScriptedModel((_, _, _) => Text("hi"));
+        var lookup = AIFunctionFactory.Create((int n) => $"r{n}", "lookup", "Lookup.");
+
+        await RunAsync(BuildAgent(model, Options(), [lookup], contextProviders: [TestSkills()]), "hello");
+
+        var options = model.Options[0]!;
+        CollectionAssert.AreEquivalent(
+            new[] { "lookup", AgentSkillsProvider.LoadSkillToolName },
+            options.Tools!.Select(t => t.Name).ToList(),
+            "no playbook has resources or scripts, so those two skill tools are hidden"
+        );
+        StringAssert.Contains(options.Instructions, "PLAYBOOKS");
+        foreach (var playbook in AgentPlaybooks.For(AgentPlaybooks.Ask))
+        {
+            StringAssert.Contains(options.Instructions, $"<name>{playbook.Name}</name>");
+            Assert.IsFalse(options.Instructions!.Contains(playbook.Instructions[..40]), "only the name and description are in the prompt; the body is loaded on demand");
+        }
+        Assert.IsFalse(options.Instructions!.Contains("run_skill_script"), "the default skills prompt (resources, scripts) is replaced by ours");
+    }
+
+    [TestMethod]
+    public async Task LoadSkill_ReturnsThePlaybook_WithoutApproval_AndIsNotATurnEnder()
+    {
+        var model = new ScriptedModel((call, _, _) => call == 0 ? Call("s1", AgentSkillsProvider.LoadSkillToolName, Skill("charts")) : Text("done"));
+
+        var run = await RunAsync(BuildAgent(model, Options(), [], contextProviders: [TestSkills()]), "chart please");
+
+        var result = run.Results.Single(r => r.CallId == "s1");
+        StringAssert.Contains(Raw(result.Result), "count_entities", "the charts playbook body came back");
+        Assert.IsFalse(run.Updates.SelectMany(u => u.Contents).Any(c => c.GetType().Name.Contains("Approval")), "an approval request would hang the AG-UI turn: the browser cannot answer it");
+        Assert.AreEqual(2, model.Calls.Count, "the model continues after loading");
+        Assert.AreEqual("done", run.Text);
+    }
+
+    [TestMethod]
+    public async Task LoadSkill_IsNotCountedAgainstTheToolBudget_AndNeverRefused()
+    {
+        var invoked = 0;
+        var lookup = AIFunctionFactory.Create(
+            (int n) =>
+            {
+                Interlocked.Increment(ref invoked);
+                return $"r{n}";
+            },
+            "lookup",
+            "Lookup."
+        );
+        // Three playbook loads, then data calls up to a hard limit of 2.
+        var names = AgentPlaybooks.For(AgentPlaybooks.Ask).Select(p => p.Name).Take(3).ToList();
+        var model = new ScriptedModel(
+            (call, _, _) =>
+                call < 3 ? Call($"s{call}", AgentSkillsProvider.LoadSkillToolName, Skill(names[call]))
+                : call < 5 ? Call($"c{call}", "lookup", new() { ["n"] = call })
+                : Text("answer")
+        );
+        var metrics = new GuardrailMetrics();
+        var options = Options();
+
+        var run = await RunAsync(BuildAgent(model, options, [lookup], softWarnAt: 1, hardLimit: 2, contextProviders: [TestSkills()]), "go");
+
+        Assert.AreEqual(2, invoked, "both data calls ran: three skill loads did not spend the budget of 2");
+        Assert.IsFalse(run.Results.Any(r => Raw(r.Result).Contains("budget exceeded")));
+        Assert.AreEqual("answer", run.Text);
+        Assert.AreEqual(3, metrics.Count(options.AgentName, GuardrailTelemetry.Names.Skill, "loaded"));
+    }
+
+    [TestMethod]
+    public async Task LoadSkill_Twice_InOneTurn_IsAnsweredWithAPointer_NotTheTextAgain()
+    {
+        var model = new ScriptedModel((call, _, _) => call < 2 ? Call($"s{call}", AgentSkillsProvider.LoadSkillToolName, Skill("charts")) : Text("done"));
+        var metrics = new GuardrailMetrics();
+        var options = Options();
+
+        var run = await RunAsync(BuildAgent(model, options, [], contextProviders: [TestSkills()]), "chart");
+
+        StringAssert.Contains(Raw(run.Results[0].Result), "count_entities");
+        var second = Raw(run.Results[1].Result);
+        StringAssert.Contains(second, "already loaded");
+        Assert.IsFalse(second.Contains("count_entities"), "the playbook is not repeated");
+        Assert.AreEqual(1, metrics.Count(options.AgentName, GuardrailTelemetry.Names.RepeatCall, "skill_already_loaded"));
+    }
+
+    [TestMethod]
+    public async Task SkillText_IsNeverLinkEvidence_NowOrOnALaterTurn()
+    {
+        // A skill whose text mentions a pageId and a wiki URL. Neither may become "returned by a tool".
+        var skill = new AgentInlineSkill("demo", "Demo skill.", "Example: [Yoda](/graph-explorer/452890), see https://starwars.fandom.com/wiki/Yoda");
+        var provider = new AgentSkillsProvider([skill], new AgentSkillsProviderOptions { DisableLoadSkillApproval = true }, null);
+        const string answer = "See [Yoda](/graph-explorer/452890) and [Yoda](https://starwars.fandom.com/wiki/Yoda).";
+        var model = new ScriptedModel((call, _, _) => call == 0 ? Call("s1", AgentSkillsProvider.LoadSkillToolName, Skill("demo")) : Text(answer));
+
+        // The question must not name the entity itself: a wiki link for a title the USER typed is accepted by design.
+        var run = await RunAsync(BuildAgent(model, Options(), [], contextProviders: [provider]), "who is the old green master?");
+
+        Assert.AreEqual("See Yoda and Yoda.", run.Text, "ids and URLs that only a playbook mentioned are unverified");
+
+        // Second turn: the client re-posts the skill call and its result as history.
+        var history = new List<ChatMessage>
+        {
+            new(ChatRole.User, "who is the old green master?"),
+            new(ChatRole.Assistant, [new FunctionCallContent("s1", AgentSkillsProvider.LoadSkillToolName, Skill("demo"))]),
+            new(ChatRole.Tool, [new FunctionResultContent("s1", Raw(run.Results[0].Result))]),
+            new(ChatRole.Assistant, "I could not verify that."),
+            new(ChatRole.User, "again?"),
+        };
+        var replay = await RunAsync(BuildAgent(new ScriptedModel((_, _, _) => Text(answer)), Options(), [], contextProviders: [provider]), history);
+
+        Assert.AreEqual("See Yoda and Yoda.", replay.Text, "replayed playbook text is not evidence either");
+    }
+
+    [TestMethod]
+    public async Task LoadSkill_DoesNotMakeARenderExpected()
+    {
+        // Ask-style agent: a turn that only loaded a playbook and then answered in text is still a
+        // conversational turn — loading instructions is not "a data tool was called".
+        var renderTools = new ComponentToolkit().AsAIFunctions(JsonSerializerOptions.Web);
+        var model = new ScriptedModel((call, _, _) => call == 0 ? Call("s1", AgentSkillsProvider.LoadSkillToolName, Skill("charts")) : Text("Ask me for a chart of anything."));
+
+        var run = await RunAsync(BuildAgent(model, Options(AssistantTextMode.Buffered, expectRender: true), [.. renderTools], contextProviders: [TestSkills()]), "[PREFER: auto] what can you do?");
+
+        Assert.AreEqual(2, model.Calls.Count, "no corrective render follow-up");
+        Assert.AreEqual("Ask me for a chart of anything.", run.Text);
+    }
+
+    // ── j. A render ends the turn (Ask) ─────────────────────────────────
+
+    [TestMethod]
+    public async Task EndTurnAfterRender_NoModelCallAfterTheRender_AndNoRecapRender()
+    {
+        var search = AIFunctionFactory.Create((string query) => new[] { new { pageId = 100, name = "Yoda" } }, "search_entities", "Search.");
+        var renderTools = new ComponentToolkit().AsAIFunctions(JsonSerializerOptions.Web);
+        var model = new ScriptedModel(
+            (call, _, _) =>
+                call switch
+                {
+                    0 => Call("c0", "search_entities", new() { ["query"] = "Yoda" }),
+                    1 => Call(
+                        "g",
+                        ToolNames.Component.RenderGraph,
+                        new()
+                        {
+                            ["rootEntityId"] = 100,
+                            ["rootEntityName"] = "Yoda",
+                            ["title"] = "Yoda",
+                            ["labels"] = JsonSerializer.SerializeToElement(new[] { "master_of" }),
+                        }
+                    ),
+                    // What the model used to do next: recap the graph in markdown.
+                    _ => Call("m", ToolNames.Component.RenderMarkdown, new() { ["title"] = "Recap", ["sections"] = JsonSerializer.SerializeToElement(new[] { new { heading = "h", content = "c" } }) }),
+                }
+        );
+
+        var run = await RunAsync(BuildAgent(model, Options(AssistantTextMode.Buffered, expectRender: true, endTurnAfterRender: true), [search, .. renderTools]), "[PREFER: graph] yoda");
+
+        Assert.AreEqual(2, model.Calls.Count, "the render is the answer: no third model call, so no recap and no empty closing reply");
+        Assert.IsTrue(run.Results.Any(r => r.CallId == "g"));
+        Assert.IsFalse(run.Results.Any(r => r.CallId == "m"));
+    }
+
+    [TestMethod]
+    public async Task EndTurnAfterRender_TwoRendersIssuedTogether_BothRun()
+    {
+        var renderTools = new ComponentToolkit().AsAIFunctions(JsonSerializerOptions.Web);
+        var model = new ScriptedModel(
+            (call, _, _) =>
+                call == 0
+                    ? Calls([
+                        ("a", ToolNames.Component.RenderAurebesh, new() { ["title"] = "A", ["text"] = "hello" }),
+                        ("m", ToolNames.Component.RenderMarkdown, new() { ["title"] = "M", ["sections"] = JsonSerializer.SerializeToElement(new[] { new { heading = "h", content = "c" } }) }),
+                    ])
+                    : Text("")
+        );
+
+        var run = await RunAsync(
+            BuildAgent(model, Options(AssistantTextMode.Buffered, expectRender: true, endTurnAfterRender: true), [.. renderTools]),
+            "[PREFER: auto] write hello in aurebesh and explain"
+        );
+
+        Assert.AreEqual(1, model.Calls.Count);
+        Assert.AreEqual(2, run.Results.Count(r => !Raw(r.Result).Contains("\"blocked\"")), "renders issued in the same step are one answer");
+    }
+
+    [TestMethod]
+    public async Task EndTurnAfterRender_ABlockedRenderDoesNotEndTheTurn()
+    {
+        // render_graph on an id no tool returned is rejected (ADR-014); the model must get to correct it.
+        var search = AIFunctionFactory.Create((string query) => new[] { new { pageId = 100, name = "Yoda" } }, "search_entities", "Search.");
+        var renderTools = new ComponentToolkit().AsAIFunctions(JsonSerializerOptions.Web);
+        Dictionary<string, object?> Graph(int id) =>
+            new()
+            {
+                ["rootEntityId"] = id,
+                ["rootEntityName"] = "Yoda",
+                ["title"] = "Yoda",
+                ["labels"] = JsonSerializer.SerializeToElement(new[] { "master_of" }),
+            };
+        var model = new ScriptedModel(
+            (call, _, _) =>
+                call switch
+                {
+                    0 => Call("bad", ToolNames.Component.RenderGraph, Graph(999)),
+                    1 => Call("c1", "search_entities", new() { ["query"] = "Yoda" }),
+                    _ => Call("good", ToolNames.Component.RenderGraph, Graph(100)),
+                }
+        );
+
+        var run = await RunAsync(BuildAgent(model, Options(AssistantTextMode.Buffered, expectRender: true, endTurnAfterRender: true), [search, .. renderTools]), "[PREFER: graph] yoda");
+
+        Assert.AreEqual(3, model.Calls.Count, "rejected render → lookup → corrected render, which ends the turn");
+        StringAssert.Contains(Raw(run.Results.Single(r => r.CallId == "bad").Result), "\"blocked\":true");
+        Assert.AreEqual(100, JsonDocument.Parse(Raw(run.Results.Single(r => r.CallId == "good").Result)).RootElement.GetProperty("rootEntityId").GetInt32());
+    }
+
+    // ── k. Render arguments the model can fix: one corrected call ───────
+
+    [TestMethod]
+    public async Task RenderArgumentError_GetsOneCorrectedCall_ThenRenders()
+    {
+        var renderTools = new ComponentToolkit().AsAIFunctions(JsonSerializerOptions.Web);
+        var series = JsonSerializer.SerializeToElement(new[] { new { name = "Battles", data = new[] { 3, 2 } } });
+        var model = new ScriptedModel(
+            (call, _, _) =>
+                call switch
+                {
+                    // No category names at all: nothing to draw the values against.
+                    0 => Call(
+                        "bad",
+                        ToolNames.Component.RenderChart,
+                        new()
+                        {
+                            ["chartType"] = "Bar",
+                            ["title"] = "t",
+                            ["series"] = series,
+                        }
+                    ),
+                    _ => Call(
+                        "good",
+                        ToolNames.Component.RenderChart,
+                        new()
+                        {
+                            ["chartType"] = "Bar",
+                            ["title"] = "t",
+                            ["series"] = series,
+                            ["xAxisLabels"] = JsonSerializer.SerializeToElement(new[] { "A", "B" }),
+                        }
+                    ),
+                }
+        );
+        var metrics = new GuardrailMetrics();
+        var options = Options(AssistantTextMode.Buffered, expectRender: true, endTurnAfterRender: true);
+
+        var run = await RunAsync(BuildAgent(model, options, [.. renderTools]), "[PREFER: chart] battles");
+
+        var rejected = JsonDocument.Parse(Raw(run.Results.Single(r => r.CallId == "bad").Result)).RootElement;
+        Assert.IsTrue(rejected.GetProperty("blocked").GetBoolean(), "the page must not draw an empty chart from the rejected call");
+        StringAssert.Contains(rejected.GetProperty("message").GetString(), "xAxisLabels", "the message names the exact fix");
+        var chart = JsonSerializer.Deserialize<ChartDescriptor>(Raw(run.Results.Single(r => r.CallId == "good").Result), JsonSerializerOptions.Web)!;
+        CollectionAssert.AreEqual(new[] { "A", "B" }, chart.XAxisLabels, "the corrected call is not blocked as a duplicate render");
+        Assert.AreEqual(2, model.Calls.Count);
+        Assert.AreEqual(1, metrics.Count(options.AgentName, GuardrailTelemetry.Names.ToolBudget, "render_rejected"));
+    }
+
+    [TestMethod]
+    public async Task RenderArgumentError_Twice_EndsTheTurn_RatherThanLooping()
+    {
+        var renderTools = new ComponentToolkit().AsAIFunctions(JsonSerializerOptions.Web);
+        var model = new ScriptedModel((call, _, _) => Call($"bad{call}", ToolNames.Component.RenderChart, new() { ["chartType"] = "Bar", ["title"] = "t" }));
+
+        var run = await RunAsync(BuildAgent(model, Options(AssistantTextMode.Buffered, expectRender: true, endTurnAfterRender: true), [.. renderTools]), "[PREFER: chart] battles");
+
+        Assert.AreEqual(2, model.Calls.Count, "one correction per render tool per turn");
+        Assert.IsTrue(run.Results.All(r => Raw(r.Result).Contains("\"blocked\":true")));
+    }
+
+    // ── l. Follow-up turns carry what the conversation already resolved ──
+
+    static List<ChatMessage> YodaHistory(string followUp) =>
+        [
+            new(ChatRole.User, "[CONTINUITY: Both] [PREFER: auto] who is Yoda?"),
+            new(
+                ChatRole.Assistant,
+                [new FunctionCallContent("h1", ToolNames.GraphRAG.SearchEntities, new Dictionary<string, object?> { ["names"] = JsonSerializer.SerializeToElement(new[] { "Yoda" }) })]
+            ),
+            // As AG-UI replays it: a string holding JSON text.
+            new(
+                ChatRole.Tool,
+                [
+                    new FunctionResultContent(
+                        "h1",
+                        """{"results":[{"name":"Yoda","matches":[{"pageId":452890,"name":"Yoda","type":"Character","continuity":"Canon"},{"pageId":331,"name":"Yoda/Legends","type":"Character","continuity":"Legends"}]}]}"""
+                    ),
+                ]
+            ),
+            new(ChatRole.Assistant, [new FunctionCallContent("h2", AgentSkillsProvider.LoadSkillToolName, Skill("charts"))]),
+            new(ChatRole.Tool, [new FunctionResultContent("h2", "<name>charts</name>")]),
+            new(ChatRole.User, followUp),
+        ];
+
+    [TestMethod]
+    public async Task FollowUpTurn_GetsAContextNote_WithTheResolvedEntities_AfterTheQuestion()
+    {
+        var model = new ScriptedModel((_, _, _) => Text("ok"));
+        var metrics = new GuardrailMetrics();
+        var options = Options();
+
+        await RunAsync(BuildAgent(model, options, []), YodaHistory("[CONTINUITY: Both] [PREFER: auto] where was he born?"));
+
+        var seen = model.Calls[0];
+        var note = seen[^1];
+        Assert.AreEqual(ChatRole.System, note.Role, "the note follows the new question, where the model reads it last");
+        StringAssert.Contains(note.Text, "Yoda = pageId 452890 (Character, Canon)");
+        Assert.IsFalse(note.Text.Contains("331"), "only what each name resolved TO (the top match), not every candidate");
+        StringAssert.Contains(note.Text, "Do not call search_entities for it again");
+        StringAssert.Contains(note.Text, "Playbooks already loaded earlier");
+        StringAssert.Contains(note.Text, "charts");
+        Assert.AreEqual(1, metrics.Count(options.AgentName, GuardrailTelemetry.Names.Input, "context_note"));
+    }
+
+    [TestMethod]
+    public void ContextNote_DropsEntitiesOfTheOtherContinuity_WhenTheSiteFilterChanged()
+    {
+        // Turn 1 ran unfiltered and resolved the Canon Yoda; the user then switched the site to Legends.
+        var note = ConversationHints.Build(YodaHistory("[CONTINUITY: Legends] [PREFER: auto] where was he born?"));
+
+        Assert.IsFalse(note!.Contains("452890"), "a Canon pageId under a Legends filter would take the answer out of the filter by id");
+        StringAssert.Contains(note, "Playbooks already loaded", "what is not continuity-bound is still carried");
+
+        StringAssert.Contains(ConversationHints.Build(YodaHistory("[CONTINUITY: Canon] [PREFER: auto] where was he born?")), "Yoda = pageId 452890");
+        StringAssert.Contains(ConversationHints.Build(YodaHistory("[CONTINUITY: Both] [PREFER: auto] where was he born?")), "Yoda = pageId 452890");
+    }
+
+    [TestMethod]
+    public async Task FirstTurn_HasNoContextNote()
+    {
+        var model = new ScriptedModel((_, _, _) => Text("ok"));
+
+        await RunAsync(BuildAgent(model, Options(), []), "[CONTINUITY: Both] [PREFER: auto] who is Yoda?");
+
+        Assert.IsFalse(model.Calls[0].Any(m => m.Role == ChatRole.System), "nothing to carry over on a first turn");
+    }
+
+    [TestMethod]
+    public void ConversationHints_ReadEntitiesFromSearchDetailsAndRenderRoots_MostRecentLast()
+    {
+        var history = YodaHistory("next");
+        history.InsertRange(
+            history.Count - 1,
+            [
+                new ChatMessage(
+                    ChatRole.Assistant,
+                    [new FunctionCallContent("h3", ToolNames.GraphRAG.GetEntityDetails, new Dictionary<string, object?> { ["entityIds"] = JsonSerializer.SerializeToElement(new[] { 452390 }) })]
+                ),
+                new ChatMessage(
+                    ChatRole.Tool,
+                    [
+                        new FunctionResultContent(
+                            "h3",
+                            JsonSerializer.SerializeToElement(
+                                new
+                                {
+                                    entities = new[]
+                                    {
+                                        new
+                                        {
+                                            pageId = 452390,
+                                            name = "Anakin Skywalker",
+                                            type = "Character",
+                                            continuity = "Canon",
+                                        },
+                                    },
+                                }
+                            )
+                        ),
+                    ]
+                ),
+                new ChatMessage(
+                    ChatRole.Assistant,
+                    [
+                        new FunctionCallContent(
+                            "h4",
+                            ToolNames.Component.RenderFamilyTree,
+                            new Dictionary<string, object?>
+                            {
+                                ["rootEntityId"] = 452217,
+                                ["rootEntityName"] = "Luke Skywalker",
+                                ["title"] = "t",
+                            }
+                        ),
+                    ]
+                ),
+                new ChatMessage(ChatRole.Tool, [new FunctionResultContent("h4", "{}")]),
+            ]
+        );
+
+        var (entities, skills) = ConversationHints.Read(history);
+
+        CollectionAssert.AreEqual(new long[] { 452890, 452390, 452217 }, entities.Select(e => e.PageId).ToList());
+        Assert.AreEqual("Luke Skywalker", entities[^1].Name);
+        CollectionAssert.AreEqual(new[] { "charts" }, skills);
+        Assert.IsNull(ConversationHints.Build([new ChatMessage(ChatRole.User, "hello")]));
+    }
+
     // =====================================================================
     // Kit
     // =====================================================================
 
     /// <summary>Options with a unique agent name so metric assertions are isolated from parallel test classes.</summary>
-    static AgentGuardrailOptions Options(AssistantTextMode mode = AssistantTextMode.Streamed, bool expectRender = false) =>
+    static AgentGuardrailOptions Options(AssistantTextMode mode = AssistantTextMode.Streamed, bool expectRender = false, bool endTurnAfterRender = false) =>
         new()
         {
             AgentName = "test-" + Guid.NewGuid().ToString("N"),
             TextMode = mode,
             ExpectRender = expectRender,
+            EndTurnAfterRender = endTurnAfterRender,
         };
 
     /// <summary>Same layering as AskAIAgent / CopilotAgent Build().</summary>
-    static AIAgent BuildAgent(IChatClient model, AgentGuardrailOptions options, IList<AITool> tools, int softWarnAt = 10, int hardLimit = 15)
+    static AIAgent BuildAgent(
+        IChatClient model,
+        AgentGuardrailOptions options,
+        IList<AITool> tools,
+        int softWarnAt = 10,
+        int hardLimit = 15,
+        IEnumerable<AIContextProvider>? contextProviders = null,
+        bool honourIterationLimit = false
+    )
     {
         var chatClient = new ChatClientBuilder(model)
+            .UseAgentPlaybookTools()
             .UseFunctionInvocation(configure: c =>
             {
                 c.MaximumIterationsPerRequest = 12;
@@ -750,11 +1326,12 @@ public class AgentGuardrailsPipelineTests
                 {
                     ChatOptions = new ChatOptions { Instructions = "test", Tools = tools },
                     UseProvidedChatClientAsIs = true,
+                    AIContextProviders = contextProviders,
                 }
             )
             .AsBuilder()
             .UseAgentGuardrails(options, NullLogger.Instance)
-            .UseToolCallBudget(softWarnAt, hardLimit, NullLogger.Instance)
+            .UseToolCallBudget(softWarnAt, hardLimit, NullLogger.Instance, iterationLimit: honourIterationLimit ? 12 : null)
             .Build();
     }
 

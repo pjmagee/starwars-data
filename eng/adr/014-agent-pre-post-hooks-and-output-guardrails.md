@@ -120,3 +120,62 @@ Every hook reports through `GuardrailTelemetry.Record`: the counter `starwars.gu
 - A concrete question class appears that the typed toolkits cannot answer and guarded `aggregate` can — turn `AgentMongoReadToolsEnabled` on behind an eval; if none appears by the time the tool surface is consolidated, delete the MCP tools and the sidecar.
 - Tools start returning explicit provenance (which collection each fact came from) — replace the tool-name heuristic for the raw-pages disclaimer.
 - M.E.AI exposes an allowed-tools tool mode — use it for the render follow-up instead of swapping the tool list, to keep the prompt cache.
+
+## Amendment — 2026-11-28: a render ends the turn, corrective render calls, playbook loads, follow-up context
+
+Spec 046 Track D. Code: `AgentGuardrailsMiddleware`, `ToolCallBudgetMiddleware`, `ConversationHints`, `AgentGuardrailOptions`; tests `AgentGuardrailsPipelineTests` (sections h2–l) and `AguiWireContractTests` sections 8–9.
+
+### Why
+
+The integrated golden-set run left four behaviours that prose had not fixed: 13 turns rendered twice (a markdown recap after a graph) and 5–7 % had a second call to the same render tool blocked; a render with unusable arguments ended the turn with nothing on the page; 33 of 36 follow-up turns searched again for an entity whose pageId was already in the conversation; and `semantic_search` was re-queried up to six times in one turn. Agent Skills ([ADR-015](015-agent-core-prompts-and-playbooks.md)) also add a tool the hooks had to learn about.
+
+### Change 1: a render that reached the page ends the turn (`EndTurnAfterRender`, Ask)
+
+When a render tool produced a descriptor, the tool loop is terminated after that iteration. On the Ask page the render is the answer; the model call that followed it produced an empty reply or a redundant second render. Renders issued together in one step all run. A render that was rejected (unverified entity id, bad arguments) does not end the turn. This removes one model call from every Ask turn and makes "one render, then stop" a property of the pipeline. The earlier text in Decision 4 ("different render tools can be combined") now reads: in the same step.
+
+### Change 2: one corrected call for a render the model can fix
+
+A render tool that throws `RenderArgumentException` (a chart with no category names or no data, a graph with no labels) returns its message as a `blocked` result, is released from the duplicate-render guard, and the loop continues: the model gets ONE corrected call to that tool per turn (`tool_budget:render_rejected`). A second failure ends the turn as before. Other render exceptions keep the existing behaviour.
+
+### Change 3: playbook loads are not data calls
+
+`load_skill` (and the other Agent Skills tools) return instructions. They are not counted against the tool-call budget and never refused by it, they do not make a render "expected", their text is never added to `ToolEvidence` (neither when returned nor when replayed in a later turn's history), and a second load of the same skill in a turn is answered with a pointer instead of the text (`repeat_call:skill_already_loaded`). Each load is recorded as `skill:loaded`.
+
+### Change 4: follow-up turns are told what is already resolved
+
+`ConversationHints` reads the turns before the latest user message: the top match of every `search_entities` lookup, the entities `get_entity_details` returned, the root entities of earlier renders and the playbooks already loaded. `PrepareTurn` appends one system note after the new question listing them (at most 12 entities) and saying to use those pageIds directly. The note is built only from earlier tool results, is never stored in the conversation, and is skipped on a first turn (`input:context_note`). `AgentGuardrailOptions.CarryConversationContext` turns it off.
+
+### Change 5: per-tool call limit
+
+`AgentGuardrailOptions.PerTurnCallLimits` (default `semantic_search: 2`). A call past the limit is not executed and returns a `blocked` result telling the model to answer from what it has (`tool_budget:per_tool_limit`). It is for tools where another call cannot add information; it is not a general budget.
+
+### Change 6: the step cap ends with an answer, and an empty-result streak ends the guessing
+
+Both found by the golden set on this branch, in the same case: a model that made one `count_entities` guess per step reached the tool loop's step cap (`MaximumIterationsPerRequest`, Ask 12) before the call budget (15). The loop simply stopped and the page showed nothing.
+
+- **Step cap.** `UseToolCallBudget(…, iterationLimit)` is given the loop's cap (one constant per agent, `MaxToolLoopIterations`). Data calls are refused from the step before the last ("This turn is out of steps… answer now"), so the last step is the answer; render tools are never refused (`tool_budget:iteration_limit`). It is the hard-limit rule from the Consequences section, triggered by steps instead of calls.
+- **Empty-result streak.** `AgentGuardrailOptions.MaxEmptyResultsPerTool` (default 3). Once a tool has returned three empty results in a turn (`ToolResultHeuristics.IsEmpty`, the same test the traces and evals use), further calls to it are not run and return a `blocked` result telling the model to answer and say what the data does not record (`tool_budget:empty_streak`). An empty result already lists what exists (ADR-013 section 4), so a fourth guess is not information.
+
+### Change 7: browser-side tools survive bad arguments (`PageToolGuard`, Frontend)
+
+Not a server hook, but the same rule applied to the Copilot's page-control and `sp4_*` tools. A call with a missing or mistyped argument made argument binding throw inside the client-side tool loop; after a few bare "Error: Function failed." results the exception escaped and the turn ended in "Unexpected error". `CopilotSidebar` now wraps every browser-side tool in `PageToolGuard`: an argument failure becomes an ordinary tool result that names the tool's parameters, required and optional, and the model corrects the call. An exception thrown by the page action itself still propagates. Separately, every nullable page-tool parameter now has a default, so the schema no longer lists it as required (`CopilotPageToolCatalogTests.PageTools_NullableParametersAreOptional`).
+
+### New telemetry names
+
+Guardrails `skill` (`loaded`) and `continuity` (`clamped`, `lookup_widened` — see the [ADR-013](013-consolidated-agent-tool-surface.md) amendment); outcomes `tool_budget:render_rejected`, `tool_budget:per_tool_limit`, `tool_budget:iteration_limit`, `tool_budget:empty_streak`, `repeat_call:skill_already_loaded`, `input:context_note`.
+
+### Consequences (amendment)
+
+- An Ask answer that needs two visuals must issue both render calls in one step; a second render in a later step no longer happens. The prompt says so.
+- The conversation the browser re-posts after an Ask turn ends with a tool result, not an assistant message. This was already the case after a render follow-up or a blocked duplicate render.
+- The follow-up note costs a few dozen tokens per follow-up turn and sits after the cached prefix, so it does not disturb the prompt cache.
+- The context note lists what a name resolved TO. If the first lookup resolved the wrong entity, the note repeats that; the user naming the entity again still triggers a new search.
+- The empty-result streak closes a tool for the rest of the turn even if the next guess would have worked. Three informed attempts is the budget; the refusal says to answer with what is known.
+
+### Revisit when (amendment)
+
+- A page other than Ask gets render tools — decide per agent whether a render ends the turn.
+- `tool_budget:render_rejected` exceeds a few percent of render calls — the tool description is not carrying the argument contract, fix it there.
+- Follow-up turns still start with `search_entities` for a listed entity in more than about 10 % of cases — move the resolved ids into the AG-UI state instead of a note.
+- `tool_budget:empty_streak` or `tool_budget:iteration_limit` fire on more than a few percent of turns — the tools' empty-result suggestions are not leading the model to a working call; fix the suggestion, not the limit.
+

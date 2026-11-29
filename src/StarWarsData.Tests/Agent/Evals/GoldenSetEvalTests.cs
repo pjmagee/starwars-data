@@ -30,6 +30,7 @@ namespace StarWarsData.Tests.Agent.Evals;
 /// <item><c>EVAL_JUDGE=off</c> — skip the LLM judge.</item>
 /// <item><c>EVAL_SUITE</c> — alternative golden-set file.</item>
 /// <item><c>EVAL_MCP</c> (<c>off</c> | url), <c>EVAL_REQUIRE_MCP=1</c>, <c>EVAL_MONGO_READ_TOOLS=1</c>, <c>EVAL_DATABASE</c>, <c>EVAL_VERBOSE=1</c> — see <see cref="EvalHost"/>.</item>
+/// <item><c>EVAL_PLAYBOOKS</c> (<c>inline</c> | <c>skills</c> | <c>off</c>), or <c>EVAL_ASK_PLAYBOOKS</c> / <c>EVAL_COPILOT_PLAYBOOKS</c> for one agent — how the agents get their playbooks (ADR-015).</item>
 /// <item><c>EVAL_MODEL</c>, <c>EVAL_REASONING_EFFORT</c>, <c>EVAL_SERVICE_TIER</c>, <c>EVAL_EVALUATOR_MODEL</c>, <c>EVAL_PRICES</c> — see <see cref="EvalMetrics"/> / <see cref="EvalPricing"/>.</item>
 /// </list>
 /// Output: <c>results.json</c> (machine-readable), <c>summary.md</c>, <c>transcripts.jsonl</c>

@@ -66,12 +66,16 @@ public sealed record EntityMatchDto(
     string About,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? StartYear,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? EndYear,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WikiUrl
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? WikiUrl,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<FamilyMemberDto>? Members = null
 );
+
+/// <summary>A person belonging to a Family match — a Character a family tree can be rooted on. Most central first.</summary>
+public sealed record FamilyMemberDto(int PageId, string Name, string Continuity, int KinshipLinks);
 
 public sealed record EntityLookupDto(string Name, List<EntityMatchDto> Matches, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null);
 
-public sealed record EntitySearchResultDto(List<EntityLookupDto> Results);
+public sealed record EntitySearchResultDto(List<EntityLookupDto> Results, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null);
 
 // ===== get_entity_details =====
 
@@ -123,7 +127,9 @@ public sealed record RelationshipsDto(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<GraphEdgeDto>? Edges = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? Connected = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] List<PathStepInput>? Path = null,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Note = null,
+    // path mode with `labels` / `viaType`: false when `Path` is the unconstrained fallback.
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] bool? ConstraintMet = null
 );
 
 // ===== find_entities_by_year =====
