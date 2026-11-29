@@ -76,7 +76,8 @@ public static class NodeBuilderContexts
         string? wikiUrl = null,
         string? imageUrl = null,
         IReadOnlyDictionary<string, int>? wikiUrlToPageId = null,
-        IReadOnlyDictionary<int, string>? nodeTypeByPageId = null
+        IReadOnlyDictionary<int, string>? nodeTypeByPageId = null,
+        ContinuityTwins? continuityTwins = null
     )
     {
         wikiUrl ??= $"/wiki/{sourceTitle.Replace(' ', '_')}";
@@ -93,7 +94,8 @@ public static class NodeBuilderContexts
             DataItems: dataItems,
             Definition: InfoboxDefinitionRegistry.ForTemplate(sourceType),
             WikiUrlToPageId: wikiUrlToPageId ?? new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase),
-            NodeTypeByPageId: nodeTypeByPageId ?? new Dictionary<int, string>()
+            NodeTypeByPageId: nodeTypeByPageId ?? new Dictionary<int, string>(),
+            ContinuityTwins: continuityTwins
         );
     }
 }

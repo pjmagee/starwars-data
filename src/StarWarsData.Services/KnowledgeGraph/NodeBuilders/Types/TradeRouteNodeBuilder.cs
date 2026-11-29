@@ -23,7 +23,7 @@ public sealed class TradeRouteNodeBuilder : NodeBuilderBase
             {
                 var href = pl.Link.Contains(InfoboxBsonFields.Href) ? pl.Link[InfoboxBsonFields.Href].AsString : null;
                 var content = pl.Link.Contains(InfoboxBsonFields.Content) ? pl.Link[InfoboxBsonFields.Content].AsString : null;
-                return href is not null && content is not null ? ResolveLinkTarget(href, content, ctx.WikiUrlToPageId) : 0;
+                return href is not null && content is not null ? ResolveLinkTarget(href, content, ctx) : 0;
             })
             .Where(id => id > 0)
             .Select(id => id.ToString())

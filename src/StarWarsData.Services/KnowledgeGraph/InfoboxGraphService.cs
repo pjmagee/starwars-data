@@ -51,8 +51,9 @@ public class InfoboxGraphService
 
         // Single pre-pass: wiki URL/title → PageId (edge target resolution) and
         // PageId → NodeType (Design-024 Phase A source × target-type relabel rules).
-        var (wikiUrlToPageId, nodeTypeByPageId) = await BuildLookupsAsync(ct);
+        var (wikiUrlToPageId, nodeTypeByPageId, continuityTwins) = await BuildLookupsAsync(ct);
         _logger.LogInformation("InfoboxGraph: {Count} wiki URL → PageId mappings", wikiUrlToPageId.Count);
+        _logger.LogInformation("InfoboxGraph: {Count} Canon ↔ /Legends twin pairs", continuityTwins.Count);
         _logger.LogInformation("InfoboxGraph: {Count} pageId → NodeType mappings", nodeTypeByPageId.Count);
 
         var filter = Builders<Page>.Filter.Ne(p => p.Infobox, null);
@@ -81,7 +82,7 @@ public class InfoboxGraphService
         {
             foreach (var doc in cursor.Current)
             {
-                if (TryBuildContext(doc, wikiUrlToPageId, nodeTypeByPageId, out var context))
+                if (TryBuildContext(doc, wikiUrlToPageId, nodeTypeByPageId, continuityTwins, out var context))
                 {
                     var builder = _builders.GetValueOrDefault(context.Type, _unknownBuilder);
                     var result = builder.Build(context);
@@ -325,7 +326,13 @@ public class InfoboxGraphService
     /// Returns false (and a default context) for pages that cannot be processed
     /// — currently never happens, but keeps the dispatch loop linear.
     /// </summary>
-    static bool TryBuildContext(BsonDocument doc, IReadOnlyDictionary<string, int> wikiUrlToPageId, IReadOnlyDictionary<int, string> nodeTypeByPageId, out NodeBuilderContext context)
+    static bool TryBuildContext(
+        BsonDocument doc,
+        IReadOnlyDictionary<string, int> wikiUrlToPageId,
+        IReadOnlyDictionary<int, string> nodeTypeByPageId,
+        ContinuityTwins continuityTwins,
+        out NodeBuilderContext context
+    )
     {
         var pageId = doc[MongoFields.Id].AsInt32;
         var title = doc[PageBsonFields.Title].AsString;
@@ -366,7 +373,8 @@ public class InfoboxGraphService
             DataItems: dataItems,
             Definition: definition,
             WikiUrlToPageId: wikiUrlToPageId,
-            NodeTypeByPageId: nodeTypeByPageId
+            NodeTypeByPageId: nodeTypeByPageId,
+            ContinuityTwins: continuityTwins
         );
         return true;
     }
@@ -629,18 +637,24 @@ public class InfoboxGraphService
     ///   <item><c>typeByPageId</c> — PageId → KG node type, filled only when an infobox
     ///   template is present. Used by per-type <c>OnFinalize</c> overrides (Design-024
     ///   Phase A) for source × target-type relabel rules.</item>
+    ///   <item><c>twins</c> — Canon ↔ <c>/Legends</c> page pairs, so a link resolves to the
+    ///   page in the source article's continuity (issue #51).</item>
     /// </list>
+    /// <c>raw.pages.wikiUrl</c> encodes sub-page slashes (<c>Luke_Skywalker%2FLegends</c>)
+    /// while infobox hrefs keep them literal (<c>Luke_Skywalker/Legends</c>), so the
+    /// URL-decoded form is registered as well.
     /// Colon-less templates keep the raw string in <c>typeByPageId</c> (historical
     /// lookup behaviour); <see cref="TryBuildContext"/> defaults those to Unknown.
     /// </summary>
-    async Task<(Dictionary<string, int> UrlToPageId, Dictionary<int, string> TypeByPageId)> BuildLookupsAsync(CancellationToken ct)
+    async Task<(Dictionary<string, int> UrlToPageId, Dictionary<int, string> TypeByPageId, ContinuityTwins Twins)> BuildLookupsAsync(CancellationToken ct)
     {
         var urlToPageId = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var typeByPageId = new Dictionary<int, string>();
+        var twinCandidates = new List<(int PageId, string Title, Continuity Continuity)>();
 
         var cursor = await _pages
             .Find(FilterDefinition<Page>.Empty)
-            .Project(Builders<Page>.Projection.Include(p => p.PageId).Include(p => p.Title).Include(p => p.WikiUrl).Include(PageBsonFields.InfoboxTemplate))
+            .Project(Builders<Page>.Projection.Include(p => p.PageId).Include(p => p.Title).Include(p => p.WikiUrl).Include(p => p.Continuity).Include(PageBsonFields.InfoboxTemplate))
             .ToCursorAsync(ct);
 
         while (await cursor.MoveNextAsync(ct))
@@ -652,10 +666,17 @@ public class InfoboxGraphService
                 var title = doc.Contains(PageBsonFields.Title) ? doc[PageBsonFields.Title].AsString : null;
 
                 if (wikiUrl is not null)
+                {
                     urlToPageId.TryAdd(wikiUrl, pageId);
+                    urlToPageId.TryAdd(Uri.UnescapeDataString(wikiUrl), pageId);
+                }
 
                 if (title is not null)
+                {
                     urlToPageId.TryAdd(title, pageId);
+                    if (doc.TryGetValue(PageBsonFields.Continuity, out var continuityValue) && continuityValue.IsString && Enum.TryParse<Continuity>(continuityValue.AsString, out var continuity))
+                        twinCandidates.Add((pageId, title, continuity));
+                }
 
                 if (!doc.Contains(PageBsonFields.Infobox) || doc[PageBsonFields.Infobox].IsBsonNull)
                     continue;
@@ -672,7 +693,7 @@ public class InfoboxGraphService
             }
         }
 
-        return (urlToPageId, typeByPageId);
+        return (urlToPageId, typeByPageId, ContinuityTwins.Build(twinCandidates));
     }
 
     /// <summary>
