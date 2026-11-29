@@ -67,6 +67,7 @@ builder
     .AddScoped<StarWarsData.Services.AI.Agents.Holocron.HolocronEnhancementService>()
     .AddScoped<ChatSessionService>()
     .AddSingleton<StarWarsData.Services.Chat.CopilotTraces.ICopilotTraceSink, StarWarsData.Services.Chat.CopilotTraces.MongoCopilotTraceSink>()
+    .AddSingleton<StarWarsData.Services.KnowledgeGraph.Ontology.KgOntologyProvider>()
     .AddSingleton<GraphRAGToolkit>(sp =>
     {
         var settings = sp.GetRequiredService<IOptions<SettingsOptions>>().Value;
