@@ -97,6 +97,25 @@ public static class OntologyCuration
     };
 
     /// <summary>
+    /// The node types under abstract class <paramref name="className"/>, its subclasses included
+    /// (<c>Place</c> includes <c>AstronomicalPlace</c>'s types). Used by the Phase 5 relabel rules
+    /// that branch on a target's class.
+    /// </summary>
+    public static IReadOnlySet<string> TypesUnder(string className)
+    {
+        var classes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { className };
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var (name, (parent, _)) in AbstractClasses)
+                if (classes.Contains(parent) && classes.Add(name))
+                    changed = true;
+        } while (changed);
+        return AbstractClasses.Where(kv => classes.Contains(kv.Key)).SelectMany(kv => kv.Value.Types).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Natural-language phrasings per stored label: <c>Forward</c> reads from the edge's source
     /// ("X trained by Y" = X apprentice_of Y), <c>Inverse</c> from its target ("Y trained X").
     /// Only labels people actually ask about; the stored label and its declared reverse are
