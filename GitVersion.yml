@@ -1,26 +1,33 @@
+# GitVersion 7 configuration (migrated from v6 with `dotnet-gitversion config migrate`).
+# Validate locally: dotnet-gitversion config validate --config GitVersion.yml
+#
+# Branch labels use the `{BranchName}` placeholder, which GitVersion 7 resolves ONLY from a named
+# `(?<BranchName>...)` group in the branch regex. Without the group, v7 throws
+# "'BranchName' is not a valid placeholder" (exit 1, nothing on stdout/stderr) whenever the build
+# runs on a matching branch; v6 silently emitted the literal text `{BranchName}` instead.
+calculation:
+  branches:
+    main:
+      increment: Patch
+      is-main-branch: true
+      label: ""
+      prevent-increment:
+        when-current-commit-tagged: false
+      regex: ^main$
+    feature:
+      increment: Minor
+      label: "{BranchName}"
+      regex: "^(feature|feat)[/-](?<BranchName>.+)"
+    fix:
+      increment: Patch
+      label: "{BranchName}"
+      regex: "^(fix|hotfix|bugfix)[/-](?<BranchName>.+)"
+  major-version-bump-message: "^(breaking|major)"
+  minor-version-bump-message: "^(feat|feature)"
+  patch-version-bump-message: "^(fix|patch|chore|refactor|docs|style|test|ci|build|perf)"
+  strategies:
+    - Mainline
+    - TaggedCommit
+    - ConfiguredNextVersion
+output: {}
 workflow: GitFlow/v1
-strategies:
-  - Mainline
-  - TaggedCommit
-  - ConfiguredNextVersion
-
-branches:
-  main:
-    regex: ^main$
-    increment: Patch
-    is-main-branch: true
-    label: ""
-    prevent-increment:
-      when-current-commit-tagged: false
-  feature:
-    regex: ^(feature|feat)[/-]
-    increment: Minor
-    label: "{BranchName}"
-  fix:
-    regex: ^(fix|hotfix|bugfix)[/-]
-    increment: Patch
-    label: "{BranchName}"
-
-major-version-bump-message: "^(breaking|major)"
-minor-version-bump-message: "^(feat|feature)"
-patch-version-bump-message: "^(fix|patch|chore|refactor|docs|style|test|ci|build|perf)"
