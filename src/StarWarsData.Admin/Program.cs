@@ -45,6 +45,7 @@ builder
     .AddScoped<StarWarsData.Services.AI.Agents.SuggestionAgent>()
     .AddScoped<StarWarsData.Services.AI.Agents.Holocron.HolocronStalenessService>()
     .AddScoped<StarWarsData.Services.AI.Agents.HolocronAgent>()
+    .AddSingleton<StarWarsData.Admin.Features.Search.ChunkingFreshnessService>()
     .AddSingleton<JobToggleService>()
     .AddSingleton<ProdToDevSyncService>()
     .AddSingleton<PageDownloader>();
@@ -151,7 +152,7 @@ if (hangfireEnabled)
         new("daily-openai-spend-sync", "30 4 * * *", "Daily OpenAI billing/spend sync at 04:30 UTC", true, (id, cron) =>
             RecurringJob.AddOrUpdate<OpenAiSpendSyncService>(id, s => s.SyncAsync(CancellationToken.None), cron)
         ),
-        new("daily-article-chunking", "0 5 * * *", "Daily article chunking at 05:00 UTC", true, (id, cron) =>
+        new(StarWarsData.Admin.Features.Search.ChunkingFreshnessService.RecurringJobId, "0 5 * * *", "Daily article chunking at 05:00 UTC", true, (id, cron) =>
             RecurringJob.AddOrUpdate<ArticleChunkingService>(id, s => s.ProcessAllAsync(CancellationToken.None), cron)
         ),
         // Phase 2 Holocron daily pass — runs after Phase 1 (4am infobox-graph) and ArticleChunking (5am)

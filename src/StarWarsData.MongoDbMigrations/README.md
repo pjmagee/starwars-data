@@ -142,6 +142,8 @@ mongosh "$MDB_MCP_CONNECTION_STRING" --quiet \
 | 0019 | `correct-holocron-model-provenance` | Rewrite mislabelled Holocron `modelId` gpt-5.4 → gpt-5.4-mini with audit marker (ADR-012) | No (marked in place) |
 | 0020 | `kg-edges-toname-alias-index` | Collated index `ix_toName_ci` on `kg.edges.toName` for anchor-text alias resolution (spec 046 FR-4, ADR-013) | No (index only) |
 | 0021 | `create-copilot-traces-collection` | Create `chat.copilot_traces` (metadata-only Copilot traces, spec 046) with a TTL index on `expiresAt` + analysis indexes | No (additive) |
+| … | | *(0022–0023: see `migrations/`)* | |
+| 0024 | `chunks-createdat-index` | Index `ix_createdAt` (`createdAt` desc) on `search.chunks` for the Admin chunking-staleness warning (issue #71 follow-up) | No (index only) |
 
 ### Dependency order
 

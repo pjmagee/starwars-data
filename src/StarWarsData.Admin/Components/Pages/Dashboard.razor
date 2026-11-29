@@ -6,6 +6,8 @@
 <PageTitle>Admin Dashboard</PageTitle>
 
 <MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="my-4 px-8">
+    <ChunkingStaleAlert Class="mb-4" />
+
     <MudPaper Class="pa-6 mb-6" Elevation="2">
         <MudText Typo="Typo.h5" Class="mb-4">ETL Pipeline</MudText>
 
@@ -270,6 +272,7 @@
             new("4b. Ensure Chunk Indexes", Color.Warning, Icons.Material.Filled.Storage, Variant.Outlined, Endpoint: "api/admin/mongo/ensure-chunk-indexes"),
             new("4c. Create Vector Indexes", Color.Primary, Icons.Material.Filled.TravelExplore, Endpoint: "api/admin/mongo/create-index-embeddings"),
             new("View Chunks Dashboard", Color.Warning, Icons.Material.Filled.Dashboard, Variant.Text, Href: "/article-chunks"),
+            EtlAction.Markup(@<ChunkingStaleAlert ShowWhenFresh="true" />),
         ], DividerAfter: true),
         new("Phase 5 — Knowledge Graph", Color.Info,
         [

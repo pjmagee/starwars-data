@@ -1,0 +1,78 @@
+@* Issue #71: warns when the nightly article-chunking job has stopped producing chunks while pages
+   are pending, so a silently failing job cannot go unnoticed. Loads after the first render (the
+   pending count takes a few seconds when the cache is cold) and renders nothing until then. *@
+@using StarWarsData.Admin.Features.Search
+@using StarWarsData.Models.Queries
+@inject ChunkingFreshnessService FreshnessService
+@implements IDisposable
+
+@if (_freshness is { IsStale: true } f)
+{
+    <MudAlert Severity="Severity.Warning" Variant="Variant.Filled" Dense="true" Class="@Class" data-testid="chunking-stale-alert">
+        <strong>Article chunking looks stale.</strong> @StaleText(f)
+        @if (ShowLinks)
+        {
+            @(" ")<span><MudLink Href="/article-chunks" Typo="Typo.body2" Color="Color.Inherit" Underline="Underline.Always">Chunks</MudLink>
+                · <MudLink Href="/hangfire/recurring" Target="_blank" Typo="Typo.body2" Color="Color.Inherit" Underline="Underline.Always">Hangfire</MudLink></span>
+        }
+    </MudAlert>
+}
+else if (ShowWhenFresh && _freshness is { } ok)
+{
+    <MudText Typo="Typo.caption" Color="Color.Secondary" Class="@Class" data-testid="chunking-freshness">
+        Newest chunk: @(ok.NewestChunkAt is { } n ? $"{n:yyyy-MM-dd HH:mm} UTC ({FormatAge(ok.CheckedAt - n)} ago)" : "none")
+        · @ok.PendingPages.ToString("N0") pages pending · @LastJobText(ok.LastJob)
+    </MudText>
+}
+
+@code {
+    /// <summary>Extra CSS classes on the alert (spacing).</summary>
+    [Parameter] public string? Class { get; set; }
+
+    /// <summary>Show links to the chunks page and Hangfire (off on the chunks page itself).</summary>
+    [Parameter] public bool ShowLinks { get; set; } = true;
+
+    /// <summary>When chunking is not stale, show a one-line caption with the same numbers instead of nothing.</summary>
+    [Parameter] public bool ShowWhenFresh { get; set; }
+
+    ChunkingFreshness? _freshness;
+    readonly CancellationTokenSource _cts = new();
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+            return;
+        try
+        {
+            _freshness = await FreshnessService.GetAsync(refresh: false, _cts.Token);
+            await InvokeAsync(StateHasChanged);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception)
+        {
+            // The check is advisory; a failure here must not break the page that hosts it.
+        }
+    }
+
+    static string StaleText(ChunkingFreshness f) =>
+        (f.NewestChunkAt is { } newest ? $"Newest chunk is {FormatAge(f.CheckedAt - newest)} old ({newest:yyyy-MM-dd HH:mm} UTC), " : "No chunks exist yet, ")
+        + $"{f.PendingPages:N0} pages pending ({f.StalePages:N0} with changed content); threshold {f.ThresholdDays} d. "
+        + LastJobText(f.LastJob);
+
+    static string LastJobText(ChunkingJobStatus? job) =>
+        job is null ? "Nightly job: no Hangfire record."
+        : $"Nightly job: {job.State ?? "never ran"}"
+          + (job.LastExecution is { } at ? $" at {at:yyyy-MM-dd HH:mm} UTC" : "")
+          + (string.IsNullOrWhiteSpace(job.Error) ? "." : $" ({Truncate(job.Error, 160)}).");
+
+    static string Truncate(string s, int max) => s.Length <= max ? s : s[..max] + "…";
+
+    static string FormatAge(TimeSpan age) =>
+        age.TotalDays >= 1 ? $"{(int)age.TotalDays}d" : age.TotalHours >= 1 ? $"{(int)age.TotalHours}h" : $"{Math.Max(0, (int)age.TotalMinutes)}m";
+
+    public void Dispose()
+    {
+        _cts.Cancel();
+        _cts.Dispose();
+    }
+}

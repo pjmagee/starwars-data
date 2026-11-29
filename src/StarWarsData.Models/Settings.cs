@@ -137,6 +137,18 @@ public class SettingsOptions
     /// <summary>Pages of a batch the article-chunking job embeds and writes in parallel.</summary>
     public int ArticleChunkingConcurrency { get; set; } = 4;
 
+    /// <summary>
+    /// The Admin dashboard warns when the newest chunk is older than this many days while pages
+    /// are pending chunking (issue #71). 0 or less turns the warning off.
+    /// </summary>
+    public int ChunkingStaleWarningDays { get; set; } = 3;
+
+    /// <summary>
+    /// Minutes the Admin keeps the chunking-freshness check. Counting pending pages scans
+    /// <c>raw.pages</c> (several seconds), so dashboards do not run it on every load.
+    /// </summary>
+    public int ChunkingFreshnessCacheMinutes { get; set; } = 10;
+
     /// <summary>Docs per batch for the Admin job that converts stored array embeddings to float32 binData.</summary>
     public int EmbeddingConversionBatchSize { get; set; } = 500;
 
