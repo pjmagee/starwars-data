@@ -242,7 +242,7 @@ public abstract partial class NodeBuilderBase : INodeBuilder
                 if (href is null || content is null)
                     continue;
 
-                var targetPageId = ResolveLinkTarget(href, content, ctx.WikiUrlToPageId);
+                var targetPageId = ResolveLinkTarget(href, content, ctx);
 
                 // Materialise Meta on every emitted edge. SourceFieldLabel stamping
                 // (Design-024 Phase A) needs Meta to exist on every row so per-type
@@ -291,7 +291,7 @@ public abstract partial class NodeBuilderBase : INodeBuilder
                 if (href is null || content is null)
                     continue;
 
-                var targetPageId = ResolveLinkTarget(href, content, ctx.WikiUrlToPageId);
+                var targetPageId = ResolveLinkTarget(href, content, ctx);
                 edges.Add(
                     new RelationshipEdge
                     {
@@ -329,25 +329,59 @@ public abstract partial class NodeBuilderBase : INodeBuilder
     protected internal readonly record struct PrimaryLink(BsonDocument Link, string? Qualifier, int? FromYear, int? ToYear, string RawValue, int Order);
 
     /// <summary>
-    /// Resolve a link target to a PageId. Tries URL first, then link content text as title.
+    /// Resolve a link target to a PageId in the source page's continuity: resolve the
+    /// link (<see cref="ResolveLinkTarget(string?, string?, IReadOnlyDictionary{string, int})"/>),
+    /// then swap a Canon target for its <c>/Legends</c> twin when the source is Legends,
+    /// and the reverse (issue #51). Returns 0 if unresolved.
+    /// </summary>
+    protected internal static int ResolveLinkTarget(string? href, string? content, NodeBuilderContext ctx)
+    {
+        var targetPageId = ResolveLinkTarget(href, content, ctx.WikiUrlToPageId);
+        return targetPageId == 0 || ctx.ContinuityTwins is null ? targetPageId : ctx.ContinuityTwins.Align(ctx.Continuity, targetPageId);
+    }
+
+    /// <summary>
+    /// Resolve a link target to a PageId. Order: the exact href, then the page title
+    /// decoded from the href, then the link text as a title. The href is tried before
+    /// the link text because the text drops the <c>/Legends</c> suffix: a Legends
+    /// infobox link <c>[[Luke Skywalker/Legends|Luke Skywalker]]</c> has text
+    /// <c>Luke Skywalker</c>, which is the Canon page's title (issue #51).
     /// Returns 0 if unresolved — the coordinator drops those edges in post-processing.
     /// </summary>
-    protected static int ResolveLinkTarget(string? href, string? content, IReadOnlyDictionary<string, int> lookup)
+    protected internal static int ResolveLinkTarget(string? href, string? content, IReadOnlyDictionary<string, int> lookup)
     {
         if (href is not null && lookup.TryGetValue(href, out var byUrl))
             return byUrl;
 
+        var titleFromUrl = TitleFromWikiHref(href);
+        if (titleFromUrl is not null && lookup.TryGetValue(titleFromUrl, out var byExtracted))
+            return byExtracted;
+
         if (content is not null && lookup.TryGetValue(content, out var byContent))
             return byContent;
 
-        if (href is not null && href.Contains("/wiki/"))
-        {
-            var titleFromUrl = Uri.UnescapeDataString(href[(href.LastIndexOf("/wiki/") + 6)..]).Replace('_', ' ');
-            if (lookup.TryGetValue(titleFromUrl, out var byExtracted))
-                return byExtracted;
-        }
-
         return 0;
+    }
+
+    /// <summary>
+    /// Page title from a <c>…/wiki/Page_Title</c> href: URL-decoded, underscores as
+    /// spaces, any <c>#fragment</c> removed. Sub-page slashes are kept, so
+    /// <c>/wiki/Luke_Skywalker/Legends</c> and <c>/wiki/Luke_Skywalker%2FLegends</c>
+    /// both give <c>Luke Skywalker/Legends</c>. Null when the href has no <c>/wiki/</c>.
+    /// </summary>
+    internal static string? TitleFromWikiHref(string? href)
+    {
+        if (href is null)
+            return null;
+        var idx = href.LastIndexOf("/wiki/", StringComparison.Ordinal);
+        if (idx < 0)
+            return null;
+        var path = href[(idx + 6)..];
+        var hash = path.IndexOf('#');
+        if (hash >= 0)
+            path = path[..hash];
+        var title = Uri.UnescapeDataString(path).Replace('_', ' ').Trim();
+        return title.Length == 0 ? null : title;
     }
 
     /// <summary>

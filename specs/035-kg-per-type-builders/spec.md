@@ -146,6 +146,16 @@ Only `TradeRouteNodeBuilder` overrides `OnRelationshipExtracted` to emit ordered
    - Override `Build` outright if the generic field loop is wrong for this type. Rare.
 3. No registration change needed — the constructor already wires every type.
 
+### Link resolution and continuity (issue #51, 2026-11-29)
+
+Every relationship edge resolves its target through `NodeBuilderBase.ResolveLinkTarget(href, content, ctx)`. Builders that resolve links themselves (e.g. `TradeRouteNodeBuilder` waypoint ids) MUST call the same overload so they get the same rule.
+
+1. **Lookup order:** the exact href, then the page title decoded from the href (`TitleFromWikiHref`), then the link text as a title. The link text drops the `/Legends` suffix (`[[Luke Skywalker/Legends|Luke Skywalker]]`), so trying it before the href resolved every Legends link to the Canon page.
+2. **URL encoding:** `raw.pages.wikiUrl` stores sub-page slashes as `%2F`, while infobox hrefs keep them literal. The coordinator registers the decoded URL as well as the stored one.
+3. **Continuity twins:** `ContinuityTwins` pairs each Legends page `X/Legends` with the Canon page `X`. A Legends source that still resolves to a Canon page is re-targeted to its `/Legends` twin, and a Canon source pointing at a `/Legends` page goes to the Canon twin. A target with no twin is a genuine cross-continuity link and is kept.
+
+Measured on starwars-dev after the fix: Legends→Canon edges went from 27.46% to 0.04% (163,284 to 226, none of which has a twin).
+
 ### How to add a new node type
 
 1. Add the constant to `KgNodeTypes`.

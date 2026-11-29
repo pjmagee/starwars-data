@@ -25,6 +25,10 @@ namespace StarWarsData.Services.KnowledgeGraph.NodeBuilders;
 /// per-type <c>OnFinalize</c> overrides read it to apply source × target-type rules
 /// (Pattern A in Design-024) without an extra DB round-trip.
 /// </param>
+/// <param name="ContinuityTwins">
+/// Canon ↔ <c>/Legends</c> page pairs. Link resolution re-targets a link to the twin in
+/// the source page's continuity (issue #51). Defaults to no pairs.
+/// </param>
 public sealed record NodeBuilderContext(
     int PageId,
     string Title,
@@ -37,5 +41,6 @@ public sealed record NodeBuilderContext(
     BsonArray DataItems,
     InfoboxDefinition Definition,
     IReadOnlyDictionary<string, int> WikiUrlToPageId,
-    IReadOnlyDictionary<int, string> NodeTypeByPageId
+    IReadOnlyDictionary<int, string> NodeTypeByPageId,
+    ContinuityTwins? ContinuityTwins = null
 );
