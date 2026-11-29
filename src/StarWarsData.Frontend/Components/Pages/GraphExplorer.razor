@@ -563,7 +563,7 @@
 
         try
         {
-            var url = $"api/RelationshipGraph/query/{entity.id}?maxDepth=1";
+            var url = $"api/RelationshipGraph/query/{entity.id}?{BuildQueryString(("maxDepth", "1"))}";
             var result = await Api.GetFromJsonAsync<RelationshipGraphResult>(url);
             if (result is null || result.Nodes.Count == 0 || _graphViewer is null) return;
 
@@ -585,7 +585,7 @@
 
         try
         {
-            var url = $"api/RelationshipGraph/query/{prev.Id}?maxDepth=1";
+            var url = $"api/RelationshipGraph/query/{prev.Id}?{BuildQueryString(("maxDepth", "1"))}";
             var result = await Api.GetFromJsonAsync<RelationshipGraphResult>(url);
             if (result is not null && _graphViewer is not null)
             {

@@ -543,17 +543,40 @@ public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptio
     /// Sorted Holocron-rich first (Add edges, then annotated rows), then alphabetically by
     /// the other entity's name. Capped at <paramref name="limit"/> rows.
     /// </summary>
-    public async Task<EntityEdgesResult> GetEdgesForEntityAsync(int pageId, int limit, CancellationToken ct)
+    public async Task<EntityEdgesResult> GetEdgesForEntityAsync(int pageId, int limit, CancellationToken ct) => await GetEdgesForEntityAsync(pageId, limit, continuity: null, realm: null, ct);
+
+    /// <summary>
+    /// Edges in/out of <paramref name="pageId"/>, scoped to the global filter the same way as
+    /// <see cref="GetLabelsForEntityAsync"/>: edge <c>continuity</c> must equal the selected
+    /// continuity (an edge carries its source article's continuity, so Legends articles that link
+    /// to a Canon page are hidden under Canon), and the opposite end's realm must match or be Unknown.
+    /// </summary>
+    public async Task<EntityEdgesResult> GetEdgesForEntityAsync(int pageId, int limit, string? continuity, string? realm, CancellationToken ct)
     {
         if (limit <= 0)
             limit = 50;
 
         var nodeNameTask = _nodes.Find(n => n.PageId == pageId).Project(n => n.Name).FirstOrDefaultAsync(ct);
 
+        var edgeFilter = Builders<RelationshipEdge>.Filter;
+        var outgoingFilter = edgeFilter.Eq(e => e.FromId, pageId);
+        var incomingFilter = edgeFilter.Eq(e => e.ToId, pageId);
+        if (ParseContinuityFilter(continuity) is { } cont)
+        {
+            outgoingFilter &= edgeFilter.Eq(e => e.Continuity, cont);
+            incomingFilter &= edgeFilter.Eq(e => e.Continuity, cont);
+        }
+        if (!string.IsNullOrWhiteSpace(realm) && Enum.TryParse<Realm>(realm, true, out var realmFilter))
+        {
+            Realm[] accepted = [realmFilter, Realm.Unknown];
+            outgoingFilter &= edgeFilter.In(e => e.ToRealm, accepted);
+            incomingFilter &= edgeFilter.In(e => e.FromRealm, accepted);
+        }
+
         // Pull base edges in parallel — descend by weight so the most-load-bearing relationships
         // make the cap when it bites.
-        var outgoingTask = _edges.Find(e => e.FromId == pageId).SortByDescending(e => e.Weight).ToListAsync(ct);
-        var incomingTask = _edges.Find(e => e.ToId == pageId).SortByDescending(e => e.Weight).ToListAsync(ct);
+        var outgoingTask = _edges.Find(outgoingFilter).SortByDescending(e => e.Weight).ToListAsync(ct);
+        var incomingTask = _edges.Find(incomingFilter).SortByDescending(e => e.Weight).ToListAsync(ct);
         var enrichmentsTask = _edgeEnrichments
             .Find(
                 Builders<EdgeEnrichment>.Filter.Eq(e => e.Status, EnrichmentStatus.Active)
