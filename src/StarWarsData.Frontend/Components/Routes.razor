@@ -1,6 +1,26 @@
-﻿<Router AppAssembly="typeof(Program).Assembly">
-    <Found Context="routeData">
-        <RouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)"/>
-        <FocusOnNavigate RouteData="routeData" Selector="h1"/>
-    </Found>
-</Router>
+@using StarWarsData.Frontend.Services
+@inject GlobalFilterService GlobalFilterService
+
+@* The router (and so the layout's ContinuityFilter and every page) only renders once the
+   sessionStorage filter has been read, so pages load their first data with the stored
+   Canon/Legends/Realm selection instead of the Canon default (issue #56). Routes renders
+   with prerender: false (App.razor), so JS interop is available in OnInitializedAsync. *@
+@if (_filterLoaded)
+{
+    <Router AppAssembly="typeof(Program).Assembly">
+        <Found Context="routeData">
+            <RouteView RouteData="routeData" DefaultLayout="typeof(Layout.MainLayout)"/>
+            <FocusOnNavigate RouteData="routeData" Selector="h1"/>
+        </Found>
+    </Router>
+}
+
+@code {
+    private bool _filterLoaded;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await GlobalFilterService.LoadFromStorageAsync();
+        _filterLoaded = true;
+    }
+}
