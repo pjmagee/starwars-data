@@ -109,13 +109,8 @@ internal sealed class PageDiscoveryExecutor : Executor<string, string>
         );
 
         // ── Phase 1: Incoming infobox links (pages that link TO this character) ──
-        var incomingLinkFilter = new BsonDocument(
-            "infobox.Data",
-            new BsonDocument(
-                "$elemMatch",
-                new BsonDocument("Links", new BsonDocument("$elemMatch", new BsonDocument("Href", new BsonDocument("$regex", MongoSafe.Regex(character.WikiUrl, escape: true)))))
-            )
-        );
+        // wikiUrl stores a sub-page slash as %2F; hrefs keep it literal (issue #57).
+        var incomingLinkFilter = CharacterLinkDiscovery.IncomingLinkFilter(character.WikiUrl);
 
         var incomingPages = await Pages.Find(Builders<Page>.Filter.And(new BsonDocumentFilterDefinition<Page>(incomingLinkFilter), continuityFilter)).Limit(MaxLinkedResults).ToListAsync(ct);
 
@@ -137,11 +132,14 @@ internal sealed class PageDiscoveryExecutor : Executor<string, string>
         var outgoingCount = 0;
         if (character.Infobox?.Data is not null)
         {
-            var urls = character.Infobox.Data.SelectMany(d => d.Links).Select(l => l.Href).Where(h => !string.IsNullOrEmpty(h)).Distinct().ToList();
+            // Same href → page rule as Phase 5, plus Canon/Legends twin alignment (issue #57).
+            var links = character.Infobox.Data.SelectMany(d => d.Links).ToList();
+            var targetIds = await CharacterLinkDiscovery.ResolveOutgoingAsync(Pages, links, character.Continuity, ct);
+            targetIds.Remove(character.PageId);
 
-            if (urls.Count > 0)
+            if (targetIds.Count > 0)
             {
-                var outgoingPages = await Pages.Find(Builders<Page>.Filter.And(Builders<Page>.Filter.In(p => p.WikiUrl, urls), continuityFilter)).Limit(MaxLinkedResults).ToListAsync(ct);
+                var outgoingPages = await Pages.Find(Builders<Page>.Filter.And(Builders<Page>.Filter.In(p => p.PageId, targetIds), continuityFilter)).Limit(MaxLinkedResults).ToListAsync(ct);
 
                 foreach (var p in outgoingPages)
                 {

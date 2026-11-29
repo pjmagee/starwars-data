@@ -3,6 +3,7 @@ using Microsoft.Extensions.Logging;
 using MongoDB.Driver;
 using StarWarsData.Models;
 using StarWarsData.Models.Entities;
+using StarWarsData.Services.KnowledgeGraph.NodeBuilders;
 
 namespace StarWarsData.Services.AI.Agents.Holocron.Workflows;
 
@@ -20,7 +21,8 @@ namespace StarWarsData.Services.AI.Agents.Holocron.Workflows;
 ///         and "Edges with null temporal bounds" lists.</item>
 ///   <item>Loads the top-K canonical edge labels for the node's type — pre-flight
 ///         rejects any <c>addEdges</c> proposal whose label isn't in this set.</item>
-///   <item>Queries every chunk that wikilinks to the target's <c>WikiUrl</c> via
+///   <item>Queries every chunk that wikilinks to the target's <c>WikiUrl</c> (stored or
+///         URL-decoded form, <see cref="WikiLinkLookup.UrlForms"/>) via
 ///         the multikey <c>links</c> index (populated by migration 0012).
 ///         No per-page cap. No total limit. The full Sidious set (1,686 chunks)
 ///         is the baseline.</item>
@@ -196,7 +198,8 @@ internal sealed class HolocronContextDiscoveryExecutor : Executor<string, string
         var backlinkChunks = new List<HolocronChunkRef>();
         if (!string.IsNullOrWhiteSpace(node.WikiUrl))
         {
-            var backlinkFilter = Builders<ArticleChunk>.Filter.AnyEq(c => c.Links, node.WikiUrl) & Builders<ArticleChunk>.Filter.Ne(c => c.PageId, _pageId);
+            // Chunk links keep a sub-page slash literal; node.WikiUrl stores it as %2F (issue #57).
+            var backlinkFilter = Builders<ArticleChunk>.Filter.AnyIn(c => c.Links, WikiLinkLookup.UrlForms(node.WikiUrl)) & Builders<ArticleChunk>.Filter.Ne(c => c.PageId, _pageId);
             backlinkChunks = await Chunks
                 .Find(backlinkFilter)
                 .SortBy(c => c.PageId)

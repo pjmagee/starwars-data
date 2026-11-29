@@ -341,48 +341,15 @@ public abstract partial class NodeBuilderBase : INodeBuilder
     }
 
     /// <summary>
-    /// Resolve a link target to a PageId. Order: the exact href, then the page title
-    /// decoded from the href, then the link text as a title. The href is tried before
-    /// the link text because the text drops the <c>/Legends</c> suffix: a Legends
-    /// infobox link <c>[[Luke Skywalker/Legends|Luke Skywalker]]</c> has text
-    /// <c>Luke Skywalker</c>, which is the Canon page's title (issue #51).
-    /// Returns 0 if unresolved — the coordinator drops those edges in post-processing.
+    /// Resolve a link target to a PageId with the shared rule in
+    /// <see cref="WikiLinkLookup.Resolve"/>: the exact href, then the title decoded from
+    /// the href, then the link text (issue #51). Returns 0 if unresolved — the
+    /// coordinator drops those edges in post-processing.
     /// </summary>
-    protected internal static int ResolveLinkTarget(string? href, string? content, IReadOnlyDictionary<string, int> lookup)
-    {
-        if (href is not null && lookup.TryGetValue(href, out var byUrl))
-            return byUrl;
+    protected internal static int ResolveLinkTarget(string? href, string? content, IReadOnlyDictionary<string, int> lookup) => WikiLinkLookup.Resolve(href, content, lookup);
 
-        var titleFromUrl = TitleFromWikiHref(href);
-        if (titleFromUrl is not null && lookup.TryGetValue(titleFromUrl, out var byExtracted))
-            return byExtracted;
-
-        if (content is not null && lookup.TryGetValue(content, out var byContent))
-            return byContent;
-
-        return 0;
-    }
-
-    /// <summary>
-    /// Page title from a <c>…/wiki/Page_Title</c> href: URL-decoded, underscores as
-    /// spaces, any <c>#fragment</c> removed. Sub-page slashes are kept, so
-    /// <c>/wiki/Luke_Skywalker/Legends</c> and <c>/wiki/Luke_Skywalker%2FLegends</c>
-    /// both give <c>Luke Skywalker/Legends</c>. Null when the href has no <c>/wiki/</c>.
-    /// </summary>
-    internal static string? TitleFromWikiHref(string? href)
-    {
-        if (href is null)
-            return null;
-        var idx = href.LastIndexOf("/wiki/", StringComparison.Ordinal);
-        if (idx < 0)
-            return null;
-        var path = href[(idx + 6)..];
-        var hash = path.IndexOf('#');
-        if (hash >= 0)
-            path = path[..hash];
-        var title = Uri.UnescapeDataString(path).Replace('_', ' ').Trim();
-        return title.Length == 0 ? null : title;
-    }
+    /// <inheritdoc cref="WikiLinkLookup.TitleFromHref"/>
+    internal static string? TitleFromWikiHref(string? href) => WikiLinkLookup.TitleFromHref(href);
 
     /// <summary>
     /// Match each Value string to its primary link from the link lookup.

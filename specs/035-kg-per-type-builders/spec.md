@@ -156,6 +156,26 @@ Every relationship edge resolves its target through `NodeBuilderBase.ResolveLink
 
 Measured on starwars-dev after the fix: Legends→Canon edges went from 27.46% to 0.04% (163,284 to 226, none of which has a twin).
 
+### Shared link rule outside Phase 5 (issue #57, 2026-11-29)
+
+The lookup order and URL-decoding rule above live in `NodeBuilders/WikiLinkLookup.cs` (`Register`, `Resolve`, `TitleFromHref`, `UrlForms`, `HrefPattern`). `NodeBuilderBase.ResolveLinkTarget` and `InfoboxGraphService.BuildLookupsAsync` delegate to it, and every other href → page lookup MUST use it rather than matching `wikiUrl` directly:
+
+- **Phase 6 character timelines** (`CharacterTimelines/Workflows/CharacterLinkDiscovery.cs`, called by `PageDiscoveryExecutor`). Outgoing infobox links load the candidate pages (by stored URL, by the title decoded from the href, by link text), resolve each link with `WikiLinkLookup.Resolve`, then `ContinuityTwins.Align` to the character's continuity. Incoming links match the character's URL in both forms with an anchored regex (`HrefPattern`), so `Luke_Skywalker` no longer also matches `Luke_Skywalker/Legends` or `Luke_Skywalker_and_the_Shadows_of_Mindor`.
+- **Holocron backlinks** (`HolocronContextDiscoveryExecutor`): `search.chunks.links` keep the slash literal, so the backlink query matches both `UrlForms`.
+
+Measured on starwars-dev (read-only, discovery queries only, no LLM calls), before → after, uncapped counts:
+
+| Character | Incoming infobox links | Outgoing infobox links |
+| --- | --- | --- |
+| Luke Skywalker/Legends | 0 → 426 | 48 → 79 |
+| Anakin Skywalker/Legends | 0 → 539 | 16 → 57 |
+| Han Solo/Legends | 0 → 242 | 12 → 29 |
+| Luke Skywalker (Canon) | 177 → 161 (16 false prefix matches dropped) | 41 → 42 |
+| 200 random `X/Legends` characters | 0 → 1,775 (200 → 91 with none) | 149 → 1,529 (138 → 1 with none) |
+| 100 random Canon characters | 447 → 232 (every dropped match was a false prefix hit: `Nub` ← `Nubia`, `Jesse` ← `Jesse_Decker`, `Harr` ← `Harrison_Ford`) | 466 → 471 |
+
+All outgoing pages stay in the character's continuity (Legends characters: 100% Legends after the fix). Holocron backlink chunks for Luke Skywalker/Legends: 0 → 1,744. Phase 6 caps each source at 20 pages, so the existing `timeline.characters` documents change only when Phase 6 next regenerates them.
+
 ### How to add a new node type
 
 1. Add the constant to `KgNodeTypes`.
