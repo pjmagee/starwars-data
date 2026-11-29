@@ -300,6 +300,8 @@ public class ToolkitContinuityTests
 
         StringAssert.Contains(result.GetProperty("note").GetString(), "Canon continuity filter was applied (site setting)");
         Assert.IsFalse(result.GetProperty("note").GetString()!.Contains("pass continuity"), "under a site filter no argument can widen a count, so the note must not suggest one");
+        Assert.IsFalse(result.GetProperty("note").GetString()!.Contains("instead of retrying"), "the note must not read as 'stop': a corrected call from `suggestions` is the right next step");
+        StringAssert.Contains(result.GetProperty("note").GetString(), "`suggestions` lists what it does have");
         StringAssert.Contains(result.GetProperty("suggestions")[0].GetString(), "species (10518)");
     }
 

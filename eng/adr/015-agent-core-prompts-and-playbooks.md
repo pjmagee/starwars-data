@@ -39,7 +39,7 @@ A playbook is one markdown file under `AI/Agents/Skills/<agent>/` with `name` an
 - **`Skills`** uses Microsoft Agent Framework Agent Skills: `AgentSkillsProvider` in `ChatClientAgentOptions.AIContextProviders`, with the three approvals disabled (an approval request cannot be answered over AG-UI), our own skills prompt, and the resource / script tools hidden because no playbook has any. The prompt lists each playbook's name and description; the model fetches one with `load_skill`.
 - **`Inline`** appends every playbook to the system prompt.
 
-Both were measured on the golden set, three replicates each with the judge, same code ([eval-track-d.md](../../specs/046-agent-answer-quality/eval-track-d.md)):
+Both were measured on the golden set, three replicates each with the judge, on the same candidate build (runs `track-d` and `track-d-skills`; the numbers for the committed code are in [eval-track-d.md](../../specs/046-agent-answer-quality/eval-track-d.md)):
 
 | | Baseline (integration, fixed index) | Inline | Skills |
 | --- | --- | --- | --- |
@@ -69,12 +69,12 @@ Three replicates of the golden set against the last accepted run ([evals.md](../
 
 ## Consequences
 
-- The fixed cost per model call is lower than before the track even with the playbooks inline: Ask 9,666 tokens (was 10,155), Copilot 5,637 (was 6,830). Core prompts alone are 1,049 and 1,234 tokens (were 3,765 and 3,147).
+- The fixed cost per model call is lower than before the track even with the playbooks inline: Ask about 9,700 tokens (was 10,155), Copilot about 5,670 (was 6,830). Core prompts alone are 1,049 and 1,234 tokens (were 3,765 and 3,147).
 - In `Inline` mode the Ask system prompt the model receives is 136 lines: 69 of core prompt and 67 of playbooks. The 80-line limit applies to the core; playbooks are bounded per file.
 - A rule now has one owner. Moving one from prose to a hook means deleting the prose in the same change; the banned-pattern test fails otherwise.
 - Playbook text is prompt text: it is not reviewed by the compiler. The tests check form (length, tool names, no long numbers), not sense.
 - `load_skill` exists only in `Skills` mode. The hooks and the eval harness treat it as "not a data call" in either mode (ADR-014 amendment).
-- One of 159 conversations in the `Skills` run timed out at 300 s in a turn that began with a playbook load. It was not reproduced and is not attributed; it is recorded here because it is the only timeout in any run of this track.
+- One of 159 conversations in the `Skills` run timed out at 300 s in a turn that began with a playbook load. A later inline run had the same stall in the same case, so it is not specific to skills; see "Timeouts" in eval-track-d.md.
 
 ## Revisit when
 

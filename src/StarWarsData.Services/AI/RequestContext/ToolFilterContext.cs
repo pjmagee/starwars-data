@@ -78,7 +78,7 @@ public readonly record struct ContinuityScope(Continuity? Filter, ContinuitySour
     /// </summary>
     public string FilterHint =>
         Filter is not { } c ? ""
-        : SiteFiltered ? $" The site is filtered to {c}, so only {c} was searched; other continuities are out of scope for this request — say so rather than retrying."
+        : SiteFiltered ? $" The site is filtered to {c}, so only {c} was searched; no argument widens that."
         : $" Only {c} was searched (your continuity argument); omit it to include every continuity.";
 
     /// <summary>

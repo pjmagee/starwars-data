@@ -58,10 +58,15 @@ public partial class KGAnalyticsToolkit
         : year == 0 ? "0 BBY/ABY"
         : $"{year} ABY";
 
-    /// <summary>Sentence appended to an empty result: which filter applied, and (truthfully) whether an argument could change it.</summary>
+    /// <summary>
+    /// Sentence appended to an empty result: which filter applied, and (truthfully) whether an
+    /// argument could change it. It must not read as "stop": the same result lists what does
+    /// exist, and a corrected call is the right next step. (An earlier wording ended "say so
+    /// instead of retrying", and the model then gave up on a chart it could have drawn.)
+    /// </summary>
     static string ContinuitySuffix(ContinuityScope scope) =>
         scope.Filter is not { } c ? ""
-        : scope.SiteFiltered ? $" The {c} continuity filter was applied (site setting); counts never include other continuities under it — say so instead of retrying."
+        : scope.SiteFiltered ? $" Counted within {c} only: the {c} continuity filter was applied (site setting) and no argument widens it."
         : $" The {c} continuity filter was applied (your argument); omit continuity to count every continuity.";
 
     /// <summary>
@@ -228,7 +233,10 @@ public partial class KGAnalyticsToolkit
                 suggestions.Add("properties: " + string.Join(", ", properties));
         }
 
-        notes.Add($"No {subject}{scopeText} has '{groupBy}' as a property or relationship." + ContinuitySuffix(scope));
+        notes.Add(
+            $"No {subject}{scopeText} has '{groupBy}' as a property or relationship. `suggestions` lists what it does have — group by one of those, or by time with count_by_year_range."
+                + ContinuitySuffix(scope)
+        );
         return new CountResultDto("nothing", [], 0, Join(notes), suggestions.Count > 0 ? suggestions : null);
     }
 

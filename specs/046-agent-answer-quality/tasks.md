@@ -82,7 +82,7 @@ Environment and measurement
 
 - [x] D17 `chunks_vector_index` created on `starwars-dev` through `ArticleChunkingService.CreateVectorIndexAsync` (READY, 808,042 chunks); migrations `0020` and `0021` applied to `starwars-dev` with `utils/migrate-dev.js`. `starwars-prod` was only read (its index definition, for comparison).
 - [x] D18 Eval harness: playbook loads are scored apart from data and render calls (`skillLoads`), model calls per turn is reported, `EVAL_PLAYBOOKS` knobs.
-- [x] D19 Runs: `integration-abc-vec` (integration code on the fixed index), `track-d` and `track-d-skills`, three replicates each.
+- [x] D19 Runs, three replicates each: `integration-abc-vec` (integration code on the fixed index), `track-d` and `track-d-skills` (inline against skills), `track-d-final`, and `track-d-release` on the committed code. A reworded empty-count hint landed after the last full run and was checked on the chart and temporal cases only.
 - [x] D20 Principle IV validation in the browser (Playwright MCP): results in [eval-track-d.md](eval-track-d.md).
 
 ## Integration — Tracks C, A, B on one branch
