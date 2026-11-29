@@ -83,17 +83,27 @@ public static class InfoboxDefinitionRegistry
     public static IEnumerable<LabelDefinition> AllLabelDefinitions() => FieldSemantics.Relationships.Values.DistinctBy(d => d.Label);
 
     /// <summary>
-    /// True if any registered edge label with this canonical name targets a
-    /// Character/Person entity. Replaces the old hardcoded IsPersonRelationshipLabel list.
+    /// True if a title-like target (TitleOrPosition, ForcePower, LightsaberForm) on an edge with
+    /// this label is qualifier noise to drop. On a person-only label it always is ("Commander:
+    /// Admiral" names no one). On a label that accepts people and groups (<c>belligerent</c>,
+    /// <c>affiliated_with</c>, <c>owned_by</c>…) a title that is the whole value is a group
+    /// descriptor ("Dark Jedi", "Bounty hunters", "Emperor's Hand" as a side or affiliation) and
+    /// is kept; only a title inside a longer value ("Darth" in "Darth Gravid", "Padawan" in
+    /// "Padawan Luke Skywalker") is dropped. <paramref name="rawValue"/> is
+    /// <c>EdgeMeta.RawValue</c>: null when the link text was the whole value (issues #75 / #76).
     /// </summary>
-    public static bool EdgeTargetsPerson(string edgeLabel)
+    public static bool IsTitleQualifier(string edgeLabel, string? rawValue)
     {
+        var targetsPerson = false;
+        var targetsGroup = false;
         foreach (var def in FieldSemantics.Relationships.Values)
         {
-            if (def.Label == edgeLabel && def.TargetsPerson)
-                return true;
+            if (def.Label != edgeLabel)
+                continue;
+            targetsPerson |= def.TargetsPerson;
+            targetsGroup |= def.TargetsGroup;
         }
-        return false;
+        return targetsPerson && (!targetsGroup || rawValue is not null);
     }
 
     static InfoboxDefinition BuildForTemplate(string templateName)

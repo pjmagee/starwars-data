@@ -25,4 +25,9 @@ public sealed record LabelDefinition(
     /// Replaces the old hardcoded IsPersonRelationshipLabel list.
     /// </summary>
     public bool TargetsPerson => ExpectedTargetTypes.Any(static t => t is "Character" or "Person");
+
+    /// <summary>True if this edge also accepts a group (a type under the ontology's <c>Group</c> class) as its target.</summary>
+    public bool TargetsGroup => ExpectedTargetTypes.Any(static t => GroupTypes.Contains(t));
+
+    static readonly IReadOnlySet<string> GroupTypes = Ontology.OntologyCuration.TypesUnder("Group");
 }

@@ -137,15 +137,10 @@ public class InfoboxGraphService
                 continue;
             }
 
-            // Drop qualifier edges: TitleOrPosition targets on person-relationship labels
-            if (targetType == KgNodeTypes.TitleOrPosition && IsPersonRelationshipLabel(edge.Label))
-            {
-                droppedQualifier++;
-                continue;
-            }
-
-            // Drop ForcePower/LightsaberForm targets on person-relationship labels
-            if (targetType is KgNodeTypes.ForcePower or KgNodeTypes.LightsaberForm && IsPersonRelationshipLabel(edge.Label))
+            // Drop qualifier edges: TitleOrPosition / ForcePower / LightsaberForm targets on
+            // person-relationship labels ("Admiral" in "Admiral Gaen Drommel"). On labels that
+            // also accept groups, a title that is the whole value is kept (IsTitleQualifier).
+            if (targetType is KgNodeTypes.TitleOrPosition or KgNodeTypes.ForcePower or KgNodeTypes.LightsaberForm && IsTitleQualifier(edge))
             {
                 droppedQualifier++;
                 continue;
@@ -697,10 +692,10 @@ public class InfoboxGraphService
     }
 
     /// <summary>
-    /// True if an edge label is expected to target a person/character.
-    /// Derived from the registered <see cref="LabelDefinition.ExpectedTargetTypes"/>
-    /// — no hardcoded list. Used to filter qualifier noise (e.g. apprentice_of → "Jedi Master"
-    /// instead of the actual person).
+    /// True if a title-like target on this edge is qualifier noise (e.g. apprentice_of → "Jedi Master"
+    /// instead of the actual person). Derived from the registered
+    /// <see cref="LabelDefinition.ExpectedTargetTypes"/> — no hardcoded list; see
+    /// <see cref="InfoboxDefinitionRegistry.IsTitleQualifier"/>.
     /// </summary>
-    static bool IsPersonRelationshipLabel(string label) => InfoboxDefinitionRegistry.EdgeTargetsPerson(label);
+    static bool IsTitleQualifier(RelationshipEdge edge) => InfoboxDefinitionRegistry.IsTitleQualifier(edge.Label, edge.Meta?.RawValue);
 }

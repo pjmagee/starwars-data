@@ -44,7 +44,6 @@ public class CharacterNodeBuilderTests
     [TestMethod]
     [DataRow(KgNodeTypes.Government)]
     [DataRow(KgNodeTypes.Organization)]
-    [DataRow(KgNodeTypes.Structure)]
     [DataRow(KgNodeTypes.Character)]
     public void Affiliation_NonTrackedTargetType_KeepsAffiliatedWith(string targetType)
     {
@@ -53,6 +52,14 @@ public class CharacterNodeBuilderTests
 
         Assert.AreEqual(1, result.Edges.Count);
         Assert.AreEqual("affiliated_with", result.Edges[0].Label, $"Target type {targetType} keeps the generic label.");
+    }
+
+    [TestMethod]
+    public void Affiliation_StructureTarget_BecomesBasedAt()
+    {
+        // Issue #75: AffiliationRelabel runs after OnFinalize — an academy or casino is where the character is based.
+        var (ctx, builder) = BuildAffiliationCase(KgNodeTypes.Structure);
+        Assert.AreEqual("based_at", builder.Build(ctx).Edges[0].Label);
     }
 
     [TestMethod]

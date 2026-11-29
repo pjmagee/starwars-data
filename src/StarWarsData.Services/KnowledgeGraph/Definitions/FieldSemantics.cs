@@ -271,8 +271,11 @@ internal static class FieldSemantics
         ["Junctions"] = new("has_junction", "junction_of", "Route junctions", ["Location", "TradeRoute"], "location"),
 
         // ── Political / organizational ──
-        ["Affiliation"] = new("affiliated_with", "has_affiliate", "Affiliated organization", ["Organization", "Government"], "political"),
-        ["Affiliation(s)"] = new("affiliated_with", "has_affiliate", "Affiliated organization", ["Organization", "Government"], "political"),
+        // Character, Species and CelestialBody added (#75): allegiance to a person, a species as a
+        // political actor, and a planet / system / sector standing for its polity are genuine
+        // affiliations. Other targets are relabelled by NodeBuilders/AffiliationRelabel.
+        ["Affiliation"] = new("affiliated_with", "has_affiliate", "Affiliation or allegiance", Affiliations, "political"),
+        ["Affiliation(s)"] = new("affiliated_with", "has_affiliate", "Affiliation or allegiance", Affiliations, "political"),
         ["Affiliated organizations"] = new("affiliated_with", "has_affiliate", "Affiliated organizations", ["Organization"], "political"),
         ["Affiliations involved"] = new("affiliated_with", "has_affiliate", "Affiliated organizations", ["Organization"], "political"),
         ["Associations"] = new("associated_with", "associated_with", "Associated organizations", ["Organization"], "political"),
@@ -538,6 +541,18 @@ internal static class FieldSemantics
         // ── Issue #74: Year "Events" links that are not events (NodeBuilders/YearEventRelabel) ──
         // A Year's Events field is a list of sentences ("Chewbacca is born"); the links inside
         // name the people, places and groups involved. Only an Occurrence target is an event.
+        // ── Issue #75: the generic Affiliation field by source and target class (NodeBuilders/AffiliationRelabel) ──
+        // used_by (Users) and owned_by (Owner(s)) already have entries; these are the new labels.
+        ["__involved_in_event"] = new("involved_in_event", "involves", "Taking part in, or used at, an event, holiday or competition (from an Affiliation field)", ["Event"], "temporal"),
+        ["__served_at"] = new("served_at", "serves", "Food or drink served at a cantina, diner or other venue (from an Affiliation field)", ["Structure", "Store", "Location"], "food"),
+        ["__based_at"] = new(
+            "based_at",
+            "base_of",
+            "Based at, working from or attending a building, venue or station (from an Affiliation field)",
+            ["Structure", "Store", "Location", "City", "SpaceStation"],
+            "location"
+        ),
+
         ["__event_involves"] = new(
             "event_involves",
             "involved_in_events_of",
@@ -546,6 +561,9 @@ internal static class FieldSemantics
             "temporal"
         ),
     };
+
+    /// <summary>Declared range of the generic <c>Affiliation</c> field's <c>affiliated_with</c> (#75).</summary>
+    static string[] Affiliations => ["Organization", "Government", "Character", "Person", "Species", "CelestialBody"];
 
     /// <summary>
     /// Declared range of <c>belligerent</c>: groups fight, and so do species (#74: Wookiees, Gungans

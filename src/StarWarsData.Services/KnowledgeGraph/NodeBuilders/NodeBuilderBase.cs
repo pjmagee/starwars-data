@@ -105,6 +105,7 @@ public abstract partial class NodeBuilderBase : INodeBuilder
 
         VesselTargetRelabel.Apply(ctx, edges);
         OnFinalize(ctx, node, edges);
+        AffiliationRelabel.Apply(ctx, edges);
 
         return new NodeBuilderResult(node, edges);
     }
