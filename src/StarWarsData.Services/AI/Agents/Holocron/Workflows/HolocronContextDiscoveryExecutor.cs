@@ -198,7 +198,9 @@ internal sealed class HolocronContextDiscoveryExecutor : Executor<string, string
         var backlinkChunks = new List<HolocronChunkRef>();
         if (!string.IsNullOrWhiteSpace(node.WikiUrl))
         {
-            // Chunk links keep a sub-page slash literal; node.WikiUrl stores it as %2F (issue #57).
+            // Chunk links are stored in node.WikiUrl's form since migration 0025; the decoded
+            // form (literal sub-page slash, issue #57) is still matched for chunks written
+            // before it.
             var backlinkFilter = Builders<ArticleChunk>.Filter.AnyIn(c => c.Links, WikiLinkLookup.UrlForms(node.WikiUrl)) & Builders<ArticleChunk>.Filter.Ne(c => c.PageId, _pageId);
             backlinkChunks = await Chunks
                 .Find(backlinkFilter)

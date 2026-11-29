@@ -116,6 +116,45 @@ time. The chunker re-creates chunks (existing behaviour: skip pages already
 chunked, full re-process when forced), so the hash gives stable identity
 across re-chunkings even if `_id` changes. Backfilled by migration 0013.
 
+#### `search.chunks.links` — the "what links here" field (amended 2026-11-29)
+`links: string[]` (multikey index `links_1`, migration 0012) holds every
+Wookieepedia article a chunk links to. It is what backlink discovery queries
+and what the extractor resolves to `kg.nodes` for add-edge target hints.
+
+- **Source shapes.** Chunk text is markdown converted from the article HTML:
+  prose links are markdown (`[Text](https://starwars.fandom.com/wiki/Page "Title")`)
+  and only table cells keep raw `<a href="...">` anchors.
+  `ArticleChunkingService.ExtractWikiLinks` reads both. Until 2026-11-29 it read only
+  anchors, so ~93% of chunks had an empty array (dev 61k/817k, prod 56k/788k
+  non-empty).
+- **Stored form.** Each URL is put in the `raw.pages.wikiUrl` / `kg.nodes.wikiUrl`
+  form (`ArticleChunkingService.CanonicalWikiUrl`): the `#fragment` is dropped, the
+  title URL-decoded and re-encoded with `Uri.EscapeDataString`. So
+  `Echani_%28martial_art%29/Legends` (markdown) and `…_(Sarrish)` (HTML) become
+  `Echani_%28martial_art%29%2FLegends` and `…_%28Sarrish%29`, and a link equals the
+  node's stored URL. Discovery still also matches the decoded form
+  (`WikiLinkLookup.UrlForms`) for chunks written before the change.
+- **Left out.** Non-article namespaces (`File:`, `Category:`, `Special:`,
+  `Template:`, `Help:`, `Wookieepedia:`, `User:`, …). A colon alone is not a namespace
+  (`Star_Wars:_Episode_IV_A_New_Hope` is kept). The `Star_Wars_Legends` / `Canon`
+  badge links are kept: they are articles but not KG nodes, so they never become
+  Holocron targets.
+- **Backfill.** Migration 0025 recomputes `links` from `text` client-side in `_id`
+  batches, writing only changed documents (no re-embedding; `pageContentHash` would
+  make a chunking run skip these pages). It mirrors the C# rules in JavaScript —
+  change both together. On starwars-dev: 60,644 → 730,601 of 816,622 chunks with
+  links (7.4% → 89.5%), 3,000-chunk sample identical to the C# extractor, 99.3% of
+  distinct targets equal a `raw.pages.wikiUrl`, re-run updates 0.
+- **Effect on consumers.** Backlink discovery finds ~3–4× more chunks for
+  well-linked nodes (dev: Anakin Skywalker 8,968, Galactic Empire 20,850, Human
+  16,784 backlink chunks); the on-demand workflow fetches all of them, so a full
+  enhancement of a hub node runs proportionally more extraction batches. The
+  daily pass (`HolocronAgent.BuildContextAsync`) is capped by
+  `HolocronLinkingPageChunks` and is unaffected in size; its `AnyEq(links, wikiUrl)`
+  lookup now also matches links to pages whose titles contain parentheses, slashes
+  or quotes. Add-edge target hints (`ResolveLinkedEntitiesAsync`) now list the
+  entities linked in prose, not only in tables.
+
 ### The pipeline (5 executors, mirrors Timeline)
 
 ```
@@ -127,7 +166,8 @@ POST /api/holocron/jobs/enhance/{nodeId}
   ↓
 HolocronContextDiscoveryExecutor      [pure C#, no LLM]
   - Pull node from kg.nodes
-  - Find all chunks where links contains node.wikiUrl (stored %2F form or decoded / form,
+  - Find all chunks where links contains node.wikiUrl (links are stored in the node's
+    wikiUrl form since migration 0025; the decoded form is also matched,
     WikiLinkLookup.UrlForms — issue #57) AND pageId != node.pageId
   - For each chunk, look up (nodeId, chunkId) in kg.node_processed_chunks
   - Skip chunks where contentHash matches the processed record (unchanged)

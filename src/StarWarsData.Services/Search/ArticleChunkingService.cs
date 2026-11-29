@@ -931,26 +931,94 @@ public partial class ArticleChunkingService
     }
 
     /// <summary>
-    /// Pulls every Wookieepedia <c>&lt;a href="..."&gt;</c> URL out of a chunk's HTML and
-    /// dedupes the result. Stored on <see cref="ArticleChunk.Links"/> with a multikey index
-    /// so the Holocron agent can answer "which chunks reference this entity's wiki page" in
-    /// O(log N) — the canonical "what links here" signal, exact and prose-aware.
+    /// Pulls every Wookieepedia article link out of a chunk's text and dedupes the result.
+    /// Stored on <see cref="ArticleChunk.Links"/> with a multikey index so the Holocron
+    /// agent can answer "which chunks reference this entity's wiki page" in O(log N) — the
+    /// canonical "what links here" signal, exact and prose-aware.
+    ///
+    /// Chunk text is markdown converted from the article HTML, so prose links are markdown
+    /// (<c>[Text](https://starwars.fandom.com/wiki/Page "Title")</c>) and only tables keep
+    /// raw <c>&lt;a href="..."&gt;</c> anchors; both are read. Each URL is put in the form
+    /// <c>raw.pages.wikiUrl</c> and <c>kg.nodes.wikiUrl</c> use (see
+    /// <see cref="CanonicalWikiUrl"/>), so a link matches the node's stored URL by equality.
+    /// Non-article namespaces (File:, Category:, Special:, …) are dropped.
     ///
     /// Scoped to <c>starwars.fandom.com/wiki/</c> URLs to keep the index size bounded;
-    /// other absolute hrefs (external citations, Wikipedia, etc.) aren't useful here.
+    /// other absolute links (external citations, Wikipedia, etc.) aren't useful here.
+    /// Migration <c>0025-chunk-links-markdown</c> mirrors this function in JavaScript —
+    /// change both together.
     /// </summary>
     public static List<string> ExtractWikiLinks(string text)
     {
         if (string.IsNullOrEmpty(text))
             return [];
         var seen = new HashSet<string>(StringComparer.Ordinal);
+        var result = new List<string>();
         foreach (Match m in WikiLinkRegex().Matches(text))
         {
-            if (m.Groups.Count > 1 && m.Groups[1].Success)
-                seen.Add(m.Groups[1].Value);
+            var raw = m.Groups["html"].Success ? m.Groups["html"].Value : m.Groups["md"].Value;
+            var url = CanonicalWikiUrl(raw);
+            if (url is not null && seen.Add(url))
+                result.Add(url);
         }
-        return [.. seen];
+        return result;
     }
+
+    /// <summary>
+    /// Wookieepedia link → the URL form <c>PageDownloader</c> stores on <c>raw.pages.wikiUrl</c>
+    /// (and Phase 5 copies to <c>kg.nodes.wikiUrl</c>): <c>WikiBase + Uri.EscapeDataString(title)</c>.
+    /// The path is URL-decoded first (markdown links encode parentheses as <c>%28</c>, HTML
+    /// hrefs keep them literal; both keep a sub-page slash literal), then the <c>#fragment</c>
+    /// is dropped and the title re-encoded. Returns null for a link that isn't an article:
+    /// no <c>/wiki/</c> path, an empty title, or a non-article namespace.
+    /// </summary>
+    public static string? CanonicalWikiUrl(string? href)
+    {
+        if (href is null || !href.StartsWith(WikiBase, StringComparison.Ordinal))
+            return null;
+        var path = href[WikiBase.Length..];
+        var hash = path.IndexOf('#');
+        if (hash >= 0)
+            path = path[..hash];
+        var title = Uri.UnescapeDataString(path);
+        if (title.Length == 0)
+            return null;
+        var colon = title.IndexOf(':');
+        if (colon > 0 && NonArticleNamespaces.Contains(title[..colon]))
+            return null;
+        return WikiBase + Uri.EscapeDataString(title);
+    }
+
+    const string WikiBase = "https://starwars.fandom.com/wiki/";
+
+    /// <summary>
+    /// MediaWiki namespaces that never name an article (and so never a KG node). A colon
+    /// alone doesn't mean a namespace: <c>Star_Wars:_Episode_IV_A_New_Hope</c> is an article.
+    /// </summary>
+    static readonly HashSet<string> NonArticleNamespaces = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "File",
+        "Image",
+        "Category",
+        "Special",
+        "Template",
+        "Template_talk",
+        "Help",
+        "Wookieepedia",
+        "Wookieepedia_talk",
+        "User",
+        "User_talk",
+        "User_blog",
+        "Talk",
+        "Forum",
+        "MediaWiki",
+        "Module",
+        "Message_Wall",
+        "Board",
+        "Thread",
+        "Category_talk",
+        "File_talk",
+    };
 
     static bool IsQuotaOrRateLimit(Exception ex) =>
         ex.Message.Contains("429", StringComparison.Ordinal)
@@ -979,10 +1047,13 @@ public partial class ArticleChunkingService
     private static partial Regex ExcessiveWhitespaceRegex();
 
     /// <summary>
-    /// Captures the URL inside <c>&lt;a href="https://starwars.fandom.com/wiki/..."&gt;</c>.
-    /// Stops at the closing quote — chunks routinely contain hundreds of these in
-    /// "Appearances" sections so the regex must be quote-bounded for cheap iteration.
+    /// One pass over a chunk for both link shapes. <c>html</c>: the URL inside
+    /// <c>href="https://starwars.fandom.com/wiki/..."</c>, quote-bounded so the hundreds of
+    /// anchors in an "Appearances" table iterate cheaply. <c>md</c>: the URL of a markdown
+    /// link <c>](https://starwars.fandom.com/wiki/... "optional title")</c>, ending at
+    /// whitespace or the closing parenthesis; one level of balanced literal parentheses
+    /// is allowed so <c>Ahsoka_Tano_(episode)</c> is not cut short.
     /// </summary>
-    [GeneratedRegex("href=\"(https://starwars\\.fandom\\.com/wiki/[^\"]+)\"")]
+    [GeneratedRegex("href=\"(?<html>https://starwars\\.fandom\\.com/wiki/[^\"]+)\"|\\]\\((?<md>https://starwars\\.fandom\\.com/wiki/(?:[^\\s()\"]|\\([^\\s()\"]*\\))+)")]
     private static partial Regex WikiLinkRegex();
 }

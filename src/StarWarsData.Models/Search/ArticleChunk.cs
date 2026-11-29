@@ -64,12 +64,15 @@ public class ArticleChunk
     public float[] Embedding { get; set; } = [];
 
     /// <summary>
-    /// Wookieepedia URLs this chunk's article links to via <c>&lt;a href&gt;</c> tags
-    /// in the rendered HTML stored in <see cref="Text"/>. Deduped, case-sensitive (URLs
-    /// are case-sensitive on Fandom). Multikey-indexed via the
-    /// <c>0012-extract-chunk-links</c> migration so the Holocron agent can efficiently
-    /// answer "which chunks reference page X" — the canonical "what-links-here" signal,
-    /// stronger than infobox-edge ancestry or vector similarity.
+    /// Wookieepedia article URLs this chunk links to — markdown prose links and the
+    /// <c>&lt;a href&gt;</c> anchors left in tables — extracted from <see cref="Text"/> by
+    /// <c>ArticleChunkingService.ExtractWikiLinks</c>. Each URL is in the
+    /// <c>kg.nodes.wikiUrl</c> form (title URL-encoded with <c>Uri.EscapeDataString</c>,
+    /// no <c>#fragment</c>), deduped, case-sensitive; non-article namespaces (File:,
+    /// Category:, …) are left out. Multikey-indexed (<c>links_1</c>, migration 0012;
+    /// backfilled in this form by 0025) so the Holocron agent can answer "which chunks
+    /// reference page X" — the canonical "what-links-here" signal, stronger than
+    /// infobox-edge ancestry or vector similarity.
     /// </summary>
     [BsonElement("links")]
     public List<string> Links { get; set; } = [];

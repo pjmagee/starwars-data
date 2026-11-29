@@ -144,6 +144,7 @@ mongosh "$MDB_MCP_CONNECTION_STRING" --quiet \
 | 0021 | `create-copilot-traces-collection` | Create `chat.copilot_traces` (metadata-only Copilot traces, spec 046) with a TTL index on `expiresAt` + analysis indexes | No (additive) |
 | … | | *(0022–0023: see `migrations/`)* | |
 | 0024 | `chunks-createdat-index` | Index `ix_createdAt` (`createdAt` desc) on `search.chunks` for the Admin chunking-staleness warning (issue #71 follow-up) | No (index only) |
+| 0025 | `chunk-links-markdown` | Recompute `search.chunks.links` from markdown prose links + HTML anchors, in `kg.nodes.wikiUrl` form (spec 020); batched client-side, writes only changed docs, no re-embedding | No (recomputes one derived field) |
 
 ### Dependency order
 
