@@ -127,7 +127,8 @@ POST /api/holocron/jobs/enhance/{nodeId}
   ↓
 HolocronContextDiscoveryExecutor      [pure C#, no LLM]
   - Pull node from kg.nodes
-  - Find all chunks where links contains node.wikiUrl AND pageId != node.pageId
+  - Find all chunks where links contains node.wikiUrl (stored %2F form or decoded / form,
+    WikiLinkLookup.UrlForms — issue #57) AND pageId != node.pageId
   - For each chunk, look up (nodeId, chunkId) in kg.node_processed_chunks
   - Skip chunks where contentHash matches the processed record (unchanged)
   - Persist remaining "new chunks" set in workflow state

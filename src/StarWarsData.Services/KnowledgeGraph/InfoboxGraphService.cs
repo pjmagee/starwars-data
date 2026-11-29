@@ -665,15 +665,10 @@ public class InfoboxGraphService
                 var wikiUrl = doc.Contains(PageBsonFields.WikiUrl) ? doc[PageBsonFields.WikiUrl].AsString : null;
                 var title = doc.Contains(PageBsonFields.Title) ? doc[PageBsonFields.Title].AsString : null;
 
-                if (wikiUrl is not null)
-                {
-                    urlToPageId.TryAdd(wikiUrl, pageId);
-                    urlToPageId.TryAdd(Uri.UnescapeDataString(wikiUrl), pageId);
-                }
+                WikiLinkLookup.Register(urlToPageId, pageId, wikiUrl, title);
 
                 if (title is not null)
                 {
-                    urlToPageId.TryAdd(title, pageId);
                     if (doc.TryGetValue(PageBsonFields.Continuity, out var continuityValue) && continuityValue.IsString && Enum.TryParse<Continuity>(continuityValue.AsString, out var continuity))
                         twinCandidates.Add((pageId, title, continuity));
                 }
