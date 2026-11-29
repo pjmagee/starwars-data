@@ -6,6 +6,7 @@ using StarWarsData.Models;
 using StarWarsData.Models.Entities;
 using StarWarsData.Services.KnowledgeGraph.Definitions;
 using StarWarsData.Services.KnowledgeGraph.NodeBuilders;
+using StarWarsData.Services.KnowledgeGraph.Ontology;
 
 namespace StarWarsData.Services;
 
@@ -18,6 +19,7 @@ namespace StarWarsData.Services;
 /// </summary>
 public class InfoboxGraphService
 {
+    readonly IMongoDatabase _db;
     readonly IMongoCollection<Page> _pages;
     readonly IMongoCollection<GraphNode> _nodes;
     readonly IMongoCollection<RelationshipEdge> _edges;
@@ -28,7 +30,7 @@ public class InfoboxGraphService
 
     public InfoboxGraphService(IMongoClient mongoClient, IOptions<SettingsOptions> settings, ILogger<InfoboxGraphService> logger)
     {
-        var db = mongoClient.GetDatabase(settings.Value.DatabaseName);
+        var db = _db = mongoClient.GetDatabase(settings.Value.DatabaseName);
         _pages = db.GetCollection<Page>(Collections.Pages);
         _nodes = db.GetCollection<GraphNode>(Collections.KgNodes);
         _edges = db.GetCollection<RelationshipEdge>(Collections.KgEdges);
@@ -319,6 +321,9 @@ public class InfoboxGraphService
         await EnsureBidirectionalEdgesViewAsync(ct);
 
         _logger.LogInformation("InfoboxGraph: complete. {Nodes} nodes, {Edges} edges (from {RawEdges} raw), indexes created.", nodes.Count, filteredEdges.Count, edges.Count);
+
+        // kg.ontology: a by-product of the build (spec 048 phase 1); logs and never fails the build.
+        await KgOntologyStore.TryBuildAndSaveAsync(_db, _logger, ct);
     }
 
     /// <summary>

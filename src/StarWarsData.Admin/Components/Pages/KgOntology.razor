@@ -1,0 +1,149 @@
+@page "/kg-ontology"
+@using StarWarsData.Services.KnowledgeGraph.Ontology
+@inject ISnackbar Snackbar
+@inject NavigationManager Navigation
+
+<PageTitle>KG Ontology Issues</PageTitle>
+
+<MudContainer MaxWidth="MaxWidth.ExtraExtraLarge" Class="my-4 px-8">
+    <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Class="mb-6" Dense="true">
+        Phase 5 (Build Infobox Graph) generates <code>kg.ontology</code> after every KG build (spec 048) and checks each edge against the
+        relationship schema. <strong>range-violation</strong>: the target type is outside the label's declared range (FieldSemantics), even
+        allowing sibling types under the same ontology class. <strong>unresolved-target</strong>: ≥ 20 % of a label's edges point at a page that
+        is not a node. <strong>undeclared-label</strong>: a stored label with no FieldSemantics definition. <strong>unclassified-type</strong>: a node
+        type with no ontology class. Fix these in the node builders or FieldSemantics, then rebuild — never patch the data (Principle VI).
+    </MudAlert>
+
+    @if (_loading)
+    {
+        <MudProgressLinear Color="Color.Primary" Indeterminate="true" Class="mb-4" />
+    }
+    else if (_report is null)
+    {
+        <MudAlert Severity="Severity.Warning">@(_error ?? "No ontology build found.")</MudAlert>
+    }
+    else
+    {
+        <MudPaper Class="pa-6 mb-6" Elevation="2">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Justify="Justify.SpaceBetween" Wrap="Wrap.Wrap">
+                <MudStack Spacing="0">
+                    <MudText Typo="Typo.h5">Ontology <code data-testid="ontology-id">@_report.Id</code></MudText>
+                    <MudText Typo="Typo.body2" Color="Color.Secondary">
+                        Schema v@(_report.SchemaVersion) · built @_report.BuiltAt.ToString("yyyy-MM-dd HH:mm:ss") UTC ·
+                        @_report.Nodes.ToString("N0") nodes · @_report.Edges.ToString("N0") edges ·
+                        @_report.Classes classes · @_report.Relations relations
+                    </MudText>
+                </MudStack>
+                <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh" OnClick="Load">Reload</MudButton>
+            </MudStack>
+            <MudStack Row="true" Spacing="2" Class="mt-4" Wrap="Wrap.Wrap">
+                <MudChip T="string" Color="@(_kind is null ? Color.Primary : Color.Default)" OnClick="@(() => _kind = null)">
+                    All issues: @_report.Issues.Count
+                </MudChip>
+                @foreach (var g in _report.Issues.GroupBy(i => i.Kind).OrderByDescending(g => g.Count()))
+                {
+                    var kind = g.Key;
+                    <MudChip T="string" Color="@(_kind == kind ? Color.Primary : Color.Default)" OnClick="@(() => _kind = kind)">
+                        @kind: @g.Count() (@g.Sum(i => i.Edges).ToString("N0") edges)
+                    </MudChip>
+                }
+            </MudStack>
+        </MudPaper>
+
+        <MudPaper Class="pa-6 mb-6" Elevation="2">
+            <MudDataGrid T="OntologyIssue" Items="_report.Issues" Dense="true" Hover="true" SortMode="SortMode.Multiple"
+                         QuickFilter="@_quickFilter" RowsPerPage="50">
+                <ToolBarContent>
+                    <MudText Typo="Typo.h6">Issues</MudText>
+                    <MudSpacer />
+                    <MudSelect T="string" @bind-Value="_kind" Label="Kind" Clearable="true" Dense="true" Class="mr-4" Style="max-width: 220px;">
+                        @foreach (var k in _report.Issues.Select(i => i.Kind).Distinct().Order())
+                        {
+                            <MudSelectItem T="string" Value="@k">@k</MudSelectItem>
+                        }
+                    </MudSelect>
+                    <MudTextField @bind-Value="_search" Placeholder="Label or type" Adornment="Adornment.Start"
+                                  AdornmentIcon="@Icons.Material.Filled.Search" Immediate="true" Class="mt-0" Style="max-width: 260px;" />
+                </ToolBarContent>
+                <Columns>
+                    <HierarchyColumn T="OntologyIssue" ButtonDisabledFunc="@(i => i.Examples is not { Count: > 0 })" />
+                    <PropertyColumn Property="x => x.Kind" Title="Kind" />
+                    <PropertyColumn Property="x => x.Label" Title="Label" />
+                    <PropertyColumn Property="x => x.FromType" Title="From type(s)" />
+                    <PropertyColumn Property="x => x.ToType" Title="To type" />
+                    <PropertyColumn Property="x => x.Edges" Title="Edges" Format="N0" InitialDirection="SortDirection.Descending" />
+                    <PropertyColumn Property="x => x.Detail" Title="Detail" Sortable="false" />
+                </Columns>
+                <ChildRowContent>
+                    <MudSimpleTable Dense="true" Elevation="0" Class="ml-12">
+                        <thead><tr><th>From</th><th>From type</th><th>To</th><th>To type</th></tr></thead>
+                        <tbody>
+                            @foreach (var e in context.Item.Examples ?? [])
+                            {
+                                <tr>
+                                    <td>@e.FromName <MudText Typo="Typo.caption" Color="Color.Secondary">#@e.FromId</MudText></td>
+                                    <td>@e.FromType</td>
+                                    <td>@e.ToName <MudText Typo="Typo.caption" Color="Color.Secondary">#@e.ToId</MudText></td>
+                                    <td>@(string.IsNullOrEmpty(e.ToType) ? "—" : e.ToType)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
+                </ChildRowContent>
+                <PagerContent>
+                    <MudDataGridPager T="OntologyIssue" PageSizeOptions="@(new[] { 25, 50, 100, 250 })" />
+                </PagerContent>
+            </MudDataGrid>
+        </MudPaper>
+    }
+</MudContainer>
+
+@code {
+    bool _loading = true;
+    string? _error;
+    string? _kind;
+    string _search = "";
+    KgOntologyIssueReport? _report;
+
+    HttpClient? _http;
+    HttpClient Api => _http ??= new HttpClient { BaseAddress = new Uri(Navigation.BaseUri) };
+
+    Func<OntologyIssue, bool> _quickFilter => i =>
+        (_kind is null || i.Kind == _kind)
+        && (string.IsNullOrWhiteSpace(_search)
+            || i.Label.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || (i.FromType?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false)
+            || (i.ToType?.Contains(_search, StringComparison.OrdinalIgnoreCase) ?? false));
+
+    protected override Task OnInitializedAsync() => Load();
+
+    async Task Load()
+    {
+        _loading = true;
+        try
+        {
+            var response = await Api.GetAsync("api/admin/kg/ontology/issues");
+            if (response.IsSuccessStatusCode)
+            {
+                _report = await response.Content.ReadFromJsonAsync<KgOntologyIssueReport>();
+                _error = null;
+            }
+            else
+            {
+                _report = null;
+                _error = response.StatusCode == System.Net.HttpStatusCode.NotFound
+                    ? "kg.ontology is empty: run Phase 5 (Build Infobox Graph) to generate it."
+                    : $"Failed to load the ontology: {(int)response.StatusCode}";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"Failed to load the ontology: {ex.Message}";
+            Snackbar.Add(_error, Severity.Error);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+}
