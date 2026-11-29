@@ -1,5 +1,6 @@
 using MongoDB.Bson;
 using StarWarsData.Models.Entities;
+using StarWarsData.Services.KnowledgeGraph.Definitions;
 
 namespace StarWarsData.Services.AI.Agents.Holocron;
 
@@ -12,6 +13,17 @@ namespace StarWarsData.Services.AI.Agents.Holocron;
 /// </summary>
 public static class HolocronPreflight
 {
+    /// <summary>
+    /// Declared target types of every canonical edge label, from <c>FieldSemantics.Relationships</c>
+    /// (unioned across the infobox fields that share a label). Its keys are the labels an
+    /// <c>addEdges</c> proposal may use. The prompt lists these targets next to each label and the
+    /// consolidator rejects a proposal whose target type is not among them, so both read this one map.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, HashSet<string>> ExpectedTargetsByLabel = InfoboxDefinitionRegistry
+        .AllLabelDefinitions()
+        .GroupBy(d => d.Label, StringComparer.OrdinalIgnoreCase)
+        .ToDictionary(g => g.Key, g => g.SelectMany(d => d.ExpectedTargetTypes).ToHashSet(StringComparer.OrdinalIgnoreCase), StringComparer.OrdinalIgnoreCase);
+
     /// <summary>
     /// True when the targeted bound on <paramref name="edge"/> is either null or
     /// explicitly tagged <see cref="EdgeBoundsSource.Lifecycle"/>. Untagged
