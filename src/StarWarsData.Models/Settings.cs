@@ -155,6 +155,15 @@ public class SettingsOptions
     public string CopilotPlaybookMode { get; set; } = "Inline";
 
     /// <summary>
+    /// Spec 048 research prototype: how the Ask agent uses the generated KG ontology
+    /// (<c>kg.ontology</c>). <c>Off</c> (default, production behaviour); <c>Card</c> — a compact
+    /// schema card appended to the system prompt; <c>Paths</c> — the <c>follow_path</c> tool, which
+    /// walks a typed relation path from several entities in one call and checks each hop against
+    /// the ontology; <c>CardAndPaths</c> — both. Measured in specs/048-kg-ontology/research.md.
+    /// </summary>
+    public string AgentOntologyMode { get; set; } = "Off";
+
+    /// <summary>
     /// The model to use for character timeline generation (Phase 6). Was gpt-5.4 until the
     /// 2026-11-28 eval (ADR-012 amendment). The Admin <c>appsettings.json</c> also sets it.
     /// </summary>
@@ -288,6 +297,9 @@ public static class Collections
     public const string KgCrawlState = "kg.crawl_state";
     public const string KgBatchJobs = "kg.batch_jobs";
     public const string KgLabels = "kg.labels";
+
+    /// <summary>Generated application ontology, one document per build, newest wins (spec 048, research prototype).</summary>
+    public const string KgOntology = "kg.ontology";
 
     // ── Knowledge graph enrichments (Phase 2 — Holocron agent) ──
     // Append-only agent additions to the KG, joined into the *.enriched views at read time.

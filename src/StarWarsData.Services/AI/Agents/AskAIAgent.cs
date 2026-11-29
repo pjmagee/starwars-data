@@ -14,6 +14,7 @@ using StarWarsData.Models;
 using StarWarsData.Services.AI;
 using StarWarsData.Services.AI.Guardrails;
 using StarWarsData.Services.AI.RequestContext;
+using StarWarsData.Services.KnowledgeGraph.Ontology;
 
 namespace StarWarsData.Services.AI.Agents;
 
@@ -40,7 +41,8 @@ public sealed class AskAIAgent(
     OpenAiStatusService aiStatus,
     ILoggerFactory loggerFactory,
     IHttpContextAccessor httpContextAccessor,
-    [FromKeyedServices("mongodb-mcp")] McpClient? mcpClient = null
+    [FromKeyedServices("mongodb-mcp")] McpClient? mcpClient = null,
+    KgOntologyProvider? ontologyProvider = null
 )
 {
     /// <summary>Model round trips the tool loop allows per turn (<c>MaximumIterationsPerRequest</c>), shared with the tool-call budget.</summary>
@@ -84,6 +86,21 @@ public sealed class AskAIAgent(
         // them all in the prompt; Off sends the core prompt alone.
         var playbookMode = AgentPlaybooks.ParseMode(settings.AskPlaybookMode, AgentPlaybookMode.Inline);
         var instructions = AgentPrompts.Build(AgentPlaybooks.Ask, playbookMode);
+
+        // Spec 048 research prototype (off by default): the generated KG ontology as a schema card
+        // in the prompt and/or the follow_path tool. Not part of the ADR-013 tool budget.
+        var ontologyMode = KgOntologyProvider.ParseMode(settings.AgentOntologyMode);
+        if (ontologyMode != AgentOntologyMode.Off && ontologyProvider is not null)
+        {
+            var ontology = ontologyProvider.GetAsync().GetAwaiter().GetResult();
+            if (ontologyMode.HasFlag(AgentOntologyMode.Card))
+                instructions = instructions + "\n\n" + OntologyCard.Render(ontology);
+            if (ontologyMode.HasFlag(AgentOntologyMode.Paths))
+                tools.InsertRange(
+                    tools.FindIndex(t => t.Name == ToolNames.GraphRAG.GetRelationships) + 1,
+                    new OntologyToolkit(ontologyProvider, mongoClient, settings.DatabaseName, filterContext).AsAIFunctions(serializerOptions)
+                );
+        }
         var skills = playbookMode == AgentPlaybookMode.Skills ? AgentPlaybooks.CreateSkillsProvider(AgentPlaybooks.Ask, loggerFactory) : null;
 
         // Explicit function-invocation wiring with a hard iteration cap. Default is 40, which

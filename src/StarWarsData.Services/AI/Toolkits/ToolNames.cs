@@ -65,6 +65,15 @@ public static class ToolNames
         public const string DescribeSchema = "describe_schema";
     }
 
+    /// <summary>
+    /// <see cref="OntologyToolkit"/> — spec 048 research prototype, registered only when
+    /// <c>Settings.AgentOntologyMode</c> includes <c>Paths</c>. Not part of the ADR-013 budget.
+    /// </summary>
+    public static class Ontology
+    {
+        public const string FollowPath = "follow_path";
+    }
+
     /// <summary>Wiki / external search tools registered outside the toolkit classes.</summary>
     public static class Wiki
     {

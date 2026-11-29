@@ -164,6 +164,13 @@ public sealed class EvalHost : IAsyncDisposable
             if (!mode.Equals(productionDefault, StringComparison.OrdinalIgnoreCase))
                 notes.Add($"{(Env(variable) is null ? "EVAL_PLAYBOOKS" : variable)}={mode} overrides Settings.{setting} (production default: {productionDefault})");
         }
+        // Spec 048 research prototype: EVAL_ONTOLOGY = Off | Card | Paths | CardAndPaths.
+        if (Env("EVAL_ONTOLOGY") is { } ontologyMode)
+        {
+            overrides["Settings:AgentOntologyMode"] = ontologyMode;
+            if (!ontologyMode.Equals(defaults.AgentOntologyMode, StringComparison.OrdinalIgnoreCase))
+                notes.Add($"EVAL_ONTOLOGY={ontologyMode} overrides Settings.AgentOntologyMode (production default: {defaults.AgentOntologyMode})");
+        }
         if (Env("EVAL_MODEL") is { } model)
         {
             overrides["Settings:OpenAiModel"] = model;
