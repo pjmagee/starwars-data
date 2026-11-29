@@ -3,54 +3,60 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.AI;
 using StarWarsData.Models.Queries;
+using StarWarsData.Services.AI.RequestContext;
 
 namespace StarWarsData.Services;
 
 /// <summary>
 /// AI tools that emit UI component descriptors (tables, charts, graphs, timelines,
-/// infoboxes, markdown, Aurebesh) consumed by the Blazor frontend.
+/// infoboxes, markdown, Aurebesh) consumed by the Blazor frontend. Ask agent only — the
+/// Copilot sidebar has no render surface, so none of the shared data-tool descriptions
+/// mention these tools (spec 046 FR-5, ADR-013).
 ///
-/// These tools do not fetch data themselves — the agent gathers facts with the
-/// other toolkits (DataExplorer, GraphRAG, KGAnalytics) and then invokes one of
-/// these render_* tools to describe HOW the answer should be presented.
-///
-/// Every descriptor accepts an optional <c>references</c> list so the frontend
-/// can surface source attribution (title + wikiUrl) for the pages used.
+/// These tools do not fetch data: the agent gathers facts with the data toolkits and then
+/// calls one render_* tool to say HOW the answer is presented. The parameter names and the
+/// returned descriptor shapes are a wire contract with <c>Ask.razor</c> — descriptions may be
+/// tightened, signatures may not change.
 /// </summary>
 public class ComponentToolkit
 {
-    const string ReferencesParamDescription =
-        "Source references for EVERY distinct entity represented in this visualization. "
-        + "PREFERRED shape: pass ONLY the entity's `pageId` (verbatim from a KG tool result — search_entities, "
-        + "get_entity_relationships, count_nodes_by_property sources[], etc). The system resolves the name and "
-        + "every navigation link (wiki, graph, galaxy map, timeline) — you do not pass a url. Use the legacy "
-        + "title+url shape ONLY for a source that has no pageId. "
-        + "If the chart/table/graph has N named entity rows, segments, or nodes, you MUST provide N references — "
-        + "one per item. Do NOT curate a subset, do NOT limit to 'the top 5', and do NOT omit references for items "
-        + "you didn't write about in prose. If an individual item has neither a pageId nor a url (e.g. it came from "
-        + "aggregation with no source attached) omit only that one entry. A 50-item donut chart must produce ~50 "
-        + "references, not 8. Never invent a pageId or url.";
+    readonly IToolFilterContext _filter;
 
-    const string MobileSummaryParamDescription =
-        "REQUIRED for mobile users. Concise markdown summary (3-6 bullet points or short paragraphs) of "
-        + "the visualization's key insights — top items, distribution, outliers, key facts. Shown to users on "
-        + "narrow viewports (< 960px) where the chart/graph/table cannot be rendered legibly. This is the "
-        + "ONLY thing mobile users will see in place of the visual, so include the actual numeric values, "
-        + "key entity names in **bold**, and the takeaway. Always populate this — never leave it null.";
+    /// <param name="filterContext">
+    /// Ambient site filter. Graph descriptors default their <c>continuity</c> from it so a
+    /// rendered graph honours the Canon/Legends filter even when the model omits the argument
+    /// (<c>AskGraphView</c> sends no continuity at all for a blank descriptor value).
+    /// </param>
+    public ComponentToolkit(IToolFilterContext? filterContext = null) => _filter = filterContext ?? FixedToolFilterContext.None;
+
+    /// <summary>
+    /// The continuity a graph descriptor is drawn with: the site filter when there is one (an
+    /// argument can never widen past it — ADR-013, amended 2026-11-28), otherwise an explicit
+    /// Canon/Legends, otherwise null (no filter).
+    /// </summary>
+    ContinuityScope ResolveContinuity(string? explicitArg) => _filter.ResolveContinuity(explicitArg);
+
+    const string ReferencesParamDescription =
+        "Sources: one entry per entity shown (every row, slice or node — not a curated subset). Prefer {pageId} copied from a tool "
+        + "result; the name and links are resolved for you. Use {title, url} only for a source with no pageId. Never invent either.";
+
+    const string ContinuityParamDescription = "Omit: the site's continuity filter applies and cannot be widened. Canon or Legends narrows an unfiltered site.";
+
+    const string MobileSummaryParamDescription = "Required. 3-6 markdown bullets with the actual numbers and key names in **bold** — shown instead of the visual on narrow screens.";
 
     [Description(
         """
-        Render a paginated table browsing pages of a given infobox type.
-        The frontend fetches row data from the API using infoboxType to filter Pages by infobox.Template.
-        Do NOT query or pass row data yourself — just configure which type and fields to show.
+        Render a paginated, browsable table of every page of one infobox type. The frontend loads
+        the rows itself — pass only the type and 3-6 field labels to show as columns. For rows you
+        gathered or computed yourself, use render_data_table.
         """
     )]
     public TableDescriptor RenderTable(
-        [Description("Descriptive title for the table")] string title,
-        [Description("Infobox type name, e.g. Character, Battle, Planet, ForcePower, Species, War, Food, Droid.")] string infoboxType,
-        [Description("infobox.Data label names to show as columns, e.g. [\"Born\", \"Died\", \"Homeworld\", \"Species\"]. Pick 3-6 relevant fields.")] List<string> fields,
-        [Description("Optional text search to filter results by page title")] string? search = null,
-        [Description("Number of rows per page (default 25)")] int pageSize = 25,
+        [Description("Table title.")] string title,
+        [Description("Infobox type, e.g. Character, Battle, Species, ForcePower.")] string infoboxType,
+        [Description("Infobox field labels to show as columns, e.g. [\"Born\", \"Died\", \"Homeworld\"].")] List<string> fields,
+        [Description("Optional text filter on page titles.")] string? search = null,
+        [Description("Rows per page (default 25).")] int pageSize = 25,
         [Description(ReferencesParamDescription)] List<Reference>? references = null,
         [Description(MobileSummaryParamDescription)] string mobileSummary = ""
     )
@@ -69,16 +75,14 @@ public class ComponentToolkit
 
     [Description(
         """
-        Render an ad-hoc data table with inline row data you provide.
-        Use for custom aggregation results, cross-type queries, temporal facet comparisons,
-        or computed data that doesn't map to a single infobox type.
-        You MUST query the data first and pass the actual rows.
+        Render a table from rows you pass in — lists, comparisons, aggregation results. Every cell
+        must come from a tool result of this conversation.
         """
     )]
     public DataTableDescriptor RenderDataTable(
-        [Description("Descriptive title for the table")] string title,
-        [Description("Column header names")] List<string> columns,
-        [Description("Row data — each row is a list of string values in the same order as columns")] List<List<string>> rows,
+        [Description("Table title.")] string title,
+        [Description("Column headers.")] List<string> columns,
+        [Description("Rows; each row lists its cell values in column order.")] List<List<string>> rows,
         [Description(ReferencesParamDescription)] List<Reference>? references = null,
         [Description(MobileSummaryParamDescription)] string mobileSummary = ""
     )
@@ -95,27 +99,23 @@ public class ComponentToolkit
 
     [Description(
         """
-        Render a chart with pre-computed aggregated data for counts, comparisons, distributions, or trends.
-        You MUST aggregate the data first (use the KGAnalytics tools) and pass the results here.
-
-        CRITICAL — NEVER FABRICATE NUMBERS. Every value in `series` MUST come from a tool result
-        you received in this conversation (count_nodes_by_property, count_related_entities,
-        count_by_year_range, etc.). Do not invent plausible-looking counts. If a value is missing
-        from the tool result, label it "Unknown" or omit it.
-
-        Chart selection cheat sheet:
-          counts/rankings → Bar (top N) or Pie/Donut (distribution)
-          time series     → TimeSeries (with timeSeries param) or Line
-          comparisons     → Radar (multi-axis) or StackedBar (multi-dimension)
+        Render a chart from numbers you pass in. Every value must come from a tool result of this
+        conversation (count_entities, count_by_year_range, top_connected_entities,
+        get_entity_details.relationshipCounts) — never estimated.
+          Bar: ranking / top N · Pie, Donut, Rose: share of a whole · Line: trend over years or
+          buckets · StackedBar: several series per category · Radar: entities compared on shared
+          axes · TimeSeries: real calendar dates only.
+        Category names go in xAxisLabels (Bar, Line, StackedBar, Radar) or labels (Pie, Donut,
+        Rose), one per data value. Beyond 15 categories the smallest are folded into "Other".
         """
     )]
     public ChartDescriptor RenderChart(
-        [Description("Bar, Line, Pie, Donut, Rose, StackedBar, TimeSeries, or Radar")] string chartType,
-        [Description("Descriptive title for the chart")] string title,
-        [Description("For Bar/Line/StackedBar/Radar: category labels for the X-axis (Radar: axis names)")] List<string>? xAxisLabels = null,
-        [Description("For Pie/Donut/Rose: slice labels")] List<string>? labels = null,
-        [Description("For Bar/Line/StackedBar/Pie/Donut/Rose/Radar: array of { name, data: number[] }")] List<ChartSeries>? series = null,
-        [Description("For TimeSeries: array of { name, data: [{ x: ISO-date-string, y: number }] }")] List<TimeSeriesChartSeries>? timeSeries = null,
+        [Description("Bar, Line, Pie, Donut, Rose, StackedBar, TimeSeries or Radar.")] string chartType,
+        [Description("Chart title.")] string title,
+        [Description("Bar/Line/StackedBar: category names on the X axis, one per data value. Radar: axis names.")] List<string>? xAxisLabels = null,
+        [Description("Pie/Donut/Rose: slice names, one per data value.")] List<string>? labels = null,
+        [Description("All types except TimeSeries: [{ name, data: number[] }], one value per label.")] List<ChartSeries>? series = null,
+        [Description("TimeSeries only: [{ name, data: [{ x: ISO date, y: number }] }].")] List<TimeSeriesChartSeries>? timeSeries = null,
         [Description(ReferencesParamDescription)] List<Reference>? references = null,
         [Description(MobileSummaryParamDescription)] string mobileSummary = ""
     )
@@ -123,7 +123,7 @@ public class ComponentToolkit
         if (!Enum.TryParse<AskChartType>(chartType, ignoreCase: true, out var parsedType))
             parsedType = AskChartType.Bar;
 
-        return new ChartDescriptor
+        var chart = new ChartDescriptor
         {
             Title = title,
             ChartType = parsedType,
@@ -134,58 +134,36 @@ public class ComponentToolkit
             MobileSummary = mobileSummary,
             References = references,
         };
+
+        // Repair what can be repaired (names in the wrong parameter, mismatched lengths, too many
+        // categories); reject — with the exact fix — what cannot. See ChartNormalizer.
+        var changes = ChartNormalizer.Normalize(chart);
+        if (changes.Count > 0)
+            chart.Note = string.Join(" ", changes);
+        return chart;
     }
 
     [Description(
         """
-        Render a relationship graph powered by the knowledge graph (kg.edges).
-
-        REQUIRED PRECONDITION — CALL get_relationship_types(rootEntityId) FIRST, EVERY TIME.
-        This is not optional, not a shortcut you may skip, and not something you can satisfy
-        from memory or training data. KG edge labels are normalized from infobox field names,
-        vary by source template, and the same semantic concept may have several variants
-        (child_of vs son_of vs daughter_of, found_at vs originates_from, etc.). Passing labels
-        that don't exist on this entity silently produces an empty graph.
-
-        Workflow for EVERY render_graph call:
-          1. search_entities → resolve the PageId for the root.
-          2. get_relationship_types(rootEntityId) → list the labels that actually exist.
-          3. render_graph with labels drawn ONLY from step 2's output — never from guesses,
-             never from typical-family/political/alliance cheatsheets, never from training data.
-
-        Pass ONLY labels semantically relevant to the question, not the full step-2 list.
-        Question-domain → label set examples (always verified against step 2):
-          "family tree / ancestry / lineage / kin"  → child_of, parent_of, sibling_of,
-                                                      partner_of, family, spouse_of, married_to
-          "political hierarchy / org chart"         → head_of_state, member_of, leads,
-                                                      subordinate_of, governs
-          "military / who fought where"             → commanded_by, fought_in, allied_with,
-                                                      enemy_of, participated_in
-        Irrelevant labels (e.g. `affiliated_with`, `fought_in` on a family-tree query) widen the
-        BFS at every hop and pull in Battles, Factions, Ships, and Planets — the graph then
-        stops being a family tree. Use `enabledLabels` for UI-default pruning, NOT to
-        compensate for an overly wide `labels`.
-
-        Layout modes:
-          Tree  = hierarchical top-down (works for any entity type: Characters, Governments)
-          Force = physics-based network for general exploration (default)
-        Do NOT use this for shortest-path results — use render_path instead.
-
-        HARD ANTI-PATTERN: calling render_graph with labels=["child_of","parent_of",...] or any
-        other hand-picked list without a preceding get_relationship_types call in this
-        conversation. The tool-call budget will penalise it and the evaluator will mark it
-        as a skipped precondition.
+        Render an interactive relationship graph around one entity of ANY type (a Character, an
+        organisation, a government, a family, a battle …); the frontend loads the edges itself
+        from the labels you pass. `labels` must exist on the root entity — take them from
+        get_entity_details.relationshipCounts or get_relationships.labelCounts — and include only
+        those relevant to the question: every extra label widens the graph at each hop.
+        layoutMode Tree for hierarchies (command structures, org charts, successions, a family
+        drawn as a graph), Force for networks. The dedicated family-tree card is
+        render_family_tree; a shortest path is render_path.
         """
     )]
     public GraphDescriptor RenderGraph(
-        [Description("The entity's PageId from the knowledge graph (from search_entities)")] int rootEntityId,
-        [Description("The entity's display name")] string rootEntityName,
-        [Description("Descriptive title for the graph")] string title,
-        [Description("KG edge labels to traverse. Pass only labels relevant to the question, not all available labels.")] List<string> labels,
-        [Description("Traversal depth from the root. 1 = direct only, 2 = default (direct + one hop), 3 = deeper hierarchies/family trees.")] int maxDepth = 2,
-        [Description("Subset of labels to enable by default in the UI. If omitted, all labels are enabled.")] List<string>? enabledLabels = null,
-        [Description("'Tree' for hierarchical top-down (family trees, org charts, political hierarchies), 'Force' for physics-based network (default).")] string layoutMode = "Force",
-        [Description("Optional continuity filter: Canon, Legends, or omit for all")] string? continuity = null,
+        [Description("PageId of the root entity (from a tool result). Any entity type.")] int rootEntityId,
+        [Description("Display name of the root entity.")] string rootEntityName,
+        [Description("Graph title.")] string title,
+        [Description("Relationship labels to traverse — existing on the root and relevant to the question. At least one.")] List<string> labels,
+        [Description("Hops from the root: 1 direct only, 2 default, 3 for deep hierarchies.")] int maxDepth = 2,
+        [Description("Subset of labels switched on initially. Omit to enable all.")] List<string>? enabledLabels = null,
+        [Description("Tree (top-down hierarchy) or Force (network, default).")] string layoutMode = "Force",
+        [Description(ContinuityParamDescription)] string? continuity = null,
         [Description(ReferencesParamDescription)] List<Reference>? references = null,
         [Description(MobileSummaryParamDescription)] string mobileSummary = ""
     )
@@ -197,41 +175,49 @@ public class ComponentToolkit
         if (parsedMode == GraphLayoutMode.Path)
             parsedMode = GraphLayoutMode.Force;
 
+        // A graph with no labels loads no edges: an empty canvas. Reject it with the fix.
+        var cleanLabels = (labels ?? []).Where(l => !string.IsNullOrWhiteSpace(l)).Select(l => l.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (cleanLabels.Count == 0)
+            throw new RenderArgumentException(
+                "render_graph was not rendered: `labels` is empty, so the graph would have no edges. Pass the relationship labels to draw — read them from get_entity_details.relationshipCounts for the root entity — and call render_graph again."
+            );
+
+        var scope = ResolveContinuity(continuity);
         return new GraphDescriptor
         {
             Title = title,
             RootEntityId = rootEntityId,
             RootEntityName = rootEntityName,
             MaxDepth = maxDepth,
-            Labels = labels,
+            Labels = cleanLabels,
             EnabledLabels = enabledLabels,
             LayoutMode = parsedMode,
-            Continuity = continuity,
+            Continuity = scope.Arg,
             MobileSummary = mobileSummary,
             References = references,
+            Note = scope.PolicyNote,
         };
     }
 
     [Description(
         """
-        Render a focused path graph showing only the shortest connection between two entities.
-        Call find_connections() first to discover the path, then pass the path steps here.
-        The frontend renders only the specified nodes and edges — no BFS expansion.
-        Nodes are arranged left-to-right in chain order.
+        Render the shortest connection between two entities as a left-to-right chain. First call
+        get_relationships(mode="path") and pass its `path` steps unchanged as pathSteps.
         """
     )]
     public GraphDescriptor RenderPath(
-        [Description("Descriptive title for the path graph")] string title,
-        [Description("PageId of the starting entity")] int fromEntityId,
-        [Description("Display name of the starting entity")] string fromEntityName,
-        [Description("PageId of the ending entity")] int toEntityId,
-        [Description("Display name of the ending entity")] string toEntityName,
-        [Description("Path steps from find_connections(). Each step: { fromId, fromName, fromType, toId, toName, toType, label, evidence }")] List<PathStepInput> pathSteps,
-        [Description("Optional continuity filter: Canon, Legends, or omit for all")] string? continuity = null,
+        [Description("Graph title.")] string title,
+        [Description("PageId of the first entity.")] int fromEntityId,
+        [Description("Name of the first entity.")] string fromEntityName,
+        [Description("PageId of the second entity.")] int toEntityId,
+        [Description("Name of the second entity.")] string toEntityName,
+        [Description("The `path` array from get_relationships(mode=\"path\"), unchanged.")] List<PathStepInput> pathSteps,
+        [Description(ContinuityParamDescription)] string? continuity = null,
         [Description(ReferencesParamDescription)] List<Reference>? references = null,
         [Description(MobileSummaryParamDescription)] string mobileSummary = ""
     )
     {
+        var scope = ResolveContinuity(continuity);
         return new GraphDescriptor
         {
             Title = title,
@@ -240,7 +226,8 @@ public class ComponentToolkit
             MaxDepth = pathSteps.Count,
             Labels = pathSteps.Select(s => s.Label).Distinct().ToList(),
             LayoutMode = GraphLayoutMode.Path,
-            Continuity = continuity,
+            Continuity = scope.Arg,
+            Note = scope.PolicyNote,
             MobileSummary = mobileSummary,
             PathData = new PathData
             {
@@ -268,40 +255,22 @@ public class ComponentToolkit
 
     [Description(
         """
-        Render a marriage-aware, generation-aligned family tree for a single
-        focal Character. USE THIS for kinship questions: "family tree", "lineage",
-        "ancestry", "genealogy", "who is X's parent/child/spouse", "trace X's
-        heritage". Spouses cluster as paired units above their kids; generations
-        align by genealogical depth, not BFS depth from the focal node.
-
-        REQUIRED PRECONDITION:
-          1. Call search_entities(query) FIRST to resolve the user's name to a
-             PageId.
-          2. Verify the resolved entity's `type == "Character"`. If it is anything
-             else (Family aggregate, Organization, Government, …), STOP and emit
-             a markdown summary instead of calling this tool.
-
-        HARD ANTI-PATTERNS — do not call this tool for:
-          - A Family aggregate node (e.g. "Skywalker family"). Use search_entities
-            to disambiguate and pick the specific Character root the user named.
-          - Political hierarchies, military command chains, organization rosters,
-            or any non-kinship relationship. Use render_graph (Tree mode).
-          - Multiple roots in one tree. The tool renders ONE focal Character and
-            their genealogy. For a comparison across families, render two trees.
-
-        The tool takes NO `labels` / `enabledLabels` parameters. Family edge
-        labels are fixed server-side (parent_of, child_of, sibling_of,
-        partner_of, spouse_of, married_to, family, has_relative). Any
-        client-supplied label list is ignored.
+        Render a generation-aligned family tree (spouses paired, children below) around ONE focal
+        Character — for kinship questions: family tree, ancestry, lineage, parents, children,
+        spouse. The tree grows outwards from that person, so for a whole family ("the
+        Skywalkers") root it on a central member: search_entities lists a Family's `members`,
+        most central first. A Family, organisation or story page itself cannot be the root.
+        Kinship labels are fixed server-side, so there is no labels parameter. Not for
+        hierarchies or command structures — those are render_graph with layoutMode Tree.
         """
     )]
     public FamilyTreeDescriptor RenderFamilyTree(
-        [Description("PageId of the focal Character (resolved via search_entities). Must resolve to a Character entity — Family/Organization/Government roots will be rejected.")] int rootEntityId,
-        [Description("Display name of the focal Character. Used as the chart caption.")] string rootEntityName,
-        [Description("Caption above the chart, e.g. \"Skywalker family tree centered on Anakin\".")] string title,
+        [Description("PageId of the focal Character (from search_entities: a Character match, or one of a Family's `members`).")] int rootEntityId,
+        [Description("Display name of the focal Character.")] string rootEntityName,
+        [Description("Caption above the tree.")] string title,
         [Description(MobileSummaryParamDescription)] string mobileSummary,
-        [Description("Generations to expand in each direction (ancestors + descendants). Clamped to [1..5]. Default 3.")] int maxDepth = 3,
-        [Description("Optional continuity filter: Canon, Legends, or omit for both.")] string? continuity = null,
+        [Description("Generations to expand each way, 1-5 (default 3).")] int maxDepth = 3,
+        [Description(ContinuityParamDescription)] string? continuity = null,
         [Description(ReferencesParamDescription)] List<Reference>? references = null
     )
     {
@@ -314,52 +283,42 @@ public class ComponentToolkit
         // exactly the way RenderGraph hands off to AskGraphView. People/Kinship/Limitations
         // are populated client-side after the projection lands; the tool itself does not
         // call the endpoint or fabricate kinship data.
+        var scope = ResolveContinuity(continuity);
         return new FamilyTreeDescriptor
         {
             Title = title,
             RootEntityId = rootEntityId,
             RootEntityName = rootEntityName,
             MaxDepth = clampedDepth,
-            Continuity = continuity,
+            Continuity = scope.Arg,
             MobileSummary = mobileSummary,
             References = references,
+            Note = scope.PolicyNote,
         };
     }
 
     [Description(
         """
-        Render a timeline of events. Supports two calendar modes:
-
-        • Galactic (default) — in-universe BBY/ABY dates, e.g. "battles during the Clone Wars"
-          or "what happened between 20 BBY and 4 ABY". Use yearFrom/yearTo as magnitudes
-          paired with yearFromDemarcation/yearToDemarcation set to "BBY" or "ABY".
-          Typical categories: Battle, War, Character, Era, Treaty, Government.
-
-        • Real — real-world publication/release dates for Star Wars media, e.g.
-          "publication history of canonical Star Wars across all media" or
-          "films released between 1977 and 2005". Set calendar="Real" and pass yearFrom/yearTo
-          as signed CE ints (negative for BCE). The Demarcation parameters are ignored.
-          Typical categories: Book, Film, Video_game, Television_series, Comic_book.
-
-        The frontend fetches paginated timeline data from timeline.* collections filtered by
-        the requested calendar — you only provide the category names and range.
-        For entity-specific timelines, call get_entity_timeline first to read the entity's
-        temporal facets, then pass the resulting year range to yearFrom/yearTo.
+        Render a paginated, browsable timeline of dated events — for "timeline / chronology of …"
+        requests. The frontend loads the events itself: pass the categories and an optional year
+        range. To answer what existed or was released in a year, query find_entities_by_year first.
+          calendar "Galactic" (default): in-universe dates. yearFrom/yearTo are positive magnitudes
+          with yearFromDemarcation/yearToDemarcation = "BBY" or "ABY".
+          calendar "Real": real-world release dates. yearFrom/yearTo are CE years; no demarcation.
+        Categories are entity type names (Battle, War, Character, Government; Book, Movie,
+        VideoGame, TelevisionSeries, ComicBook …); describe_schema lists them as timelineCategories.
         """
     )]
     public TimelineDescriptor RenderTimeline(
-        [Description("Descriptive title for the timeline")] string title,
-        [Description(
-            "Timeline event category names. Galactic examples: [\"Battle\", \"War\", \"Character\"]. Real examples: [\"Book\", \"Film\", \"Video_game\"]. Call list_timeline_categories first to discover valid names."
-        )]
-            List<string> categories,
-        [Description("Number of year groups per page (default 15)")] int pageSize = 15,
-        [Description("Calendar mode: 'Galactic' (default, in-universe BBY/ABY) or 'Real' (real-world CE publication dates).")] string? calendar = null,
-        [Description("Start of year range. Galactic: magnitude e.g. 41 with yearFromDemarcation='BBY'. Real: signed CE year e.g. 1977 (negative for BCE).")] float? yearFrom = null,
-        [Description("Demarcation for yearFrom: 'BBY' or 'ABY'. Galactic mode only — omit when calendar='Real'.")] string? yearFromDemarcation = null,
-        [Description("End of year range. Galactic: magnitude e.g. 4 with yearToDemarcation='ABY'. Real: signed CE year e.g. 2020.")] float? yearTo = null,
-        [Description("Demarcation for yearTo: 'BBY' or 'ABY'. Galactic mode only — omit when calendar='Real'.")] string? yearToDemarcation = null,
-        [Description("Optional text to filter timeline event titles (e.g. entity name like 'Skywalker')")] string? search = null,
+        [Description("Timeline title.")] string title,
+        [Description("Timeline categories (entity type names), e.g. [\"Battle\", \"War\"] or [\"Book\", \"Movie\"].")] List<string> categories,
+        [Description("Year groups per page (default 15).")] int pageSize = 15,
+        [Description("Galactic (default) or Real.")] string? calendar = null,
+        [Description("Range start. Galactic: magnitude, e.g. 41 with yearFromDemarcation BBY. Real: CE year, e.g. 1977.")] float? yearFrom = null,
+        [Description("BBY or ABY for yearFrom (Galactic only).")] string? yearFromDemarcation = null,
+        [Description("Range end, same form as yearFrom.")] float? yearTo = null,
+        [Description("BBY or ABY for yearTo (Galactic only).")] string? yearToDemarcation = null,
+        [Description("Optional text filter on event titles, e.g. \"Skywalker\".")] string? search = null,
         [Description(ReferencesParamDescription)] List<Reference>? references = null,
         [Description(MobileSummaryParamDescription)] string mobileSummary = ""
     )
@@ -393,14 +352,13 @@ public class ComponentToolkit
 
     [Description(
         """
-        Render one or more wiki-style infobox cards for specific pages.
-        Use when the user asks about a specific entity ("tell me about Mace Windu", "bring up Darth Vader").
-        Call search_pages_by_name first to resolve the PageId(s). Multiple cards render side-by-side for comparisons.
+        Render wiki-style infobox cards for one or more entities — side by side for a comparison.
+        Use for "tell me about X" and "compare X and Y". pageIds come from search_entities.
         """
     )]
     public InfoboxDescriptor RenderInfobox(
-        [Description("Descriptive title, e.g. 'Mace Windu' or 'Yoda vs Count Dooku'")] string title,
-        [Description("One or more PageId integers to display as infobox cards. Use search_pages_by_name to find these.")] List<int> pageIds,
+        [Description("Title, e.g. \"Mace Windu\" or \"Yoda vs Count Dooku\".")] string title,
+        [Description("PageIds of the entities to show (from search_entities).")] List<int> pageIds,
         [Description(ReferencesParamDescription)] List<Reference>? references = null,
         [Description(MobileSummaryParamDescription)] string mobileSummary = ""
     )
@@ -416,36 +374,16 @@ public class ComponentToolkit
 
     [Description(
         """
-        Render markdown-formatted text content — articles, summaries, analysis, or RAG results.
-        The frontend renders content via MudMarkdown, so write proper markdown:
-          ## headings, **bold**, bullet lists (blank line before), [links](url), > blockquotes, `code`.
-
-        ROUTING — this is the DEFAULT renderer for narrative answers:
-          "Why / how / explain / what caused / consequences" questions → semantic_search → render_markdown
-          "Tell me the story of X" → KG facts + semantic_search → render_markdown
-          When in doubt and the answer is prose, use this.
-
-        STOP CONDITION: After calling this tool, the agent's job is done. Do NOT continue making
-        tool calls. Do NOT summarize what you wrote in plain text afterwards. End the turn.
-
-        CITATION RULES (critical — the frontend already renders a dedicated Sources footer from the `references` param):
-        1. Inline every entity mention as a markdown link on the entity's own name, using its wikiUrl from tool results.
-           GOOD:  "Masters [Shaak Ti](https://starwars.fandom.com/wiki/Shaak_Ti) and [Ahsoka Tano](https://starwars.fandom.com/wiki/Ahsoka_Tano) appear throughout Clone-era sources."
-           BAD:   "Masters Shaak Ti and Ahsoka Tano appear throughout Clone-era sources. (Ahsoka Tano [link], Shaak Ti [link])"
-           BAD:   "Masters Shaak Ti (link) and Ahsoka Tano (link)"   — name and link must be the SAME clickable text, never duplicated.
-        2. NEVER write a plain-text "Sources:" / "Key examples:" / "Refs:" footer inside section content. No PageIds, no bare page titles, no parenthetical source lists. Pass attribution via the top-level `references` parameter — the frontend renders it as a clickable Sources chip row automatically.
-        3. Every external URL must be a markdown link `[label](url)`. Never emit a bare URL.
-        4. `sourcePageTitle` on a section is ONLY for when the whole section is a near-verbatim excerpt from one page. Otherwise leave it null and rely on inline links + the `references` list.
-
-        Workflow: fetch page data first via get_page_by_id, semantic_search, or KG tools, capture each wikiUrl, then write sections with entity names already wrapped as `[Name](wikiUrl)`.
+        Render a prose answer as markdown sections — the default for narrative, explanations and
+        summaries. Link each entity on its own name the first time it appears, [Name](wikiUrl),
+        using wikiUrls from tool results; never a bare URL. Do not write a Sources list inside the
+        content — pass `references` and the frontend renders it. `sourcePageTitle` is only for a
+        section quoted from a single page.
         """
     )]
     public TextDescriptor RenderText(
-        [Description("Descriptive title for the text section")] string title,
-        [Description(
-            "Text sections to display. Each has: heading (plain title) and content (markdown body). Inline every entity as [Name](wikiUrl); do NOT write a plain-text Sources footer inside content — pass attribution via the top-level `references` parameter instead."
-        )]
-            List<TextSection> sections,
+        [Description("Title of the answer.")] string title,
+        [Description("Sections: each has a plain-text heading and a markdown content body.")] List<TextSection> sections,
         [Description(ReferencesParamDescription)] List<Reference>? references = null
     )
     {
@@ -496,15 +434,14 @@ public class ComponentToolkit
 
     [Description(
         """
-        Auto-convert English text to Aurebesh (the Star Wars alphabet).
-        Write everything in plain English — the frontend converts it to Aurebesh visually.
-        Do NOT attempt to write Aurebesh characters yourself. Supports full markdown.
+        Render text in Aurebesh, the Star Wars alphabet. Write plain English (markdown allowed) —
+        the frontend converts it; do not transliterate.
         """
     )]
     public AurebeshDescriptor RenderAurebesh(
-        [Description("Title shown above the Aurebesh output (displayed in normal English font)")] string title,
-        [Description("Plain English text (with optional markdown). Rendered as Aurebesh by the frontend — do NOT transliterate.")] string text,
-        [Description("Optional source references")] List<Reference>? references = null
+        [Description("Title, shown in normal lettering.")] string title,
+        [Description("Plain English text (markdown allowed).")] string text,
+        [Description(ReferencesParamDescription)] List<Reference>? references = null
     )
     {
         if (text is not null)

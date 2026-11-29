@@ -777,8 +777,8 @@
         );
 
         var setNodeFilters = AIFunctionFactory.Create(
-            (string? search, string? type, string? relationship, string? semantic,
-             string? calendar, int? yearFrom, int? yearTo, bool? temporalOnly) =>
+            (string? search = null, string? type = null, string? relationship = null, string? semantic = null,
+             string? calendar = null, int? yearFrom = null, int? yearTo = null, bool? temporalOnly = null) =>
             {
                 var changes = new List<string>();
 
@@ -880,7 +880,7 @@
         );
 
         var setEdgeFilters = AIFunctionFactory.Create(
-            (string? search, string? fromType, string? toType, long? minCount) =>
+            (string? search = null, string? fromType = null, string? toType = null, long? minCount = null) =>
             {
                 var changes = new List<string>();
 
@@ -958,7 +958,7 @@
         );
 
         var listNodes = AIFunctionFactory.Create(
-            async (int? limit) =>
+            async (int? limit = null) =>
             {
                 var cap = limit is int n && n > 0 ? Math.Min(n, 50) : 20;
                 try
@@ -1010,7 +1010,7 @@
         );
 
         var listEdges = AIFunctionFactory.Create(
-            async (int? limit) =>
+            async (int? limit = null) =>
             {
                 var cap = limit is int n && n > 0 ? Math.Min(n, 50) : 20;
                 try
@@ -1058,7 +1058,7 @@
         );
 
         var openNode = AIFunctionFactory.Create(
-            (int pageId, string? name) =>
+            (int pageId, string? name = null) =>
             {
                 if (pageId <= 0) return "Provide a positive pageId from knowledge_graph_list_nodes.";
                 Navigation.NavigateTo($"/knowledge-graph/nodes/{pageId}");

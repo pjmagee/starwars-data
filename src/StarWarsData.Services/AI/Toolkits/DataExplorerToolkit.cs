@@ -1,592 +1,388 @@
 using System.ComponentModel;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.Options;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using StarWarsData.Models;
 using StarWarsData.Models.Entities;
+using StarWarsData.Services.AI.RequestContext;
+using StarWarsData.Services.KnowledgeGraph;
 
 namespace StarWarsData.Services;
 
 /// <summary>
-/// AI tools for querying the raw <c>Pages</c> collection.
+/// FALLBACK tools over the raw <c>raw.pages</c> collection (Ask agent only): two tools,
+/// <c>search_pages</c> and <c>get_page</c>, replacing the previous eleven (spec 046 FR-5,
+/// ADR-013). They exist for the rare fact that lives in raw infobox text but was not
+/// modelled into <c>kg.*</c>; the knowledge-graph toolkits are the front door (Principle VI).
 ///
-/// All data lives in a single "Pages" collection. Each page may carry an embedded
-/// <c>infobox</c> object whose <c>Template</c> field identifies the type
-/// (Character, Battle, Species, etc.).
-///
-/// Every tool takes an <c>infoboxType</c> argument which filters Pages by
-/// <c>infobox.Template</c> — it is NOT a MongoDB collection name. Use
-/// <c>list_infobox_types</c> to discover valid values.
-///
-/// Prefer the knowledge-graph toolkits (GraphRAG, KGAnalytics) for entity lookup
-/// and analytics. Use this toolkit when you need raw infobox field values that
-/// aren't projected into the KG.
+/// Each page carries an embedded <c>infobox</c> whose <c>Template</c> identifies the type
+/// (Character, Battle, Species …). <c>infoboxType</c> filters by that template — it is not a
+/// collection name. Continuity defaults from the ambient site filter like every other toolkit.
 /// </summary>
-public class DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOptions> settings)
+public class DataExplorerToolkit
 {
-    IMongoCollection<BsonDocument> Pages => mongoClient.GetDatabase(settings.Value.DatabaseName).GetCollection<BsonDocument>(Collections.Pages);
+    readonly IMongoClient _mongoClient;
+    readonly IOptions<SettingsOptions> _settings;
+    readonly IToolFilterContext _filter;
 
-    const string InfoboxTypeParamDescription = "Infobox type name — filters Pages by infobox.Template. Use list_infobox_types for valid values.";
-    const string ContinuityParamDescription = "Optional continuity filter: Canon, Legends, or omit for all";
+    /// <summary>Repeated in every result so the model (and any post-hook) knows this is not KG data.</summary>
+    public const string SourceNote = "raw wiki infobox text — fallback, less canonical than the knowledge graph";
 
-    static string EscapeRegex(string input) => System.Text.RegularExpressions.Regex.Escape(MongoSafe.Sanitize(input));
+    const string InfoboxTypeParamDescription = "Infobox type of the pages, e.g. Character, Battle, Species.";
 
-    /// <summary>Only Canon/Legends should filter; Both/Unknown mean "no filter".</summary>
-    static string? NormalizeContinuity(string? continuity) => continuity is "Canon" or "Legends" ? continuity : null;
+    public DataExplorerToolkit(IMongoClient mongoClient, IOptions<SettingsOptions> settings, IToolFilterContext? filterContext = null)
+    {
+        _mongoClient = mongoClient;
+        _settings = settings;
+        _filter = filterContext ?? FixedToolFilterContext.None;
+    }
+
+    IMongoCollection<BsonDocument> Pages => _mongoClient.GetDatabase(_settings.Value.DatabaseName).GetCollection<BsonDocument>(Collections.Pages);
+
+    // ── Query execution seams (overridden by unit tests to capture the filters) ──
+
+    protected virtual Task<List<BsonDocument>> FindPagesAsync(BsonDocument filter, BsonDocument projection, int limit) => Pages.Find(filter).Project(projection).Limit(limit).ToListAsync();
+
+    protected virtual Task<List<BsonDocument>> AggregatePagesAsync(BsonDocument[] pipeline) => Pages.Aggregate<BsonDocument>(pipeline).ToListAsync();
+
+    // ── Pure filter / pipeline builders ──────────────────────────────────
+
+    static string EscapeRegex(string input) => Regex.Escape(MongoSafe.Sanitize(input));
 
     /// <summary>
-    /// Builds an equality filter on infobox.Template matching the full template URL.
-    /// e.g. "Character" matches "https://starwars.fandom.com/wiki/Template:Character"
+    /// Equality on <c>infobox.Template</c> plus the continuity clause. This is the single place
+    /// a continuity value reaches a <c>raw.pages</c> query.
     /// </summary>
-    static BsonDocument TemplateFilter(string infoboxType) => new(PageBsonFields.InfoboxTemplate, $"{Collections.TemplateUrlPrefix}{infoboxType}");
-
-    static BsonDocument WithTemplate(string infoboxType, BsonDocument extra)
+    internal static BsonDocument BuildTypeFilter(string infoboxType, Continuity? continuity)
     {
-        var filter = TemplateFilter(infoboxType);
-        foreach (var el in extra)
-            filter[el.Name] = el.Value;
+        var filter = new BsonDocument(PageBsonFields.InfoboxTemplate, $"{Collections.TemplateUrlPrefix}{MongoSafe.Sanitize(infoboxType).Trim()}");
+        if (continuity is Continuity.Canon or Continuity.Legends)
+            filter[PageBsonFields.Continuity] = continuity.Value.ToString();
         return filter;
     }
 
-    private async Task<List<BsonDocument>> FindProjectedAsync(BsonDocument filter, int limit, params string[] keepLabels)
+    /// <summary>
+    /// Pages of one infobox type matching every supplied criterion: title words, a field
+    /// value, and/or a link to another page.
+    /// </summary>
+    internal static BsonDocument BuildSearchFilter(string infoboxType, string? name, string? label, string? value, string? linksTo, Continuity? continuity)
     {
-        var keep = new List<string> { InfoboxFieldLabels.Titles };
-        keep.AddRange(keepLabels.Where(l => !string.IsNullOrWhiteSpace(l)));
+        var filter = BuildTypeFilter(infoboxType, continuity);
+        var clauses = new BsonArray();
 
-        var dataFilter = new BsonDocument(
-            "$filter",
-            new BsonDocument
-            {
-                { "input", "$" + PageBsonFields.InfoboxData },
-                { "as", "d" },
-                { "cond", new BsonDocument("$in", new BsonArray { "$$d.Label", new BsonArray(keep) }) },
-            }
-        );
-
-        var projection = new BsonDocument
+        if (!string.IsNullOrWhiteSpace(name))
         {
-            { MongoFields.Id, 1 },
-            { PageBsonFields.Continuity, 1 },
-            { PageBsonFields.WikiUrl, 1 },
-            { InfoboxBsonFields.Data, dataFilter },
-        };
+            var words = EntityResolver.Words(EntityResolver.Fold(MongoSafe.Sanitize(name)));
+            if (words.Length > 0)
+                clauses.Add(
+                    ElemMatch(
+                        new BsonDocument { { InfoboxBsonFields.Label, InfoboxFieldLabels.Titles }, { InfoboxBsonFields.Values, new BsonRegularExpression(EntityResolver.AllWordsPattern(words), "i") } }
+                    )
+                );
+        }
 
-        return await Pages.Find(filter).Limit(limit).Project(projection).ToListAsync();
-    }
-
-    static string GetTitle(BsonArray data) =>
-        data.OfType<BsonDocument>().FirstOrDefault(x => x[InfoboxBsonFields.Label].AsString == InfoboxFieldLabels.Titles)?[InfoboxBsonFields.Values].AsBsonArray.FirstOrDefault()?.AsString ?? "";
-
-    static List<string> GetLabelValues(BsonArray data, string label) =>
-        data.OfType<BsonDocument>().FirstOrDefault(x => x[InfoboxBsonFields.Label].AsString == label)?[InfoboxBsonFields.Values].AsBsonArray.Select(v => v.AsString).ToList() ?? [];
-
-    [Description(
-        """
-        FALLBACK TOOL. Prefer search_entities (KG) first — it is type-agnostic and canonical.
-        Only use this if the KG call returned empty AND you need raw infobox text matching.
-        When you use this, append the fallback disclosure to your answer (see system prompt).
-
-        Search the Pages collection for entities by name.
-        Matches the 'Titles' label in infobox.Data under the given infobox type.
-        Returns id, name, continuity, and wikiUrl for each match.
-        """
-    )]
-    public async Task<List<PageSummaryDto>> SearchByName(
-        [Description(InfoboxTypeParamDescription)] string infoboxType,
-        [Description("Entity name to match (case-insensitive regex), e.g. 'Luke Skywalker', 'Battle of Yavin'")] string name,
-        [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("Max results (default 5)")] int limit = 5
-    )
-    {
-        var titleMatch = new BsonDocument(
-            "$elemMatch",
-            new BsonDocument { { InfoboxBsonFields.Label, InfoboxFieldLabels.Titles }, { InfoboxBsonFields.Values, new BsonDocument("$regex", new BsonRegularExpression(EscapeRegex(name), "i")) } }
-        );
-
-        var filter = WithTemplate(infoboxType, new BsonDocument(PageBsonFields.InfoboxData, titleMatch));
-
-        if (NormalizeContinuity(continuity) is { } cont)
-            filter[PageBsonFields.Continuity] = cont;
-
-        var docs = await FindProjectedAsync(filter, limit);
-
-        return docs.Select(d => new PageSummaryDto(
-                Id: d[MongoFields.Id].AsInt32,
-                Name: GetTitle(d[InfoboxBsonFields.Data].AsBsonArray),
-                Continuity: d.Contains(PageBsonFields.Continuity) ? d[PageBsonFields.Continuity].AsString : "",
-                WikiUrl: d.Contains(PageBsonFields.WikiUrl) ? d[PageBsonFields.WikiUrl].AsString : ""
-            ))
-            .ToList();
-    }
-
-    [Description(
-        """
-        FALLBACK TOOL. Prefer get_entity_properties (KG) — it batches up to 20 IDs and returns
-        the canonical property dict. Only use this when you need the exact raw infobox layout
-        (label order, duplicate labels, unnormalized values) for one specific page. When you
-        use this, append the fallback disclosure to your answer (see system prompt).
-
-        Get the full infobox data for a specific page by its integer PageId.
-        Returns all infobox.Data labels and values for the entity.
-        """
-    )]
-    public async Task<PageDetailDto?> GetPageById([Description(InfoboxTypeParamDescription)] string infoboxType, [Description("The integer _id (PageId) of the page")] int id)
-    {
-        var filter = WithTemplate(infoboxType, new BsonDocument(MongoFields.Id, id));
-        var doc = await Pages.Find(filter).FirstOrDefaultAsync();
-        if (doc == null)
-            return null;
-
-        var infobox = doc[PageBsonFields.Infobox].AsBsonDocument;
-        var data = infobox[InfoboxBsonFields.Data]
-            .AsBsonArray.OfType<BsonDocument>()
-            .Select(d => new InfoboxDataRowDto(Label: d[InfoboxBsonFields.Label].AsString, Values: d[InfoboxBsonFields.Values].AsBsonArray.Select(v => v.AsString).ToList()))
-            .ToList();
-
-        return new PageDetailDto(
-            Id: doc[MongoFields.Id].AsInt32,
-            Continuity: doc.Contains(PageBsonFields.Continuity) ? doc[PageBsonFields.Continuity].AsString : "",
-            WikiUrl: doc.Contains(PageBsonFields.WikiUrl) ? doc[PageBsonFields.WikiUrl].AsString : "",
-            Data: data
-        );
-    }
-
-    [Description(
-        """
-        FALLBACK TOOL. Prefer count_nodes_by_property (KG) — it returns the same shape with
-        contributing source nodes for citations, and works across the whole knowledge graph.
-        Only use this when the field you're sampling is raw infobox text not modeled in the
-        KG. When you use this, append the fallback disclosure to your answer.
-
-        Get distinct values and counts for a specific infobox.Data label across pages of a given type.
-        Use to explore what values exist for a field before writing aggregations.
-        """
-    )]
-    public async Task<List<ValueCountDto>> SampleLabelValues(
-        [Description(InfoboxTypeParamDescription)] string infoboxType,
-        [Description("The infobox.Data label to sample, e.g. Alignment, Area, Born, Died, Homeworld, Origin")] string label,
-        [Description(ContinuityParamDescription)] string? continuity = null
-    )
-    {
-        var matchDoc = TemplateFilter(infoboxType);
-        matchDoc[PageBsonFields.InfoboxDataLabel] = label;
-        if (NormalizeContinuity(continuity) is { } cont)
-            matchDoc[PageBsonFields.Continuity] = cont;
-
-        var pipeline = new[]
+        if (!string.IsNullOrWhiteSpace(label))
         {
-            new BsonDocument("$match", matchDoc),
+            var match = new BsonDocument(InfoboxBsonFields.Label, MongoSafe.Sanitize(label).Trim());
+            if (!string.IsNullOrWhiteSpace(value))
+                match[InfoboxBsonFields.Values] = new BsonRegularExpression(EscapeRegex(value.Trim()), "i");
+            clauses.Add(ElemMatch(match));
+        }
+
+        if (!string.IsNullOrWhiteSpace(linksTo))
+            clauses.Add(
+                ElemMatch(
+                    new BsonDocument(InfoboxBsonFields.Links, new BsonDocument("$elemMatch", new BsonDocument(InfoboxBsonFields.Href, new BsonRegularExpression(EscapeRegex(linksTo.Trim()), "i"))))
+                )
+            );
+
+        if (clauses.Count > 0)
+            filter["$and"] = clauses;
+        return filter;
+
+        static BsonDocument ElemMatch(BsonDocument inner) => new(PageBsonFields.InfoboxData, new BsonDocument("$elemMatch", inner));
+    }
+
+    /// <summary>Field labels present on an infobox type, most common first.</summary>
+    internal static BsonDocument[] BuildLabelsPipeline(string infoboxType, Continuity? continuity, int limit) =>
+        [
+            new BsonDocument("$match", BuildTypeFilter(infoboxType, continuity)),
+            new BsonDocument("$unwind", "$" + PageBsonFields.InfoboxData),
+            new BsonDocument("$group", new BsonDocument { { MongoFields.Id, "$" + PageBsonFields.InfoboxDataLabel }, { "count", new BsonDocument("$sum", 1) } }),
+            new BsonDocument("$sort", new BsonDocument("count", -1)),
+            new BsonDocument("$limit", limit),
+        ];
+
+    /// <summary>Most common values of one field on an infobox type.</summary>
+    internal static BsonDocument[] BuildValuesPipeline(string infoboxType, string label, Continuity? continuity, int limit)
+    {
+        var match = BuildTypeFilter(infoboxType, continuity);
+        match[PageBsonFields.InfoboxDataLabel] = label;
+        return
+        [
+            new BsonDocument("$match", match),
             new BsonDocument("$unwind", "$" + PageBsonFields.InfoboxData),
             new BsonDocument("$match", new BsonDocument(PageBsonFields.InfoboxDataLabel, label)),
             new BsonDocument("$unwind", "$" + PageBsonFields.InfoboxDataValues),
             new BsonDocument("$group", new BsonDocument { { MongoFields.Id, "$" + PageBsonFields.InfoboxDataValues }, { "count", new BsonDocument("$sum", 1) } }),
             new BsonDocument("$sort", new BsonDocument("count", -1)),
-            new BsonDocument("$limit", 30),
-        };
-
-        var results = await Pages.Aggregate<BsonDocument>(pipeline).ToListAsync();
-
-        return results.Select(d => new ValueCountDto(Value: d[MongoFields.Id].IsBsonNull ? "(null)" : d[MongoFields.Id].AsString, Count: d["count"].AsInt32)).ToList();
-    }
-
-    [Description(
-        """
-        FALLBACK TOOL. Prefer the KG path FIRST — for "X from Y" / "entities where field = value"
-        questions, use search_entities(Y) + get_entity_relationships (walks reverse edges from Y
-        to find every entity that points at it). The KG handles link-bearing fields canonically
-        and supports reverse lookup natively. Only use this Pages-side regex search when the KG
-        returned empty AND you believe the raw infobox text has the answer. When you use this,
-        append the fallback disclosure to your answer (see system prompt).
-
-        Search pages where a specific infobox.Data label contains a matching value.
-        Example: find Character pages with Homeworld containing 'Tatooine', or Battle pages
-        with Place containing 'Yavin'.
-
-        SELF-CORRECTING ON EMPTY: If no pages match, the response includes `availableLabels` —
-        the actual labels that exist on this infobox type, ranked by usage. If that list does
-        NOT contain the label you used, you guessed the wrong field name. Pick a real one from
-        `availableLabels` and retry. Do NOT keep guessing label names.
-        """
-    )]
-    public async Task<SearchPagesByPropertyResult> SearchByProperty(
-        [Description(InfoboxTypeParamDescription)] string infoboxType,
-        [Description(
-            "infobox.Data label to filter on. Label names vary per infobox type — if unsure, set value='' to discover the available labels via the empty-result hint, or call list_infobox_labels."
-        )]
-            string label,
-        [Description("Value to match (case-insensitive regex), e.g. 'Tatooine', 'Rebel Alliance', 'Corellia'")] string value,
-        [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("Max results (default 10)")] int limit = 10
-    )
-    {
-        var filter = WithTemplate(
-            infoboxType,
-            new BsonDocument(
-                PageBsonFields.InfoboxData,
-                new BsonDocument(
-                    "$elemMatch",
-                    new BsonDocument { { InfoboxBsonFields.Label, label }, { InfoboxBsonFields.Values, new BsonDocument("$regex", new BsonRegularExpression(EscapeRegex(value), "i")) } }
-                )
-            )
-        );
-        if (NormalizeContinuity(continuity) is { } cont)
-            filter[PageBsonFields.Continuity] = cont;
-
-        var docs = await FindProjectedAsync(filter, limit, label);
-
-        var results = docs.Select(d =>
-            {
-                var data = d[InfoboxBsonFields.Data].AsBsonArray;
-                return new PageMatchDto(
-                    Id: d[MongoFields.Id].AsInt32,
-                    Name: GetTitle(data),
-                    MatchValue: GetLabelValues(data, label),
-                    Continuity: d.Contains(PageBsonFields.Continuity) ? d[PageBsonFields.Continuity].AsString : "",
-                    WikiUrl: d.Contains(PageBsonFields.WikiUrl) ? d[PageBsonFields.WikiUrl].AsString : ""
-                );
-            })
-            .ToList();
-
-        if (results.Count > 0)
-            return new SearchPagesByPropertyResult(results);
-
-        // Empty result — figure out WHY before the agent retries blindly.
-        // Three cases, in order of severity:
-        //   1. The infoboxType itself doesn't exist → return valid types via ValidInfoboxTypes.
-        //   2. The type exists but the label doesn't → return valid labels via AvailableLabels.
-        //   3. Both type and label exist but no value matched → it's just a real miss.
-        var availableLabels = await ListInfoboxLabelsInternalAsync(infoboxType, continuity, limit: 30);
-
-        if (availableLabels.Count == 0)
-        {
-            // No labels at all means no pages of this type — type guess was wrong.
-            var validTypes = await ListInfoboxTypes();
-            var typeSuggestion = validTypes.FirstOrDefault(t => t.Equals(infoboxType, StringComparison.OrdinalIgnoreCase));
-            var typeNote = typeSuggestion is not null
-                ? $"Found 0 '{infoboxType}' pages — case mismatch? Try '{typeSuggestion}' (exact case)."
-                : $"Infobox type '{infoboxType}' does not exist. Pick one from validInfoboxTypes and retry.";
-            return new SearchPagesByPropertyResult(results, AvailableLabels: null, ValidInfoboxTypes: validTypes, Note: typeNote);
-        }
-
-        var note = availableLabels.Any(l => l.Label.Equals(label, StringComparison.OrdinalIgnoreCase))
-            ? $"Label '{label}' exists on {infoboxType} pages but no values matched '{value}'. Try a broader value, a different filter, or sample_property_values to see what values exist."
-            : $"Label '{label}' does not exist on any {infoboxType} page. Pick one from availableLabels and retry.";
-        return new SearchPagesByPropertyResult(results, availableLabels, ValidInfoboxTypes: null, Note: note);
-    }
-
-    /// <summary>
-    /// Top labels (by page count) that actually exist on the given infobox type. Used both as a
-    /// standalone discovery tool and as the empty-result hint inside SearchByProperty.
-    /// </summary>
-    async Task<List<LabelPageCountDto>> ListInfoboxLabelsInternalAsync(string infoboxType, string? continuity, int limit)
-    {
-        var matchDoc = TemplateFilter(infoboxType);
-        if (NormalizeContinuity(continuity) is { } cont)
-            matchDoc[PageBsonFields.Continuity] = cont;
-
-        var pipeline = new[]
-        {
-            new BsonDocument("$match", matchDoc),
-            new BsonDocument("$unwind", "$" + PageBsonFields.InfoboxData),
-            new BsonDocument("$group", new BsonDocument { { MongoFields.Id, "$" + PageBsonFields.InfoboxDataLabel }, { "count", new BsonDocument("$sum", 1) } }),
-            new BsonDocument("$sort", new BsonDocument("count", -1)),
             new BsonDocument("$limit", limit),
-        };
-
-        var docs = await Pages.Aggregate<BsonDocument>(pipeline).ToListAsync();
-        return docs.Where(d => !d[MongoFields.Id].IsBsonNull).Select(d => new LabelPageCountDto(Label: d[MongoFields.Id].AsString, PageCount: d["count"].AsInt32)).ToList();
+        ];
     }
 
-    [Description(
-        """
-        FALLBACK-PATH DISCOVERY TOOL. Only use when you are already in the Pages-side fallback
-        path because a KG query returned empty. For KG schema introspection use
-        describe_entity_schema instead. Do NOT use this tool as a planning step for a first
-        query — if you're still at the planning stage, you should be on the KG path.
-
-        Discover which infobox.Data labels actually exist on a given infobox type, ranked by usage.
-        Use before search_pages_by_property to avoid guessing label names.
-        """
-    )]
-    public Task<List<LabelPageCountDto>> ListInfoboxLabels(
-        [Description(InfoboxTypeParamDescription)] string infoboxType,
-        [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("Max labels to return (default 30)")] int limit = 30
-    ) => ListInfoboxLabelsInternalAsync(infoboxType, continuity, limit);
-
-    [Description(
-        """
-        FALLBACK TOOL. Prefer get_entity_properties (KG) — it batches up to 20 IDs at once and
-        returns the full canonical property dict, from which you can pluck any single field
-        client-side. Only use this Pages-side single-field lookup when you specifically need
-        the raw infobox text (duplicate labels, raw formatting) for one field on one page.
-        When you use this, append the fallback disclosure to your answer.
-
-        Get the values of a specific infobox.Data label for a page you already know the id of.
-        Example: get 'Affiliation(s)' or 'Children' values for a character with a known PageId.
-        """
-    )]
-    public async Task<List<string>> GetPropertyValues(
-        [Description(InfoboxTypeParamDescription)] string infoboxType,
-        [Description("The integer _id (PageId) of the page")] int id,
-        [Description("infobox.Data label to retrieve, e.g. 'Affiliation(s)', 'Children', 'Parent(s)', 'Homeworld', 'Outcome'")] string label
-    )
+    static BsonDocument SearchProjection(string? label)
     {
-        var filter = WithTemplate(infoboxType, new BsonDocument(MongoFields.Id, id));
-        var doc = await Pages
-            .Find(filter)
-            .Project(
-                new BsonDocument(
-                    InfoboxBsonFields.Data,
-                    new BsonDocument(
-                        "$filter",
-                        new BsonDocument
-                        {
-                            { "input", "$" + PageBsonFields.InfoboxData },
-                            { "as", "d" },
-                            { "cond", new BsonDocument("$eq", new BsonArray { "$$d.Label", label }) },
-                        }
-                    )
-                )
-            )
-            .FirstOrDefaultAsync();
+        var keep = new BsonArray { InfoboxFieldLabels.Titles };
+        if (!string.IsNullOrWhiteSpace(label))
+            keep.Add(label.Trim());
 
-        if (doc == null)
-            return [];
-
-        return doc[InfoboxBsonFields.Data].AsBsonArray.OfType<BsonDocument>().SelectMany(d => d[InfoboxBsonFields.Values].AsBsonArray.Select(v => v.AsString)).ToList();
-    }
-
-    [Description(
-        """
-        FALLBACK TOOL. Prefer find_entities_by_year (KG) — it uses parsed temporal facets with
-        semantic filters (lifespan.start, conflict.end, institutional.reorganized, etc.) and
-        handles year ranges, calendar systems, and BBY/ABY sort-keys natively. Only use this
-        Pages-side string match when you need to find a literal date string in raw infobox
-        text (e.g. a date with contextual suffix like '19 BBY, Polis Massa'). When you use
-        this, append the fallback disclosure to your answer.
-
-        Search pages whose temporal infobox.Data labels contain a specific date string.
-        Works with any temporal field: Born, Died, Date, Beginning, End, Date established,
-        Date dissolved, Date reorganized, Constructed, Destroyed, Release date, etc.
-        Matches partial strings so '19 BBY' also matches '19 BBY, Polis Massa'.
-        """
-    )]
-    public async Task<List<PageDateMatchDto>> SearchByDate(
-        [Description(InfoboxTypeParamDescription)] string infoboxType,
-        [Description("BBY/ABY date string to search for, e.g. '19 BBY', '4 ABY', '0 BBY'")] string date,
-        [Description(
-            """
-            Which infobox.Data label to search. Common values: 'Born', 'Died', 'Date', 'Beginning', 'End',
-            'Date established', 'Date dissolved', 'Date reorganized', 'Date restored', 'Date fragmented',
-            'Constructed', 'Destroyed', 'Release date', 'Publication date', 'Air date'. Defaults to 'Date'.
-            """
-        )]
-            string dateLabel = "Date",
-        [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("Max results (default 10)")] int limit = 10
-    )
-    {
-        var filter = WithTemplate(
-            infoboxType,
-            new BsonDocument(
-                PageBsonFields.InfoboxData,
-                new BsonDocument(
-                    "$elemMatch",
-                    new BsonDocument { { InfoboxBsonFields.Label, dateLabel }, { InfoboxBsonFields.Values, new BsonDocument("$regex", new BsonRegularExpression(EscapeRegex(date), "i")) } }
-                )
-            )
-        );
-        if (NormalizeContinuity(continuity) is { } cont)
-            filter[PageBsonFields.Continuity] = cont;
-
-        var docs = await FindProjectedAsync(filter, limit, dateLabel);
-
-        return docs.Select(d =>
+        return new BsonDocument
+        {
+            { MongoFields.Id, 1 },
+            { PageBsonFields.Title, 1 },
+            { PageBsonFields.Continuity, 1 },
+            { PageBsonFields.WikiUrl, 1 },
             {
-                var data = d[InfoboxBsonFields.Data].AsBsonArray;
-                return new PageDateMatchDto(
-                    Id: d[MongoFields.Id].AsInt32,
-                    Name: GetTitle(data),
-                    Date: GetLabelValues(data, dateLabel),
-                    Continuity: d.Contains(PageBsonFields.Continuity) ? d[PageBsonFields.Continuity].AsString : "",
-                    WikiUrl: d.Contains(PageBsonFields.WikiUrl) ? d[PageBsonFields.WikiUrl].AsString : ""
-                );
-            })
-            .ToList();
-    }
-
-    [Description(
-        """
-        FALLBACK TOOL. Prefer get_entity_relationships (KG) — it walks BIDIRECTIONAL edges and
-        returns both outgoing (X → targets) and incoming (sources → X, flipped and relabeled)
-        edges in one call. That is exactly what cross-reference lookup is. For "X referenced
-        from Battle pages" use search_entities(X) + get_entity_relationships(entityId=X_id,
-        labelFilter="fought_by" or similar). Only use this Pages-side regex when the KG path
-        returned empty. When you use this, append the fallback disclosure to your answer.
-
-        Search pages that reference a given entity by its wikiUrl in their infobox.Data links.
-        Use for cross-references — e.g. find all Battle pages that link to a specific Character's wikiUrl.
-        """
-    )]
-    public async Task<List<PageSummaryDto>> SearchByLink(
-        [Description(InfoboxTypeParamDescription)] string infoboxType,
-        [Description("wikiUrl of the entity to find references to, e.g. 'https://starwars.fandom.com/wiki/Luke_Skywalker'")] string wikiUrl,
-        [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("Max results (default 10)")] int limit = 10
-    )
-    {
-        var filter = WithTemplate(
-            infoboxType,
-            new BsonDocument(
-                PageBsonFields.InfoboxData,
+                InfoboxBsonFields.Data,
                 new BsonDocument(
-                    "$elemMatch",
+                    "$filter",
                     new BsonDocument
                     {
-                        {
-                            InfoboxBsonFields.Links,
-                            new BsonDocument("$elemMatch", new BsonDocument { { InfoboxBsonFields.Href, new BsonDocument("$regex", new BsonRegularExpression(EscapeRegex(wikiUrl), "i")) } })
-                        },
+                        { "input", "$" + PageBsonFields.InfoboxData },
+                        { "as", "d" },
+                        { "cond", new BsonDocument("$in", new BsonArray { "$$d.Label", keep }) },
                     }
                 )
-            )
-        );
-        if (NormalizeContinuity(continuity) is { } cont)
-            filter[PageBsonFields.Continuity] = cont;
-
-        var docs = await FindProjectedAsync(filter, limit);
-
-        return docs.Select(d => new PageSummaryDto(
-                Id: d[MongoFields.Id].AsInt32,
-                Name: GetTitle(d[InfoboxBsonFields.Data].AsBsonArray),
-                Continuity: d.Contains(PageBsonFields.Continuity) ? d[PageBsonFields.Continuity].AsString : "",
-                WikiUrl: d.Contains(PageBsonFields.WikiUrl) ? d[PageBsonFields.WikiUrl].AsString : ""
-            ))
-            .ToList();
+            },
+        };
     }
+
+    static List<string> LabelValues(BsonDocument page, string label) =>
+        page.TryGetValue(InfoboxBsonFields.Data, out var data) && data.IsBsonArray
+            ? data
+                .AsBsonArray.OfType<BsonDocument>()
+                .Where(x => x.GetValue(InfoboxBsonFields.Label, "").AsString == label)
+                .SelectMany(x => x.GetValue(InfoboxBsonFields.Values, new BsonArray()).AsBsonArray.Where(v => v.IsString).Select(v => v.AsString))
+                .ToList()
+            : [];
+
+    static string PageName(BsonDocument page) =>
+        LabelValues(page, InfoboxFieldLabels.Titles).FirstOrDefault() ?? (page.TryGetValue(PageBsonFields.Title, out var title) && title.IsString ? title.AsString : "");
+
+    static string Text(BsonDocument page, string field) => page.TryGetValue(field, out var v) && v.IsString ? v.AsString : "";
+
+    // ── search_pages ─────────────────────────────────────────────────────
 
     [Description(
         """
-        FALLBACK-PATH DISCOVERY TOOL. Prefer get_relationship_types (KG) for a single entity's
-        available edge labels, or describe_relationship_labels (KG) for type-level label
-        introspection with from/to types and descriptions. Only use this when you're already
-        in the Pages-side fallback path.
-
-        Discover which infobox labels contain links (relationships to other pages) for a given entity type.
-        Returns label names ranked by how many pages have links under that label.
-        If pageId is provided, returns only labels with links for that specific entity.
+        FALLBACK ONLY — raw wiki infobox text, for when the knowledge-graph tools returned nothing.
+        Finds pages of one infobox type by title words (`name`), by a field value (`label` +
+        `value`, e.g. label="Born", value="19 BBY") and/or by a link to another page (`linksTo`).
+        Self-correcting: an unknown infobox type returns the valid types, an unknown label returns
+        the labels that exist, a label with no matching value returns its most common values.
+        Results are less canonical than the knowledge graph — tell the user when you rely on them.
         """
     )]
-    public async Task<object> SampleLinkLabels(
+    public async Task<PageSearchResultDto> SearchPages(
         [Description(InfoboxTypeParamDescription)] string infoboxType,
-        [Description("Optional specific page _id to inspect. If provided, returns only labels with links on that page.")] int? pageId = null,
-        [Description(ContinuityParamDescription)] string? continuity = null
+        [Description("Words of the page title, e.g. \"Battle of Yavin\".")] string? name = null,
+        [Description("Infobox field label to match, e.g. Born, Homeworld, Date, Outcome. Case-sensitive.")] string? label = null,
+        [Description("Text the field must contain, e.g. \"Tatooine\". Omit to list the field's common values.")] string? value = null,
+        [Description("wikiUrl of a page that the results must link to.")] string? linksTo = null,
+        [Description(GraphRAGToolkit.ContinuityParamDescription)] string? continuity = null,
+        [Description("Max pages (default 10, max 25).")] int limit = 10
     )
     {
-        if (pageId.HasValue)
-        {
-            // Single-entity mode: return labels with links for this specific page
-            var filter = WithTemplate(infoboxType, new BsonDocument(MongoFields.Id, pageId.Value));
-            var doc = await Pages.Find(filter).FirstOrDefaultAsync();
-            if (doc == null)
-                return new List<LinkLabelDetailDto>();
-
-            var infobox = doc[PageBsonFields.Infobox].AsBsonDocument;
-            return infobox[InfoboxBsonFields.Data]
-                .AsBsonArray.OfType<BsonDocument>()
-                .Where(d => d.Contains(InfoboxBsonFields.Links) && d[InfoboxBsonFields.Links].AsBsonArray.Count > 0)
-                .Select(d => new LinkLabelDetailDto(
-                    Label: d[InfoboxBsonFields.Label].AsString,
-                    LinkCount: d[InfoboxBsonFields.Links].AsBsonArray.Count,
-                    SampleLinks: d[InfoboxBsonFields.Links]
-                        .AsBsonArray.OfType<BsonDocument>()
-                        .Take(3)
-                        .Select(l => l.Contains("Text") ? l["Text"].AsString : "")
-                        .Where(t => !string.IsNullOrWhiteSpace(t))
-                        .ToList()
-                ))
-                .OrderByDescending(x => x.LinkCount)
-                .ToList();
-        }
-
-        // Type-level aggregation: find labels with links across all pages of this type
-        var matchDoc = TemplateFilter(infoboxType);
-        if (NormalizeContinuity(continuity) is { } cont)
-            matchDoc[PageBsonFields.Continuity] = cont;
-
-        var pipeline = new[]
-        {
-            new BsonDocument("$match", matchDoc),
-            new BsonDocument("$unwind", "$" + PageBsonFields.InfoboxData),
-            new BsonDocument("$match", new BsonDocument(PageBsonFields.InfoboxDataLinks, new BsonDocument("$exists", true))),
-            new BsonDocument("$match", new BsonDocument(PageBsonFields.InfoboxDataLinks, new BsonDocument("$not", new BsonDocument("$size", 0)))),
-            new BsonDocument("$group", new BsonDocument { { MongoFields.Id, "$" + PageBsonFields.InfoboxDataLabel }, { "pageCount", new BsonDocument("$sum", 1) } }),
-            new BsonDocument("$sort", new BsonDocument("pageCount", -1)),
-            new BsonDocument("$limit", 50),
-        };
-
-        var results = await Pages.Aggregate<BsonDocument>(pipeline).ToListAsync();
-
-        return results.Select(d => new LabelPageCountDto(Label: d[MongoFields.Id].IsBsonNull ? "(null)" : d[MongoFields.Id].AsString, PageCount: d["pageCount"].AsInt32)).ToList();
+        var scope = _filter.ResolveContinuity(continuity);
+        var result = await SearchPagesAsync(infoboxType, name, label, value, linksTo, limit, scope);
+        return scope.PolicyNote is null ? result : result with { Note = scope.WithPolicyNote(result.Note) };
     }
 
-    [Description(
-        """
-        FALLBACK-PATH DISCOVERY TOOL. Prefer list_entity_types (KG) — same shape, same data,
-        but aligned with the rest of the KG toolset. Only use this when you're already in
-        the Pages-side fallback path.
+    async Task<PageSearchResultDto> SearchPagesAsync(string infoboxType, string? name, string? label, string? value, string? linksTo, int limit, ContinuityScope scope)
+    {
+        limit = Math.Clamp(limit, 1, 25);
+        infoboxType = (infoboxType ?? "").Trim();
+        label = string.IsNullOrWhiteSpace(label) ? null : MongoSafe.Sanitize(label).Trim();
+        var hasCriteria = !string.IsNullOrWhiteSpace(name) || !string.IsNullOrWhiteSpace(linksTo) || (label is not null && !string.IsNullOrWhiteSpace(value));
 
-        List all distinct infobox type names from the Pages collection.
-        """
-    )]
-    public async Task<List<string>> ListInfoboxTypes()
+        if (hasCriteria)
+        {
+            // Over-fetch so title matches can be ranked (exact before partial) instead of
+            // returned in storage order.
+            var docs = await FindPagesAsync(
+                BuildSearchFilter(infoboxType, name, label, value, linksTo, scope.Filter),
+                SearchProjection(label),
+                string.IsNullOrWhiteSpace(name) ? limit : Math.Max(limit, 60)
+            );
+            if (docs.Count > 0)
+            {
+                var pages = docs.Select(d => new PageMatchDto(
+                        Id: d[MongoFields.Id].ToInt32(),
+                        Name: PageName(d),
+                        Continuity: Text(d, PageBsonFields.Continuity),
+                        WikiUrl: Text(d, PageBsonFields.WikiUrl),
+                        MatchValue: label is not null ? LabelValues(d, label) : null
+                    ))
+                    .ToList();
+                return new PageSearchResultDto(RankByName(pages, name).Take(limit).ToList(), SourceNote);
+            }
+        }
+
+        // Nothing matched (or nothing was asked): work out WHY so the next call is not a guess.
+        var labels = (await AggregatePagesAsync(BuildLabelsPipeline(infoboxType, scope.Filter, 40)))
+            .Where(d => d[MongoFields.Id].IsString)
+            .Select(d => new LabelPageCountDto(d[MongoFields.Id].AsString, d["count"].ToInt32()))
+            .ToList();
+
+        if (labels.Count == 0)
+        {
+            var validTypes = await ListInfoboxTypesAsync();
+            var caseMatch = validTypes.FirstOrDefault(t => t.Equals(infoboxType, StringComparison.OrdinalIgnoreCase));
+            var note =
+                caseMatch is not null && caseMatch != infoboxType ? $"Infobox types are case-sensitive: use '{caseMatch}'."
+                : caseMatch is not null ? $"No {infoboxType} pages{(scope.Filter is { } c ? $" in {c}" : "")}."
+                : $"'{infoboxType}' is not an infobox type. Pick one from validInfoboxTypes.";
+            return new PageSearchResultDto([], SourceNote, ValidInfoboxTypes: validTypes, Note: note);
+        }
+
+        if (label is not null && !labels.Any(l => l.Label == label))
+        {
+            var caseMatch = labels.FirstOrDefault(l => l.Label.Equals(label, StringComparison.OrdinalIgnoreCase));
+            return new PageSearchResultDto(
+                [],
+                SourceNote,
+                AvailableLabels: labels,
+                Note: caseMatch is not null ? $"Labels are case-sensitive: use '{caseMatch.Label}'." : $"'{label}' is not a field on {infoboxType} pages. Pick one from availableLabels."
+            );
+        }
+
+        if (label is not null)
+        {
+            var values = (await AggregatePagesAsync(BuildValuesPipeline(infoboxType, label, scope.Filter, 25)))
+                .Where(d => d[MongoFields.Id].IsString)
+                .Select(d => new ValueCountDto(d[MongoFields.Id].AsString, d["count"].ToInt32()))
+                .ToList();
+            return new PageSearchResultDto(
+                [],
+                SourceNote,
+                CommonValues: values,
+                Note: string.IsNullOrWhiteSpace(value)
+                    ? $"Most common values of '{label}' on {infoboxType} pages."
+                    : $"No {infoboxType} page has '{label}' containing '{value}'. commonValues shows what the field holds."
+            );
+        }
+
+        return new PageSearchResultDto(
+            [],
+            SourceNote,
+            AvailableLabels: labels,
+            Note: hasCriteria ? $"No {infoboxType} page matched. availableLabels lists the fields you can filter on." : $"Fields on {infoboxType} pages."
+        );
+    }
+
+    /// <summary>Order title matches with the same rungs as the entity resolver (exact → prefix → words).</summary>
+    static IEnumerable<PageMatchDto> RankByName(List<PageMatchDto> pages, string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+            return pages;
+        var query = EntityResolver.Parse(name);
+        return pages
+            .Select(p => (Page: p, Match: EntityResolver.Classify(query, new EntityCandidate(p.Id, p.Name, "", Continuity.Unknown, Realm.Unknown, []))))
+            .OrderBy(x => x.Match?.Kind ?? EntityMatchKind.Partial + 1)
+            .ThenBy(x => x.Page.Name.Length)
+            .Select(x => x.Page);
+    }
+
+    async Task<List<string>> ListInfoboxTypesAsync()
     {
         var pipeline = new[]
         {
             new BsonDocument("$match", new BsonDocument(PageBsonFields.Infobox, new BsonDocument("$ne", BsonNull.Value))),
             new BsonDocument("$group", new BsonDocument(MongoFields.Id, "$" + PageBsonFields.InfoboxTemplate)),
         };
-        var cursor = await Pages.Aggregate<BsonDocument>(pipeline).ToListAsync();
-        return cursor
-            .Select(d => d[MongoFields.Id].IsBsonNull ? null : d[MongoFields.Id].AsString)
-            .Where(n => !string.IsNullOrWhiteSpace(n))
-            .Select(n => RecordService.SanitizeTemplateName(n!))
-            .Where(n => n != "Unknown")
+        var docs = await AggregatePagesAsync(pipeline);
+        return docs.Where(d => d[MongoFields.Id].IsString)
+            .Select(d => RecordService.SanitizeTemplateName(d[MongoFields.Id].AsString))
+            .Where(n => !string.IsNullOrWhiteSpace(n) && n != "Unknown")
             .Distinct()
-            .OrderBy(x => x)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
             .ToList();
     }
 
+    // ── get_page ─────────────────────────────────────────────────────────
+
     [Description(
         """
-        List all timeline event category names.
-        Each category corresponds to a timeline collection (e.g. 'Battle', 'Character', 'War').
-        Call before render_timeline to discover valid category names.
+        FALLBACK ONLY — the raw infobox rows of one wiki page by pageId: every field, or only
+        `labels`. Use get_entity_details first; this is for raw text the knowledge graph does not
+        carry (duplicate fields, unparsed values). Tell the user when you rely on it.
         """
     )]
-    public async Task<List<string>> ListTimelineCategories()
+    public async Task<PageDetailDto?> GetPage(
+        [Description("PageId of the page.")] int id,
+        [Description("Only these infobox field labels, e.g. [\"Born\", \"Parent(s)\"]. Omit for all fields.")] List<string>? labels = null
+    )
     {
-        var db = mongoClient.GetDatabase(settings.Value.DatabaseName);
-        var cursor = await db.ListCollectionNamesAsync();
-        var allNames = await cursor.ToListAsync();
-        return allNames.Where(n => n.StartsWith(Collections.TimelinePrefix)).Select(n => n[Collections.TimelinePrefix.Length..]).OrderBy(x => x).ToList();
+        var docs = await FindPagesAsync(
+            new BsonDocument(MongoFields.Id, id),
+            new BsonDocument
+            {
+                { PageBsonFields.Title, 1 },
+                { PageBsonFields.Continuity, 1 },
+                { PageBsonFields.WikiUrl, 1 },
+                { PageBsonFields.Infobox, 1 },
+            },
+            1
+        );
+        var doc = docs.FirstOrDefault();
+        if (doc is null)
+            return null;
+
+        var infobox = doc.TryGetValue(PageBsonFields.Infobox, out var ib) && ib.IsBsonDocument ? ib.AsBsonDocument : new BsonDocument();
+        var rows =
+            infobox.TryGetValue(InfoboxBsonFields.Data, out var data) && data.IsBsonArray
+                ? data
+                    .AsBsonArray.OfType<BsonDocument>()
+                    .Select(d => new InfoboxDataRowDto(
+                        Label: d.GetValue(InfoboxBsonFields.Label, "").AsString,
+                        Values: d.GetValue(InfoboxBsonFields.Values, new BsonArray()).AsBsonArray.Where(v => v.IsString).Select(v => v.AsString).ToList()
+                    ))
+                    .ToList()
+                : [];
+
+        string? note = null;
+        var wanted = MongoSafe.SanitizeAll(labels).Select(l => l.Trim()).Where(l => l.Length > 0).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (wanted.Count > 0)
+        {
+            var selected = rows.Where(r => wanted.Contains(r.Label)).ToList();
+            if (selected.Count == 0)
+                note = $"None of [{string.Join(", ", wanted)}] is a field on this page; returned every field instead.";
+            else
+                rows = selected;
+        }
+
+        var template = infobox.TryGetValue("Template", out var t) && t.IsString ? RecordService.SanitizeTemplateName(t.AsString) : "";
+        return new PageDetailDto(
+            Id: id,
+            Name: rows.FirstOrDefault(r => r.Label == InfoboxFieldLabels.Titles)?.Values.FirstOrDefault() ?? Text(doc, PageBsonFields.Title),
+            InfoboxType: template,
+            Continuity: Text(doc, PageBsonFields.Continuity),
+            WikiUrl: Text(doc, PageBsonFields.WikiUrl),
+            Data: rows,
+            Source: SourceNote,
+            Note: note
+        );
     }
 
-    public IReadOnlyList<AITool> AsAIFunctions(JsonSerializerOptions serializerOptions) =>
+    public IReadOnlyList<AITool> AsAIFunctions(JsonSerializerOptions serializerOptions)
+    {
+        return
         [
-            AIFunctionFactory.Create(SearchByName, ToolNames.DataExplorer.SearchPagesByName, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(GetPageById, ToolNames.DataExplorer.GetPageById, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(GetPropertyValues, ToolNames.DataExplorer.GetPageProperty, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(SearchByProperty, ToolNames.DataExplorer.SearchPagesByProperty, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(SearchByDate, ToolNames.DataExplorer.SearchPagesByDate, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(SearchByLink, ToolNames.DataExplorer.SearchPagesByLink, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(SampleLabelValues, ToolNames.DataExplorer.SamplePropertyValues, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(SampleLinkLabels, ToolNames.DataExplorer.SampleLinkLabels, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(ListInfoboxTypes, ToolNames.DataExplorer.ListInfoboxTypes, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(ListInfoboxLabels, ToolNames.DataExplorer.ListInfoboxLabels, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(ListTimelineCategories, ToolNames.DataExplorer.ListTimelineCategories, serializerOptions: serializerOptions),
+            ToolArgumentCoercion.Create(SearchPages, ToolNames.DataExplorer.SearchPages, serializerOptions),
+            ToolArgumentCoercion.Create(GetPage, ToolNames.DataExplorer.GetPage, serializerOptions),
         ];
+    }
 }

@@ -550,10 +550,13 @@
         // (wired in OnInitialized) handles local execution when the agent calls one.
         var globalTools = GlobalCopilotTools.Tools;
         var pageTools = PageControl.Tools;
+        // PageToolGuard: a call with a missing or mistyped argument comes back to the model as a
+        // corrective tool result instead of throwing out of the client-side tool loop and ending
+        // the whole turn with "Unexpected error".
         var options = new ChatOptions
         {
             Tools = globalTools.Count + pageTools.Count > 0
-                ? [.. globalTools.Cast<AITool>(), .. pageTools.Cast<AITool>()]
+                ? PageToolGuard.Wrap(globalTools.Concat(pageTools))
                 : null,
         };
 

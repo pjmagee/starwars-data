@@ -42,15 +42,21 @@ public class EvaluatorAgent(IChatClient client)
         ResponseFormat = ChatResponseFormat.ForJsonSchema<EvalSchema>(schemaName: "evaluation_result", schemaDescription: "QA evaluation of an AI agent conversation"),
     };
 
+    /// <param name="maxResponseChars">
+    /// How much of the final response the judge sees. The default (500) keeps the ADR-012 eval
+    /// tables comparable; the golden-set suite (spec 046) passes more so multi-turn answers are
+    /// judged on their content, not their first paragraph.
+    /// </param>
     public async Task<EvaluationResult> EvaluateAsync(
         string userPrompt,
         List<ConversationCapture.ToolCallRecord> toolCalls,
         string? finalResponse,
         string rubric,
-        [System.Runtime.CompilerServices.CallerMemberName] string testName = ""
+        [System.Runtime.CompilerServices.CallerMemberName] string testName = "",
+        int maxResponseChars = 500
     )
     {
-        var result = await EvaluateCoreAsync(userPrompt, toolCalls, finalResponse, rubric);
+        var result = await EvaluateCoreAsync(userPrompt, toolCalls, finalResponse, rubric, maxResponseChars);
         EvalMetrics.Record(
             new
             {
@@ -66,7 +72,7 @@ public class EvaluatorAgent(IChatClient client)
         return result;
     }
 
-    async Task<EvaluationResult> EvaluateCoreAsync(string userPrompt, List<ConversationCapture.ToolCallRecord> toolCalls, string? finalResponse, string rubric)
+    async Task<EvaluationResult> EvaluateCoreAsync(string userPrompt, List<ConversationCapture.ToolCallRecord> toolCalls, string? finalResponse, string rubric, int maxResponseChars)
     {
         var toolCallSummary = string.Join("\n", toolCalls.Select((t, i) => $"  {i + 1}. {t.Name}({TruncateArgs(t.Arguments, 200)})"));
 
@@ -76,7 +82,7 @@ public class EvaluatorAgent(IChatClient client)
             TOOL CALLS MADE:
             {toolCallSummary}
 
-            FINAL RESPONSE: {Truncate(finalResponse ?? "(none)", 500)}
+            FINAL RESPONSE: {Truncate(finalResponse ?? "(none)", maxResponseChars)}
 
             RUBRIC: {rubric}
             """;

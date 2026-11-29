@@ -20,7 +20,7 @@ namespace StarWarsData.Services;
 /// extra targeted aggregation against <c>kg.edge_enrichments</c> only when the node
 /// actually has Phase 2 edges.
 /// </summary>
-public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<SettingsOptions> settings)
+public partial class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<SettingsOptions> settings)
 {
     readonly IMongoCollection<GraphNode> _nodes = mongoClient.GetDatabase(settings.Value.DatabaseName).GetCollection<GraphNode>(Collections.KgNodes);
 
@@ -1087,7 +1087,7 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
         };
     }
 
-    public async Task<RelationshipGraphResult> QueryGraphAsync(
+    public virtual async Task<RelationshipGraphResult> QueryGraphAsync(
         int pageId,
         string? labels,
         int maxDepth,
@@ -1582,29 +1582,15 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
         };
     }
 
-    // ── Core query methods shared by GraphRAGToolkit and controller ──
-
-    /// <summary>Search nodes by name with optional type/continuity filter.</summary>
-    public async Task<List<GraphNode>> SearchNodesAsync(string query, string? type, string? continuity, int limit, CancellationToken ct = default)
-    {
-        var filters = new List<FilterDefinition<GraphNode>> { Builders<GraphNode>.Filter.Regex(n => n.Name, MongoSafe.Regex(query)) };
-        if (!string.IsNullOrWhiteSpace(type))
-            filters.Add(Builders<GraphNode>.Filter.Eq(n => n.Type, type));
-        if (ParseContinuityFilter(continuity) is { } cont)
-            filters.Add(Builders<GraphNode>.Filter.Eq(n => n.Continuity, cont));
-
-        return await _nodes.Find(Builders<GraphNode>.Filter.And(filters)).SortBy(n => n.Name).Limit(Math.Min(limit, 50)).ToListAsync(ct);
-    }
-
-    /// <summary>Get a single node by PageId.</summary>
-    public Task<GraphNode?> GetNodeByIdAsync(int pageId, CancellationToken ct = default) => _nodes.Find(n => n.PageId == pageId).FirstOrDefaultAsync(ct)!;
+    // ── Core query methods shared by the agent toolkits and controllers ──
+    // (entity resolution and the consolidated agent queries live in KnowledgeGraphQueryService.Agent.cs)
 
     /// <summary>
     /// Batch-load a summary of properties for multiple nodes by PageId.
     /// Returns a dictionary of PageId → top properties (first value per key, up to 8 keys).
     /// Used to enrich relationship results so the agent doesn't need N follow-up calls.
     /// </summary>
-    public async Task<Dictionary<int, NodeBatchInfoDto>> GetNodePropertiesBatchAsync(List<int> pageIds, CancellationToken ct = default)
+    public virtual async Task<Dictionary<int, NodeBatchInfoDto>> GetNodePropertiesBatchAsync(List<int> pageIds, CancellationToken ct = default)
     {
         if (pageIds.Count == 0)
             return [];
@@ -1644,55 +1630,6 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
         return result;
     }
 
-    /// <summary>Find nodes by temporal range with optional semantic dimension filter.</summary>
-    public async Task<List<GraphNode>> FindNodesByYearAsync(int year, string type, int? yearEnd, string? continuity, string? semantic, int limit, CancellationToken ct = default)
-    {
-        var rangeStart = Math.Min(year, yearEnd ?? year);
-        var rangeEnd = Math.Max(year, yearEnd ?? year);
-
-        var filters = new List<FilterDefinition<GraphNode>> { Builders<GraphNode>.Filter.Eq(n => n.Type, type) };
-
-        if (!string.IsNullOrWhiteSpace(semantic))
-        {
-            filters.Add(
-                Builders<GraphNode>.Filter.ElemMatch(
-                    n => n.TemporalFacets,
-                    Builders<TemporalFacet>.Filter.And(
-                        Builders<TemporalFacet>.Filter.Regex(f => f.Semantic, new BsonRegularExpression($"^{Regex.Escape(MongoSafe.Sanitize(semantic))}", "i")),
-                        Builders<TemporalFacet>.Filter.Lte(f => f.Year, rangeEnd),
-                        Builders<TemporalFacet>.Filter.Gte(f => f.Year, rangeStart)
-                    )
-                )
-            );
-        }
-        else
-        {
-            filters.Add(Builders<GraphNode>.Filter.Lte(n => n.StartYear, rangeEnd));
-            filters.Add(Builders<GraphNode>.Filter.Or(Builders<GraphNode>.Filter.Eq(n => n.EndYear, (int?)null), Builders<GraphNode>.Filter.Gte(n => n.EndYear, rangeStart)));
-        }
-
-        if (ParseContinuityFilter(continuity) is { } cont)
-            filters.Add(Builders<GraphNode>.Filter.Eq(n => n.Continuity, cont));
-
-        return await _nodes.Find(Builders<GraphNode>.Filter.And(filters)).SortBy(n => n.Name).Limit(Math.Min(limit, 50)).ToListAsync(ct);
-    }
-
-    /// <summary>Get direct edges from an entity, optionally filtered by labels and continuity.</summary>
-    public async Task<List<RelationshipEdge>> GetEdgesFromEntityAsync(int entityId, string? labelFilter, string? continuity, int limit, CancellationToken ct = default)
-    {
-        var filter = Builders<RelationshipEdge>.Filter.Eq(e => e.FromId, entityId);
-
-        if (!string.IsNullOrWhiteSpace(labelFilter))
-        {
-            var labels = labelFilter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            filter &= Builders<RelationshipEdge>.Filter.In(e => e.Label, labels);
-        }
-        if (ParseContinuityFilter(continuity) is { } cont)
-            filter &= Builders<RelationshipEdge>.Filter.Eq(e => e.Continuity, cont);
-
-        return await _edges.Find(filter).SortByDescending(e => e.Weight).Limit(Math.Min(limit, 50)).ToListAsync(ct);
-    }
-
     /// <summary>
     /// Get all direct relationships for an entity — outgoing edges as stored plus
     /// inbound edges rewritten with their reverse label (so "X commanded_by Anakin"
@@ -1700,7 +1637,7 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
     /// forward name (e.g. "commanded_by") or reverse name (e.g. "commanded"); the
     /// reverse form is resolved to the forward form automatically for the inbound query.
     /// </summary>
-    public async Task<List<RelationshipEdge>> GetAllEdgesForEntityAsync(int entityId, string? labelFilter, string? continuity, int limit, CancellationToken ct = default)
+    public virtual async Task<List<RelationshipEdge>> GetAllEdgesForEntityAsync(int entityId, string? labelFilter, string? continuity, int limit, CancellationToken ct = default)
     {
         // Build label filters for outgoing (forward labels) and inbound (forward labels
         // mapped from any requested reverses). Same logic as QueryGraphAsync.
@@ -1777,41 +1714,16 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
         return result.OrderByDescending(e => e.Weight).Take(Math.Min(limit, 100)).ToList();
     }
 
-    /// <summary>Get relationship type summary (label + count + avgWeight) for an entity.</summary>
-    public async Task<List<(string label, int count, double avgWeight)>> GetRelationshipTypesAsync(int entityId, string? continuity, CancellationToken ct = default)
-    {
-        var matchFilter = new BsonDocument(RelationshipEdgeBsonFields.FromId, entityId);
-        if (ParseContinuityFilter(continuity) is { } cont)
-            matchFilter[GraphNodeBsonFields.Continuity] = cont.ToString();
-
-        var pipeline = new[]
-        {
-            new BsonDocument("$match", matchFilter),
-            new BsonDocument(
-                "$group",
-                new BsonDocument
-                {
-                    { MongoFields.Id, "$" + RelationshipEdgeBsonFields.Label },
-                    { "count", new BsonDocument("$sum", 1) },
-                    { "avgWeight", new BsonDocument("$avg", "$" + RelationshipEdgeBsonFields.Weight) },
-                }
-            ),
-            new BsonDocument("$sort", new BsonDocument("count", -1)),
-        };
-
-        var results = await _edges.Database.GetCollection<BsonDocument>(Collections.KgEdges).Aggregate<BsonDocument>(pipeline).ToListAsync(ct);
-
-        return results.Select(d => (label: d[MongoFields.Id].AsString, count: d["count"].AsInt32, avgWeight: d["avgWeight"].AsDouble)).ToList();
-    }
-
     /// <summary>Bidirectional BFS to find the shortest path between two entities.</summary>
-    public async Task<(bool connected, List<(int from, int to, string label, string evidence, string fromName, string fromType, string toName, string toType)> path)> FindConnectionsAsync(
+    public virtual async Task<(bool connected, List<(int from, int to, string label, string evidence, string fromName, string fromType, string toName, string toType)> path)> FindConnectionsAsync(
         int entityId1,
         int entityId2,
         int maxHops,
         string? continuity,
         int? yearFrom = null,
         int? yearTo = null,
+        IReadOnlyCollection<string>? labels = null,
+        string? nodeType = null,
         CancellationToken ct = default
     )
     {
@@ -1836,6 +1748,11 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
         }
 
         var edgeFilter = contFilter is not null && temporalFilter is not null ? Builders<RelationshipEdge>.Filter.And(contFilter, temporalFilter) : contFilter ?? temporalFilter;
+
+        // Optional path constraints (spec 046 Track D): only these labels (either spelling), and/or
+        // only edges whose two ends are both of one entity type ("a path through characters only").
+        if (BuildPathConstraintFilter(labels, nodeType) is { } constraint)
+            edgeFilter = edgeFilter is null ? constraint : Builders<RelationshipEdge>.Filter.And(edgeFilter, constraint);
 
         if (entityId1 == entityId2)
             return (true, []);
@@ -1893,12 +1810,38 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
             var (parent, label, evidence, fromName, fromType, toName, toType) = visited2[current];
             if (parent == -1)
                 break;
-            path.Add((current, parent, label, evidence, fromName, fromType, toName, toType));
+            // This half was discovered walking OUT of entityId2, so the stored edge runs
+            // parent → current. In path order the step runs current → parent: swap the names with
+            // the ids and read the label in reverse, so "Luke child_of Anakin" becomes
+            // "Anakin parent_of Luke" rather than a step whose names contradict its ids.
+            path.Add((current, parent, ReverseOf(label), evidence, toName, toType, fromName, fromType));
             current = parent;
         }
 
         pathFromE1.AddRange(path);
         return (true, pathFromE1);
+    }
+
+    /// <summary>
+    /// Edge filter for a constrained shortest path: <paramref name="labels"/> keeps only those
+    /// relationship labels (forward and reverse spellings), <paramref name="nodeType"/> keeps only
+    /// edges whose source AND target are of that entity type. Null when nothing is constrained.
+    /// </summary>
+    internal static FilterDefinition<RelationshipEdge>? BuildPathConstraintFilter(IReadOnlyCollection<string>? labels, string? nodeType)
+    {
+        var b = Builders<RelationshipEdge>.Filter;
+        var clauses = new List<FilterDefinition<RelationshipEdge>>();
+        if (labels is { Count: > 0 })
+        {
+            var spellings = labels.SelectMany(LabelVariants).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            clauses.Add(b.In(e => e.Label, spellings));
+        }
+        if (!string.IsNullOrWhiteSpace(nodeType))
+        {
+            clauses.Add(b.Eq(e => e.FromType, nodeType));
+            clauses.Add(b.Eq(e => e.ToType, nodeType));
+        }
+        return clauses.Count == 0 ? null : b.And(clauses);
     }
 
     async Task<HashSet<int>> ExpandFrontierAsync(
@@ -1927,64 +1870,7 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
 
     // ── KG Analytics aggregation methods ──
 
-    /// <summary>
-    /// Count entities of <paramref name="relatedType"/> connected to each entity of
-    /// <paramref name="entityType"/> via <paramref name=RelationshipEdgeBsonFields.Label/> edges.
-    /// E.g. "How many Battle nodes connect to each War node via 'battle_in'?"
-    /// </summary>
-    public async Task<List<(string name, int id, int count)>> CountRelatedEntitiesAsync(
-        string entityType,
-        string relatedType,
-        string label,
-        bool groupBySource,
-        string? continuity,
-        int limit,
-        CancellationToken ct = default
-    )
-    {
-        limit = Math.Clamp(limit, 1, 50);
-
-        var match = new BsonDocument { { RelationshipEdgeBsonFields.Label, label } };
-        if (groupBySource)
-        {
-            match[RelationshipEdgeBsonFields.FromType] = entityType;
-            match[RelationshipEdgeBsonFields.ToType] = relatedType;
-        }
-        else
-        {
-            match[RelationshipEdgeBsonFields.FromType] = relatedType;
-            match[RelationshipEdgeBsonFields.ToType] = entityType;
-        }
-        if (ParseContinuityFilter(continuity) is { } cont)
-            match[GraphNodeBsonFields.Continuity] = cont.ToString();
-
-        var groupField = groupBySource ? RelationshipEdgeBsonFields.FromName : RelationshipEdgeBsonFields.ToName;
-        var groupIdField = groupBySource ? RelationshipEdgeBsonFields.FromId : RelationshipEdgeBsonFields.ToId;
-
-        var pipeline = new[]
-        {
-            new BsonDocument("$match", match),
-            new BsonDocument(
-                "$group",
-                new BsonDocument
-                {
-                    {
-                        MongoFields.Id,
-                        new BsonDocument { { "name", $"${groupField}" }, { "id", $"${groupIdField}" } }
-                    },
-                    { "count", new BsonDocument("$sum", 1) },
-                }
-            ),
-            new BsonDocument("$sort", new BsonDocument("count", -1)),
-            new BsonDocument("$limit", limit),
-        };
-
-        var results = await _edges.Database.GetCollection<BsonDocument>(Collections.KgEdges).Aggregate<BsonDocument>(pipeline).ToListAsync(ct);
-
-        return results.Select(d => (name: d[MongoFields.Id]["name"].AsString, id: d[MongoFields.Id]["id"].AsInt32, count: d["count"].AsInt32)).ToList();
-    }
-
-    public async Task<List<(string value, int count, List<NodeRefDto> sources)>> CountNodesByPropertyAsync(
+    public virtual async Task<List<(string value, int count, List<NodeRefDto> sources)>> CountNodesByPropertyAsync(
         string entityType,
         string property,
         string? continuity,
@@ -2040,7 +1926,7 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
     /// With semantic: unwinds temporalFacets and groups by the facet's year
     /// (e.g. "Characters who died per year" → semantic="lifespan.end").
     /// </summary>
-    public async Task<List<(int year, int count)>> CountByYearRangeAsync(
+    public virtual async Task<List<(int year, int count)>> CountByYearRangeAsync(
         string entityType,
         int startYear,
         int endYear,
@@ -2136,7 +2022,7 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
     /// Count edges between specific entity type pairs, grouped by label.
     /// E.g. "How are Wars and Characters connected?" → label distribution.
     /// </summary>
-    public async Task<List<(string label, int count)>> CountEdgesBetweenTypesAsync(string fromType, string toType, string? continuity, int limit, CancellationToken ct = default)
+    public virtual async Task<List<(string label, int count)>> CountEdgesBetweenTypesAsync(string fromType, string toType, string? continuity, int limit, CancellationToken ct = default)
     {
         limit = Math.Clamp(limit, 1, 50);
 
@@ -2158,75 +2044,10 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
     }
 
     /// <summary>
-    /// Rank entities by total edge degree (outgoing edges).
-    /// E.g. "Most connected characters" or "Most referenced planets".
-    /// </summary>
-    public async Task<List<(string name, int id, int degree)>> TopConnectedEntitiesAsync(string? entityType, string? label, string? continuity, int limit, CancellationToken ct = default)
-    {
-        limit = Math.Clamp(limit, 1, 50);
-
-        var match = new BsonDocument();
-        if (!string.IsNullOrWhiteSpace(entityType))
-            match[RelationshipEdgeBsonFields.FromType] = entityType;
-        if (!string.IsNullOrWhiteSpace(label))
-            match[RelationshipEdgeBsonFields.Label] = label;
-        if (ParseContinuityFilter(continuity) is { } cont)
-            match[GraphNodeBsonFields.Continuity] = cont.ToString();
-
-        var pipeline = new List<BsonDocument>();
-        if (match.ElementCount > 0)
-            pipeline.Add(new BsonDocument("$match", match));
-
-        pipeline.AddRange([
-            new BsonDocument(
-                "$group",
-                new BsonDocument
-                {
-                    {
-                        MongoFields.Id,
-                        new BsonDocument { { "name", "$" + RelationshipEdgeBsonFields.FromName }, { "id", "$" + RelationshipEdgeBsonFields.FromId } }
-                    },
-                    { "degree", new BsonDocument("$sum", 1) },
-                }
-            ),
-            new BsonDocument("$sort", new BsonDocument("degree", -1)),
-            new BsonDocument("$limit", limit),
-        ]);
-
-        var results = await _edges.Database.GetCollection<BsonDocument>(Collections.KgEdges).Aggregate<BsonDocument>(pipeline).ToListAsync(ct);
-
-        return results.Select(d => (name: d[MongoFields.Id]["name"].AsString, id: d[MongoFields.Id]["id"].AsInt32, degree: d["degree"].AsInt32)).ToList();
-    }
-
-    /// <summary>
-    /// Multi-dimension profile for an entity — counts edges by multiple labels.
-    /// Powers Radar charts: e.g. Clone Wars → battles: 47, combatants: 230, planets: 23.
-    /// </summary>
-    public async Task<List<(string dimension, int count)>> EntityProfileAsync(int entityId, List<string> labels, string? continuity, CancellationToken ct = default)
-    {
-        var match = new BsonDocument { { RelationshipEdgeBsonFields.FromId, entityId }, { RelationshipEdgeBsonFields.Label, new BsonDocument("$in", new BsonArray(labels)) } };
-        if (ParseContinuityFilter(continuity) is { } cont)
-            match[GraphNodeBsonFields.Continuity] = cont.ToString();
-
-        var pipeline = new[]
-        {
-            new BsonDocument("$match", match),
-            new BsonDocument("$group", new BsonDocument { { MongoFields.Id, "$" + RelationshipEdgeBsonFields.Label }, { "count", new BsonDocument("$sum", 1) } }),
-            new BsonDocument("$sort", new BsonDocument(MongoFields.Id, 1)),
-        };
-
-        var results = await _edges.Database.GetCollection<BsonDocument>(Collections.KgEdges).Aggregate<BsonDocument>(pipeline).ToListAsync(ct);
-
-        // Return in the order of the requested labels, with 0 for missing
-        var map = results.ToDictionary(d => d[MongoFields.Id].AsString, d => d["count"].AsInt32);
-        return labels.Select(l => (dimension: l, count: map.GetValueOrDefault(l, 0))).ToList();
-    }
-
-    /// <summary>
     /// Count nodes grouped by entity type.
     /// E.g. overall KG composition: Character: 8200, Planet: 1100, etc.
     /// </summary>
-    public async Task<List<(string type, int count)>> CountNodesByTypeAsync(string? continuity, int limit, CancellationToken ct = default)
+    public virtual async Task<List<(string type, int count)>> CountNodesByTypeAsync(string? continuity, int limit, CancellationToken ct = default)
     {
         limit = Math.Clamp(limit, 1, 50);
 
@@ -2245,83 +2066,6 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
         var results = await _nodes.Database.GetCollection<BsonDocument>(Collections.KgNodes).Aggregate<BsonDocument>(pipeline).ToListAsync(ct);
 
         return results.Select(d => (type: d[MongoFields.Id].AsString, count: d["count"].AsInt32)).ToList();
-    }
-
-    /// <summary>
-    /// For a specific entity, find its connected entities via a label, then group those
-    /// connected entities by a property value. E.g. "Species breakdown of Jedi Order members":
-    /// root=Jedi Order, label=member_of (edges FROM members TO Jedi Order), property=Species.
-    /// Each result row carries up to <paramref name="maxSources"/> contributing nodes
-    /// (pageId/title/wikiUrl) so the caller can build provenance/citations.
-    /// </summary>
-    public async Task<List<(string value, int count, List<NodeRefDto> sources)>> CountPropertyForRelatedEntitiesAsync(
-        int rootEntityId,
-        string label,
-        string property,
-        bool rootIsTarget,
-        string? continuity,
-        int limit,
-        int maxSources,
-        CancellationToken ct = default
-    )
-    {
-        limit = Math.Clamp(limit, 1, 50);
-        maxSources = Math.Clamp(maxSources, 1, 25);
-
-        // Step 1: find connected entity IDs via the edge label
-        var edgeMatch = new BsonDocument(RelationshipEdgeBsonFields.Label, label);
-        if (rootIsTarget)
-            edgeMatch[RelationshipEdgeBsonFields.ToId] = rootEntityId;
-        else
-            edgeMatch[RelationshipEdgeBsonFields.FromId] = rootEntityId;
-        if (ParseContinuityFilter(continuity) is { } cont)
-            edgeMatch[GraphNodeBsonFields.Continuity] = cont.ToString();
-
-        var connectedField = rootIsTarget ? RelationshipEdgeBsonFields.FromId : RelationshipEdgeBsonFields.ToId;
-
-        var edgePipeline = new[] { new BsonDocument("$match", edgeMatch), new BsonDocument("$group", new BsonDocument(MongoFields.Id, $"${connectedField}")) };
-
-        var edgeResults = await _edges.Database.GetCollection<BsonDocument>(Collections.KgEdges).Aggregate<BsonDocument>(edgePipeline).ToListAsync(ct);
-
-        var connectedIds = edgeResults.Select(d => d[MongoFields.Id].AsInt32).ToList();
-        if (connectedIds.Count == 0)
-            return [];
-
-        // Step 2: aggregate connected nodes by the property value, pushing each contributing node
-        // (pageId/title/wikiUrl) into a sources array so the caller can cite them. The follow-up
-        // $project caps the array via $slice so high-cardinality buckets don't return huge payloads.
-        var nodePipeline = new[]
-        {
-            new BsonDocument("$match", new BsonDocument(MongoFields.Id, new BsonDocument("$in", new BsonArray(connectedIds)))),
-            new BsonDocument("$unwind", $"$properties.{property}"),
-            new BsonDocument(
-                "$group",
-                new BsonDocument
-                {
-                    { MongoFields.Id, $"$properties.{property}" },
-                    { "count", new BsonDocument("$sum", 1) },
-                    {
-                        "sources",
-                        new BsonDocument(
-                            "$push",
-                            new BsonDocument
-                            {
-                                { "pageId", "$" + MongoFields.Id },
-                                { "title", "$" + GraphNodeBsonFields.Name },
-                                { "wikiUrl", "$" + GraphNodeBsonFields.WikiUrl },
-                            }
-                        )
-                    },
-                }
-            ),
-            new BsonDocument("$sort", new BsonDocument("count", -1)),
-            new BsonDocument("$limit", limit),
-            new BsonDocument("$project", new BsonDocument { { "count", 1 }, { "sources", new BsonDocument("$slice", new BsonArray { "$sources", maxSources }) } }),
-        };
-
-        var results = await _nodes.Database.GetCollection<BsonDocument>(Collections.KgNodes).Aggregate<BsonDocument>(nodePipeline).ToListAsync(ct);
-
-        return results.Select(d => (value: d[MongoFields.Id].AsString, count: d["count"].AsInt32, sources: ReadSources(d))).ToList();
     }
 
     static List<NodeRefDto> ReadSources(BsonDocument doc)
@@ -2347,7 +2091,7 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
     /// the agent to group_entities_by_connection when a property aggregation came back sparse
     /// because the data is actually stored as edges.
     /// </summary>
-    public async Task<List<(string label, int count)>> GetEdgeLabelsForSourceTypeAsync(string sourceType, string? continuity, CancellationToken ct = default)
+    public virtual async Task<List<(string label, int count)>> GetEdgeLabelsForSourceTypeAsync(string sourceType, string? continuity, CancellationToken ct = default)
     {
         var match = new BsonDocument(RelationshipEdgeBsonFields.FromType, sourceType);
         if (ParseContinuityFilter(continuity) is { } cont)
@@ -2365,126 +2109,11 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
     }
 
     /// <summary>
-    /// Group source entities by the target entity they connect to via a label.
-    /// E.g. "Characters grouped by faction" → label=member_of, sourceType=Character
-    /// → returns [{name: "Galactic Empire", count: 450}, {name: "Jedi Order", count: 230}, ...].
-    /// </summary>
-    public async Task<List<(string name, int id, int count)>> GroupEntitiesByConnectionAsync(
-        string sourceType,
-        string label,
-        string? targetType,
-        string? continuity,
-        int limit,
-        CancellationToken ct = default
-    )
-    {
-        limit = Math.Clamp(limit, 1, 50);
-
-        var match = new BsonDocument { { RelationshipEdgeBsonFields.FromType, sourceType }, { RelationshipEdgeBsonFields.Label, label } };
-        if (!string.IsNullOrWhiteSpace(targetType))
-            match[RelationshipEdgeBsonFields.ToType] = targetType;
-        if (ParseContinuityFilter(continuity) is { } cont)
-            match[GraphNodeBsonFields.Continuity] = cont.ToString();
-
-        var pipeline = new[]
-        {
-            new BsonDocument("$match", match),
-            new BsonDocument(
-                "$group",
-                new BsonDocument
-                {
-                    {
-                        MongoFields.Id,
-                        new BsonDocument { { "name", "$" + RelationshipEdgeBsonFields.ToName }, { "id", "$" + RelationshipEdgeBsonFields.ToId } }
-                    },
-                    { "count", new BsonDocument("$sum", 1) },
-                }
-            ),
-            new BsonDocument("$sort", new BsonDocument("count", -1)),
-            new BsonDocument("$limit", limit),
-        };
-
-        var results = await _edges.Database.GetCollection<BsonDocument>(Collections.KgEdges).Aggregate<BsonDocument>(pipeline).ToListAsync(ct);
-
-        return results.Select(d => (name: d[MongoFields.Id]["name"].AsString, id: d[MongoFields.Id]["id"].AsInt32, count: d["count"].AsInt32)).ToList();
-    }
-
-    /// <summary>
-    /// Batch entity_profile for multiple entities — returns counts per label per entity.
-    /// Powers side-by-side Radar/StackedBar: "Compare Yoda, Palpatine, Dooku across dimensions".
-    /// </summary>
-    public async Task<List<(int entityId, string entityName, List<(string label, int count)> dimensions)>> CompareEntitiesAsync(
-        List<int> entityIds,
-        List<string> labels,
-        string? continuity,
-        CancellationToken ct = default
-    )
-    {
-        if (entityIds.Count > 10)
-            entityIds = entityIds.Take(10).ToList();
-
-        var match = new BsonDocument
-        {
-            { RelationshipEdgeBsonFields.FromId, new BsonDocument("$in", new BsonArray(entityIds)) },
-            { RelationshipEdgeBsonFields.Label, new BsonDocument("$in", new BsonArray(labels)) },
-        };
-        if (ParseContinuityFilter(continuity) is { } cont)
-            match[GraphNodeBsonFields.Continuity] = cont.ToString();
-
-        var pipeline = new[]
-        {
-            new BsonDocument("$match", match),
-            new BsonDocument(
-                "$group",
-                new BsonDocument
-                {
-                    {
-                        MongoFields.Id,
-                        new BsonDocument
-                        {
-                            { "entityId", "$" + RelationshipEdgeBsonFields.FromId },
-                            { "entityName", "$" + RelationshipEdgeBsonFields.FromName },
-                            { RelationshipEdgeBsonFields.Label, "$" + RelationshipEdgeBsonFields.Label },
-                        }
-                    },
-                    { "count", new BsonDocument("$sum", 1) },
-                }
-            ),
-        };
-
-        var results = await _edges.Database.GetCollection<BsonDocument>(Collections.KgEdges).Aggregate<BsonDocument>(pipeline).ToListAsync(ct);
-
-        // Group by entity, fill in zeros for missing labels
-        var grouped = results
-            .GroupBy(d => d[MongoFields.Id]["entityId"].AsInt32)
-            .Select(g =>
-            {
-                var entityId = g.Key;
-                var entityName = g.First()[MongoFields.Id]["entityName"].AsString;
-                var counts = g.ToDictionary(d => d[MongoFields.Id][RelationshipEdgeBsonFields.Label].AsString, d => d["count"].AsInt32);
-                var dimensions = labels.Select(l => (label: l, count: counts.GetValueOrDefault(l, 0))).ToList();
-                return (entityId, entityName, dimensions);
-            })
-            .ToList();
-
-        // Include entities with zero edges (not in results at all)
-        var foundIds = grouped.Select(g => g.entityId).ToHashSet();
-        foreach (var id in entityIds.Where(id => !foundIds.Contains(id)))
-        {
-            var node = await GetNodeByIdAsync(id, ct);
-            grouped.Add((id, node?.Name ?? $"#{id}", labels.Select(l => (label: l, count: 0)).ToList()));
-        }
-
-        // Preserve the requested order
-        return entityIds.Select(id => grouped.First(g => g.entityId == id)).ToList();
-    }
-
-    /// <summary>
     /// Find entities whose temporal facets match a specific semantic dimension.role (e.g.
     /// "institutional.reorganized", "lifespan.end") within a year range. Uses $elemMatch so
     /// each returned node comes with the exact facet that caused the match.
     /// </summary>
-    public async Task<List<(int pageId, string name, string type, string semantic, int year, string text, string calendar)>> FindByLifecycleTransitionAsync(
+    public virtual async Task<List<(int pageId, string name, string type, string semantic, int year, string text, string calendar)>> FindByLifecycleTransitionAsync(
         string semantic,
         int startYear,
         int endYear,
@@ -2573,7 +2202,7 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
     /// on year. More accurate than CountByYearRangeAsync for lifecycle events because it
     /// counts facet hits directly rather than using the node's startYear envelope.
     /// </summary>
-    public async Task<List<(int year, int count)>> CountLifecycleTransitionsAsync(
+    public virtual async Task<List<(int year, int count)>> CountLifecycleTransitionsAsync(
         string semantic,
         int startYear,
         int endYear,
@@ -2875,7 +2504,7 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
     /// </param>
     /// <param name="maxDepth">Max hops from root (1-10).</param>
     /// <param name="continuity">Optional continuity filter pushed into <c>restrictSearchWithMatch</c>.</param>
-    public async Task<LineageResult> GetLineageAsync(int rootId, string label, string direction, int maxDepth, string? continuity, CancellationToken ct = default)
+    public virtual async Task<LineageResult> GetLineageAsync(int rootId, string label, string direction, int maxDepth, string? continuity, CancellationToken ct = default)
     {
         maxDepth = Math.Clamp(maxDepth, 1, 10);
         var reverse = string.Equals(direction, "reverse", StringComparison.OrdinalIgnoreCase);
@@ -3416,6 +3045,58 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
         };
     }
 
+    /// <summary>The kinship labels that make someone central to a family (the family-membership label itself is excluded).</summary>
+    static readonly string[] s_kinshipLabels = ["parent_of", "child_of", "sibling_of", "partner_of", "spouse_of", "married_to"];
+
+    /// <summary>
+    /// The Characters that belong to a Family node, most central first. Members are the
+    /// Characters with a <c>family</c> edge pointing at the family (stored Character → Family);
+    /// centrality is the member's kinship-edge count (parent / child / sibling / partner), ties
+    /// broken on the lowest pageId so the order is stable.
+    /// <para>
+    /// One Family page is referenced by Canon and Legends characters alike, so pass the
+    /// continuity to scope by (callers default it to the family node's own continuity).
+    /// </para>
+    /// Used by the <c>/family-trees</c> page to pick the focal Character and by the agent's
+    /// <c>search_entities</c> to tell the model who a family tree can be rooted on.
+    /// </summary>
+    public virtual async Task<List<FamilyMember>> GetFamilyMembersAsync(int familyPageId, Continuity? continuity, int limit, CancellationToken ct = default)
+    {
+        var memberEdges = await _edges.Find(BuildFamilyMemberFilter(familyPageId, continuity)).ToListAsync(ct);
+        var byId = memberEdges.GroupBy(e => e.FromId).ToDictionary(g => g.Key, g => g.First());
+        if (byId.Count == 0)
+            return [];
+
+        // "Internal" degree would ideally count only edges between two members; counting every
+        // kinship edge a member has picks the family's central figure reliably enough.
+        var memberIds = byId.Keys.ToList();
+        var degreeFilter = Builders<RelationshipEdge>.Filter.And(
+            Builders<RelationshipEdge>.Filter.Or(Builders<RelationshipEdge>.Filter.In(e => e.FromId, memberIds), Builders<RelationshipEdge>.Filter.In(e => e.ToId, memberIds)),
+            Builders<RelationshipEdge>.Filter.In(e => e.Label, s_kinshipLabels)
+        );
+        var kinshipEdges = await _edges.Find(degreeFilter).Project(e => new { e.FromId, e.ToId }).ToListAsync(ct);
+        var degree = memberIds.ToDictionary(id => id, _ => 0);
+        foreach (var e in kinshipEdges)
+        {
+            if (degree.ContainsKey(e.FromId))
+                degree[e.FromId]++;
+            if (degree.ContainsKey(e.ToId))
+                degree[e.ToId]++;
+        }
+
+        return memberIds.OrderByDescending(id => degree[id]).ThenBy(id => id).Take(Math.Max(limit, 1)).Select(id => new FamilyMember(id, byId[id].FromName, byId[id].Continuity, degree[id])).ToList();
+    }
+
+    /// <summary><c>family</c> edges into one Family node (stored Character → Family), optionally of one continuity.</summary>
+    internal static FilterDefinition<RelationshipEdge> BuildFamilyMemberFilter(int familyPageId, Continuity? continuity)
+    {
+        var b = Builders<RelationshipEdge>.Filter;
+        var clauses = new List<FilterDefinition<RelationshipEdge>> { b.Eq(e => e.ToId, familyPageId), b.Eq(e => e.Label, "family") };
+        if (continuity is { } scope)
+            clauses.Add(b.Eq(e => e.Continuity, scope));
+        return b.And(clauses);
+    }
+
     /// <summary>
     /// Family-tree projection rooted on a <em>Family aggregate</em> node rather
     /// than a single Character. Used by the standalone <c>/family-trees</c>
@@ -3460,45 +3141,11 @@ public class KnowledgeGraphQueryService(IMongoClient mongoClient, IOptions<Setti
                 scopeContinuity = familyNode.Continuity.ToString();
         }
 
-        var memberClauses = new List<FilterDefinition<RelationshipEdge>>
-        {
-            Builders<RelationshipEdge>.Filter.Eq(e => e.ToId, familyPageId),
-            Builders<RelationshipEdge>.Filter.Eq(e => e.Label, "family"),
-        };
-        if (!string.IsNullOrWhiteSpace(scopeContinuity) && Enum.TryParse<Continuity>(scopeContinuity, true, out var parsedScope))
-        {
-            memberClauses.Add(Builders<RelationshipEdge>.Filter.Eq(e => e.Continuity, parsedScope));
-        }
-        var memberFilter = Builders<RelationshipEdge>.Filter.And(memberClauses);
-        var memberEdges = await _edges.Find(memberFilter).ToListAsync(ct);
-        var memberIds = memberEdges.Select(e => e.FromId).Distinct().ToList();
-        if (memberIds.Count == 0)
+        Continuity? memberScope = !string.IsNullOrWhiteSpace(scopeContinuity) && Enum.TryParse<Continuity>(scopeContinuity, true, out var parsedScope) ? parsedScope : null;
+        var members = await GetFamilyMembersAsync(familyPageId, memberScope, limit: 1, ct);
+        if (members.Count == 0)
             return null;
-
-        // Score each member by its internal kinship-edge count. "Internal"
-        // here just means kinship edges where the member is on either side —
-        // we'd ideally restrict to edges where *both* sides are members of
-        // the same family, but in practice this approximation picks the
-        // family's central figure (the highest-degree spouse/parent) reliably
-        // enough for a renderer focal. The kinship labels match the family
-        // tree projection (excluding the family-membership label itself).
-        var kinshipLabels = new[] { "parent_of", "child_of", "sibling_of", "partner_of", "spouse_of", "married_to" };
-        var degreeFilter = Builders<RelationshipEdge>.Filter.And(
-            Builders<RelationshipEdge>.Filter.Or(Builders<RelationshipEdge>.Filter.In(e => e.FromId, memberIds), Builders<RelationshipEdge>.Filter.In(e => e.ToId, memberIds)),
-            Builders<RelationshipEdge>.Filter.In(e => e.Label, kinshipLabels)
-        );
-        var kinshipEdges = await _edges.Find(degreeFilter).ToListAsync(ct);
-        var degree = memberIds.ToDictionary(id => id, _ => 0);
-        foreach (var e in kinshipEdges)
-        {
-            if (degree.ContainsKey(e.FromId))
-                degree[e.FromId]++;
-            if (degree.ContainsKey(e.ToId))
-                degree[e.ToId]++;
-        }
-        // Pick the highest-degree member; tie-break on lowest PageId for
-        // determinism so the chosen focal is stable across runs.
-        var focalId = memberIds.OrderByDescending(id => degree.GetValueOrDefault(id, 0)).ThenBy(id => id).First();
+        var focalId = members[0].PageId;
 
         // Propagate the resolved continuity (caller-supplied OR family-derived)
         // into the projection so the BFS doesn't widen out of scope after the

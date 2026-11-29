@@ -61,8 +61,34 @@ public enum TimeSeriesDisplayType
 
 // ── Component Descriptors ──────────────────────────────────────────────
 
+/// <summary>
+/// Common base of every <c>render_*</c> result. Carries the fields the SERVER adds after the
+/// model's call (spec 046 / ADR-014) — the model never supplies them, so they are not tool
+/// parameters.
+/// </summary>
+public abstract class RenderDescriptor
+{
+    /// <summary>
+    /// Disclosure attached by the agent guardrails when raw infobox text contributed to the
+    /// answer (<c>AgentGuardrailOptions.RawPagesDisclaimer</c>). The Ask page shows it as a
+    /// caption under the visualization. Null when nothing needs disclosing.
+    /// </summary>
+    [JsonPropertyName("disclaimer")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Disclaimer { get; set; }
+
+    /// <summary>
+    /// What the server changed about the model's render arguments (an ignored continuity
+    /// argument, category names moved to the right parameter, categories folded into "Other").
+    /// For the model and for traces — the Ask page does not display it. Null when nothing changed.
+    /// </summary>
+    [JsonPropertyName("note")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Note { get; set; }
+}
+
 [Description("Table component configuration — the frontend fetches paginated data from the API")]
-public class TableDescriptor
+public class TableDescriptor : RenderDescriptor
 {
     [JsonPropertyName("title")]
     [Required]
@@ -101,7 +127,7 @@ public class TableDescriptor
 }
 
 [Description("Ad-hoc data table — the AI provides the actual row data inline, for custom aggregations or sampled results")]
-public class DataTableDescriptor
+public class DataTableDescriptor : RenderDescriptor
 {
     [JsonPropertyName("title")]
     [Required]
@@ -133,7 +159,7 @@ public class DataTableDescriptor
 }
 
 [Description("Chart component configuration — data is embedded since aggregations are unique per query")]
-public class ChartDescriptor
+public class ChartDescriptor : RenderDescriptor
 {
     [JsonPropertyName("title")]
     [Required]
@@ -185,9 +211,9 @@ public class ChartDescriptor
 [Description(
     "Relationship graph powered by the knowledge graph (kg.edges). "
         + "The frontend fetches connected entities via BFS traversal of kg.edges and renders a D3 network or tree. "
-        + "Call get_relationship_types(entityId) first to discover available edge labels."
+        + "Call get_entity_details(entityIds) first to discover available edge labels."
 )]
-public class GraphDescriptor
+public class GraphDescriptor : RenderDescriptor
 {
     [JsonPropertyName("title")]
     [Required]
@@ -213,7 +239,7 @@ public class GraphDescriptor
     [MinLength(1)]
     [Description(
         "KG edge labels to traverse (e.g. child_of, parent_of, head_of_state, affiliated_with). "
-            + "Call get_relationship_types(entityId) to discover available labels. "
+            + "Call get_entity_details(entityIds) to discover available labels. "
             + "Pass only labels relevant to the question to focus the graph."
     )]
     public List<string> Labels { get; set; } = [];
@@ -307,7 +333,7 @@ public class PathStep
 }
 
 [Description("Timeline component configuration — the frontend fetches paginated timeline events from the API")]
-public class TimelineDescriptor
+public class TimelineDescriptor : RenderDescriptor
 {
     [JsonPropertyName("title")]
     [Required]
@@ -363,7 +389,7 @@ public class TimelineDescriptor
 }
 
 [Description("Infobox card — renders a wiki-style infobox for one or more pages. The frontend fetches full Page data by ID.")]
-public class InfoboxDescriptor
+public class InfoboxDescriptor : RenderDescriptor
 {
     [JsonPropertyName("title")]
     [Required]
@@ -389,7 +415,7 @@ public class InfoboxDescriptor
 }
 
 [Description("Text content — renders article text, summaries, or RAG excerpts from wiki pages")]
-public class TextDescriptor
+public class TextDescriptor : RenderDescriptor
 {
     [JsonPropertyName("title")]
     [Required]
@@ -592,7 +618,7 @@ public class FamilyTreeResponse
         + "DO NOT use this tool for Family aggregates, Organizations, Governments, military command chains, or political hierarchies — those go to render_graph (Tree mode). "
         + "Family edge labels are fixed server-side; this tool takes no `labels` / `enabledLabels` parameters."
 )]
-public class FamilyTreeDescriptor
+public class FamilyTreeDescriptor : RenderDescriptor
 {
     [JsonPropertyName("title")]
     [Required]
@@ -644,7 +670,7 @@ public class FamilyTreeDescriptor
 }
 
 [Description("English-to-Aurebesh auto-converter. Write plain English — the frontend renders it as Aurebesh.")]
-public class AurebeshDescriptor
+public class AurebeshDescriptor : RenderDescriptor
 {
     [JsonPropertyName("title")]
     [Required]
@@ -671,22 +697,20 @@ public class AurebeshDescriptor
 /// pair is still accepted (and is the only option for non-KG sources), so old
 /// persisted chat sessions keep rendering unchanged.
 /// </summary>
-[Description(
-    "A source reference. Prefer passing the entity's pageId (from a KG tool result) and nothing else — the system resolves the name and links. Fall back to title+url only for sources with no pageId."
-)]
+[Description("A source: {pageId}, or {title, url} when there is no pageId.")]
 [JsonConverter(typeof(ReferenceJsonConverter))]
 public class Reference
 {
     [JsonPropertyName("pageId")]
-    [Description("The KG pageId of the cited entity, taken verbatim from a tool result. Preferred. Never invent one — if you don't have a pageId, use title+url instead.")]
+    [Description("PageId copied from a tool result.")]
     public int? PageId { get; set; }
 
     [JsonPropertyName("title")]
-    [Description("Display title of the source page. Only needed when there is no pageId.")]
+    [Description("Source title; only without a pageId.")]
     public string? Title { get; set; }
 
     [JsonPropertyName("url")]
-    [Description("The Wookieepedia URL for the source page. Only needed when there is no pageId.")]
+    [Description("Source URL; only without a pageId.")]
     public string? Url { get; set; }
 }
 

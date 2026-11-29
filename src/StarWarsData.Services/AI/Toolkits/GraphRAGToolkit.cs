@@ -2,73 +2,226 @@ using System.ComponentModel;
 using System.Text.Json;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.AI;
-using Microsoft.Extensions.DependencyInjection;
 using MongoDB.Bson;
 using MongoDB.Driver;
 using StarWarsData.Models;
 using StarWarsData.Models.Entities;
 using StarWarsData.Services.AI.RequestContext;
+using StarWarsData.Services.KnowledgeGraph;
+using StarWarsData.Services.KnowledgeGraph.Definitions;
 
 namespace StarWarsData.Services;
 
 /// <summary>
-/// AI tools for knowledge-graph-backed retrieval and semantic search.
+/// Knowledge-graph retrieval tools shared by the Ask agent and the Copilot (spec 046 FR-5,
+/// ADR-013): resolve names, read entity facts, walk relationships, look up a time window,
+/// read the galaxy-map snapshot and search article passages.
 ///
-/// This is the primary lookup toolkit for the Ask AI agent. Prefer these tools
-/// over raw <c>DataExplorer</c> queries because the KG nodes carry temporal facets,
-/// normalized entity types, and bidirectional edges.
-///
-/// Years use a sort-key format: negative = BBY, positive = ABY, or the CE year
-/// (e.g. 2015) for publication dates.
+/// Conventions every tool here follows:
+/// <list type="bullet">
+///   <item>Continuity defaults from the ambient site filter via <see cref="IToolFilterContext"/>
+///   (<see cref="ToolFilterContextExtensions.ResolveContinuity"/>). Only the two entity lookups
+///   (<c>search_entities</c>, <c>get_entity_details</c>) may be widened past a site filter by an
+///   explicit argument; every other tool is clamped to it and says so (ADR-013, amended 2026-11-28).</item>
+///   <item>Tools self-recover from over-narrow arguments and say what they did in <c>note</c>.</item>
+///   <item>Descriptions never mention tools another agent may not have (no render_* or raw-page
+///   tools) — the same text is sent to the Copilot, which has neither.</item>
+/// </list>
 /// </summary>
 public class GraphRAGToolkit
 {
     readonly KnowledgeGraphQueryService _kg;
     readonly SemanticSearchService _search;
-    readonly IMongoCollection<GraphNode> _nodesCollection;
     readonly IMongoCollection<GalaxyYearDocument> _galaxyYears;
     readonly IMongoCollection<BsonDocument> _galaxyYearsRaw;
-    readonly IHttpContextAccessor? _httpContextAccessor;
+    readonly IToolFilterContext _filter;
 
-    const string ContinuityParamDescription = "Optional continuity filter: Canon, Legends, or omit for all";
+    /// <summary>Continuity argument of the scoped tools: it can narrow, never leave the site filter.</summary>
+    internal const string ContinuityParamDescription = "Omit: the site's continuity filter applies. Canon or Legends narrows an unfiltered site; a filtered site is never widened.";
 
-    public GraphRAGToolkit(KnowledgeGraphQueryService kg, SemanticSearchService search, IMongoClient mongoClient, string databaseName, IHttpContextAccessor? httpContextAccessor = null)
+    /// <summary>Continuity argument of the two entity lookups, which may look outside the site filter.</summary>
+    internal const string LookupContinuityParamDescription = "Omit to use the site's continuity filter. Both (or the other continuity) only when the question itself is about another continuity.";
+    internal const string YearParamConvention = "Year sort key: -19 = 19 BBY, 4 = 4 ABY; real-world dates use the CE year (2015).";
+
+    const int MaxNamesPerCall = 8;
+    const int MaxIdsPerCall = 20;
+    const int MaxPropertyValues = 30;
+    const int MaxLabelCounts = 30;
+
+    public GraphRAGToolkit(
+        KnowledgeGraphQueryService kg,
+        SemanticSearchService search,
+        IMongoClient mongoClient,
+        string databaseName,
+        IHttpContextAccessor? httpContextAccessor = null,
+        IToolFilterContext? filterContext = null
+    )
     {
         _kg = kg;
         _search = search;
-        _httpContextAccessor = httpContextAccessor;
+        _filter = filterContext ?? new HttpToolFilterContext(httpContextAccessor);
         var db = mongoClient.GetDatabase(databaseName);
-        // Read through the enriched view so node fetches surface active Holocron enrichments
-        // alongside the base infobox-derived properties. The view is a left-join — nodes with
-        // no enrichments come back with Enrichments == null/empty (no extra cost). See
-        // specs/018-kg-enrichments-architecture/spec.md (Stage E1 — GraphRAGToolkit migration).
-        _nodesCollection = db.GetCollection<GraphNode>(Collections.KgNodesEnriched);
         _galaxyYears = db.GetCollection<GalaxyYearDocument>(Collections.GalaxyYears);
         _galaxyYearsRaw = db.GetCollection<BsonDocument>(Collections.GalaxyYears);
     }
 
-    static KgTemporalFacetDto ToFacetDto(Models.Entities.TemporalFacet f, bool includeOrder = false) => new(f.Field, f.Semantic, f.Calendar, f.Year, f.Text, includeOrder ? f.Order : null);
+    // ── search_entities ──────────────────────────────────────────────────
 
-    /// <summary>
-    /// Shared CSV PageId parser used by get_entity_properties and get_entity_timeline.
-    /// </summary>
-    static List<int> ParseIds(string csv, int max)
+    [Description(
+        """
+        Resolve entity names to knowledge-graph entities. Returns ranked candidates per name, best
+        first, each with pageId, type, continuity, years and a one-line `about` that tells
+        same-named entities apart. Ranking: exact name, then alias, then the name without a title
+        or qualifier ("Count Dooku" finds Dooku), then prefix and word matches — ties broken by how
+        connected the entity is. Pass every name you need in ONE call, then use the pageIds with the
+        other tools. A `note` explains any fallback (type ignored, result from another continuity).
+        A Family match also lists `members` — the people to root a family tree on.
+        """
+    )]
+    public async Task<EntitySearchResultDto> SearchEntities(
+        [Description("Entity names as the user wrote them, e.g. [\"Count Dooku\", \"Jedi Order\"]. Up to 8.")] List<string> names,
+        [Description("Optional entity type to prefer, e.g. Character, CelestialBody, Organization, Battle. Dropped with a note if it matches nothing.")] string? type = null,
+        [Description(LookupContinuityParamDescription)] string? continuity = null,
+        [Description("Candidates per name (default 5, max 10).")] int limit = 5
+    )
     {
-        return csv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(s => int.TryParse(s, out var id) ? id : (int?)null)
-            .Where(id => id.HasValue)
-            .Select(id => id!.Value)
-            .Take(max)
+        var distinct = (names ?? []).Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n.Trim()).Distinct(StringComparer.OrdinalIgnoreCase).Take(MaxNamesPerCall).ToList();
+        if (distinct.Count == 0)
+            return new EntitySearchResultDto([new EntityLookupDto("", [], "No names were provided.")]);
+
+        var scope = _filter.ResolveContinuity(continuity, ContinuityUse.Lookup);
+        var realm = _filter.ResolveRealm();
+        limit = Math.Clamp(limit, 1, 10);
+
+        var resolutions = await Task.WhenAll(distinct.Select(n => _kg.ResolveEntitiesAsync(n, type, scope.Filter, realm, limit)));
+        var lookups = await Task.WhenAll(resolutions.Select(r => ToLookupDtoAsync(r, scope)));
+
+        return new EntitySearchResultDto([.. lookups], scope.PolicyNote);
+    }
+
+    /// <summary>How far down a name's candidate list a Family is still treated as "what was asked for".</summary>
+    const int FamilyMemberRank = 2;
+    const int MaxFamilyMembers = 8;
+
+    async Task<EntityLookupDto> ToLookupDtoAsync(EntityResolution resolution, ContinuityScope scope)
+    {
+        var notes = resolution.Notes.ToList();
+
+        // A family is not a person: the family-tree renderer is rooted on a Character, so hand
+        // the model the family's people (most connected first) instead of leaving it to guess.
+        List<FamilyMemberDto>? members = null;
+        var family = resolution.Candidates.Take(FamilyMemberRank).FirstOrDefault(r => r.Candidate.Type.Equals(KgNodeTypes.Family, StringComparison.OrdinalIgnoreCase));
+        if (family is not null)
+        {
+            var found = await _kg.GetFamilyMembersAsync(family.Candidate.PageId, scope.Filter ?? AsFilter(family.Candidate.Continuity), MaxFamilyMembers);
+            if (found.Count > 0)
+            {
+                members = found.Select(m => new FamilyMemberDto(m.PageId, m.Name, m.Continuity.ToString(), m.KinshipLinks)).ToList();
+                notes.Add($"'{family.Candidate.Name}' is a Family, not a person. `members` lists its people, most connected first — root a family tree on one of them.");
+            }
+        }
+
+        var matches = resolution
+            .Candidates.Select(r => new EntityMatchDto(
+                PageId: r.Candidate.PageId,
+                Name: r.Candidate.Name,
+                Type: r.Candidate.Type,
+                Continuity: r.Candidate.Continuity.ToString(),
+                Match: EntityResolver.MatchLabel(r.Match),
+                About: EntityResolver.Disambiguator(r),
+                StartYear: r.Candidate.StartYear,
+                EndYear: r.Candidate.EndYear,
+                WikiUrl: r.Candidate.WikiUrl,
+                Members: ReferenceEquals(r, family) ? members : null
+            ))
             .ToList();
+
+        if (matches.Count == 0)
+            notes.Add("No entity matched. Check the spelling or try a shorter form of the name.");
+        return new EntityLookupDto(resolution.Query, matches, notes.Count > 0 ? string.Join(" ", notes) : null);
+    }
+
+    static Continuity? AsFilter(Continuity continuity) => continuity is Continuity.Canon or Continuity.Legends ? continuity : null;
+
+    // ── get_entity_details ───────────────────────────────────────────────
+
+    [Description(
+        """
+        Facts about known entities by pageId — batch up to 20 ids in one call. For each entity:
+        infobox `properties`; `timeline`, its dated lifecycle (semantic such as lifespan.start or
+        institutional.reorganized, calendar, year, original text); and `relationshipCounts`, the
+        number of edges per relationship label — these are the labels that exist for this entity.
+        `enrichments` are evidence-backed additions by the Holocron agent, secondary to `properties`.
+        """
+    )]
+    public async Task<EntityDetailsResultDto> GetEntityDetails(
+        [Description("PageIds of the entities (max 20), e.g. [452890, 452893].")] List<int> entityIds,
+        [Description(LookupContinuityParamDescription + " Applies to relationshipCounts only.")] string? continuity = null
+    )
+    {
+        var ids = (entityIds ?? []).Where(id => id > 0).Distinct().Take(MaxIdsPerCall).ToList();
+        if (ids.Count == 0)
+            return new EntityDetailsResultDto([], "No valid pageIds were provided. Resolve names with search_entities first.");
+
+        var scope = _filter.ResolveContinuity(continuity, ContinuityUse.Lookup);
+        var nodesTask = _kg.GetEnrichedNodesAsync(ids);
+        var countsTask = _kg.GetRelationshipLabelCountsAsync(ids, scope.Filter);
+        await Task.WhenAll(nodesTask, countsTask);
+
+        var byId = nodesTask.Result.ToDictionary(n => n.PageId);
+        var entities = new List<EntityDetailsDto>();
+        foreach (var id in ids)
+        {
+            if (!byId.TryGetValue(id, out var node))
+                continue;
+            countsTask.Result.TryGetValue(id, out var counts);
+            entities.Add(
+                new EntityDetailsDto(
+                    PageId: node.PageId,
+                    Name: node.Name,
+                    Type: node.Type,
+                    Continuity: node.Continuity.ToString(),
+                    Realm: node.Realm.ToString(),
+                    Properties: TrimProperties(node.Properties),
+                    StartYear: node.StartYear,
+                    EndYear: node.EndYear,
+                    Timeline: node.TemporalFacets.Count > 0 ? node.TemporalFacets.OrderBy(f => f.Order).Select(ToFacetDto).ToList() : null,
+                    RelationshipCounts: counts is { Count: > 0 } ? counts.OrderByDescending(kv => kv.Value).Take(MaxLabelCounts).ToDictionary(kv => kv.Key, kv => kv.Value) : null,
+                    WikiUrl: node.WikiUrl,
+                    Enrichments: ToEnrichmentSummaries(node.Enrichments)
+                )
+            );
+        }
+
+        var missing = ids.Where(id => !byId.ContainsKey(id)).ToList();
+        var note = missing.Count > 0 ? $"No entity with pageId {string.Join(", ", missing)}. PageIds must come from a tool result." : null;
+        return new EntityDetailsResultDto(entities, scope.WithPolicyNote(note));
+    }
+
+    static KgTemporalFacetDto ToFacetDto(TemporalFacet f) => new(f.Field, f.Semantic, f.Calendar, f.Year, f.Text);
+
+    static Dictionary<string, List<string>> TrimProperties(Dictionary<string, List<string>>? properties)
+    {
+        var result = new Dictionary<string, List<string>>();
+        if (properties is null)
+            return result;
+        foreach (var (key, values) in properties)
+        {
+            if (values is null || values.Count == 0)
+                continue;
+            var kept = values.Take(MaxPropertyValues).Select(v => Truncate(v, 300)).ToList();
+            if (values.Count > MaxPropertyValues)
+                kept.Add($"(+{values.Count - MaxPropertyValues} more)");
+            result[key] = kept;
+        }
+        return result;
     }
 
     /// <summary>
-    /// Compact projection of <see cref="Models.Entities.NodeEnrichment"/> into the
-    /// per-tool DTO. Returns <c>null</c> when there are no active enrichments so empty
-    /// arrays don't bloat the agent's context. The full evidence + reasoning live in
-    /// <c>kg.enrichments</c> and can be fetched via the Holocron API.
+    /// Compact projection of <see cref="NodeEnrichment"/>. Returns <c>null</c> when there are no
+    /// active enrichments so empty arrays don't bloat the agent's context.
     /// </summary>
-    static List<KgEnrichmentSummaryDto>? ToEnrichmentSummaries(List<Models.Entities.NodeEnrichment>? enrichments)
+    static List<KgEnrichmentSummaryDto>? ToEnrichmentSummaries(List<NodeEnrichment>? enrichments)
     {
         if (enrichments is null || enrichments.Count == 0)
             return null;
@@ -84,219 +237,105 @@ public class GraphRAGToolkit
             .ToList();
     }
 
-    static KgNodeDto ToNodeDto(GraphNode n) =>
-        new(
-            PageId: n.PageId,
-            Name: n.Name,
-            Type: n.Type,
-            Continuity: n.Continuity.ToString(),
-            ImageUrl: n.ImageUrl,
-            WikiUrl: n.WikiUrl,
-            StartYear: n.StartYear,
-            EndYear: n.EndYear,
-            TemporalFacets: n.TemporalFacets.Select(f => ToFacetDto(f)).ToList()
-        );
+    // ── get_relationships ────────────────────────────────────────────────
+
+    public const string ModeDirect = "direct";
+    public const string ModeLineage = "lineage";
+    public const string ModeNetwork = "network";
+    public const string ModePath = "path";
 
     [Description(
         """
-        PRIMARY ENTRY POINT for ANY entity lookup. Start here before any Pages-side search.
-        This is the default front door for every question that names an entity or asks
-        about one — "Tell me about X", "X and Y", "What is X", "who is X", etc.
-
-        Search the knowledge graph for entities by name. Returns entities with their type,
-        properties, and temporal lifecycle. Use to resolve entity names to PageIds before
-        calling other graph tools.
-
-        ROUTING:
-          "Tell me about X" / "Compare X and Y" → search_entities → render_infobox
-          "X's relationships / mentors / allies" (TEXT) → search_entities → get_entity_relationships
-          "X's family tree / relationship graph / hierarchy / network" (VISUAL)
-            → search_entities → get_relationship_types → render_graph
-          "When did X happen / live" → search_entities → get_entity_timeline
-          "X from Y" (food from Tatooine, battles of the Clone Wars, etc.)
-            → search_entities(Y) → get_entity_relationships with reverse edges
-
-        ANTI-PATTERN: Do not call this tool to "discover" obvious facts. If the user named
-        entities directly, look up the names you already have. Never call this tool more than
-        once per distinct entity in a single turn.
+        Relationships of one entity, read from that entity's side (an inbound edge is returned
+        under its reverse label, e.g. apprentices appear as master_of). Modes:
+          direct  (default) neighbours grouped by label, plus `labelCounts` for every label the
+                  entity has. Narrow with `labels` or one `category`.
+          lineage follow ONE label hop by hop: labels=["apprentice_of"] gives the chain of
+                  masters, ["master_of"] the apprentices, ["child_of"] ancestors, ["followed_by"]
+                  what came next.
+          network every entity within maxDepth hops (1–3), optionally only via `labels`.
+          path    the shortest connection to `targetEntityId` (up to 4 hops) as ordered steps;
+                  `labels` / `viaType` constrain it (viaType="Character": through people only).
+        If a filter matches nothing, the tool returns what the entity does have and says so in `note`.
         """
     )]
-    public async Task<List<KgNodeDto>> SearchEntities(
-        [Description("Entity name to search for (case-insensitive partial match)")] string query,
-        [Description("Optional entity type filter (e.g. Character, Organization, CelestialBody)")] string? type = null,
+    public async Task<RelationshipsDto> GetRelationships(
+        [Description("PageId of the entity.")] int entityId,
+        [Description("direct, lineage, network or path. Default direct.")] string mode = ModeDirect,
+        [Description("Relationship labels to keep, e.g. [\"parent_of\", \"sibling_of\"]. Forward or reverse form. Lineage mode uses the first.")] List<string>? labels = null,
+        [Description("direct mode: one label category instead of labels — family, mentorship, military, political, location, biological, …")] string? category = null,
+        [Description("path mode: pageId of the entity to connect to.")] int? targetEntityId = null,
+        [Description("lineage: hops to follow (default 5, max 10). network: 1–3 (default 2). path: max path length (default 3, max 4).")] int? maxDepth = null,
+        [Description("network/path: only edges active from this year on. " + YearParamConvention)] int? yearFrom = null,
+        [Description("network/path: only edges active up to this year.")] int? yearTo = null,
         [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("Max results (default 10)")] int limit = 10
+        [Description("direct mode: max neighbours returned (default 40, max 100).")] int limit = 40,
+        [Description("path mode: every step must connect two entities of this type, e.g. Character.")] string? viaType = null
     )
     {
-        var results = await _kg.SearchNodesAsync(query, type, ResolveContinuityArg(continuity), Math.Min(limit, 20));
-        return results.Select(ToNodeDto).ToList();
+        var scope = _filter.ResolveContinuity(continuity);
+        var cleanLabels = MongoSafe.SanitizeAll(labels).Select(l => l.Trim()).Where(l => l.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+        var result = (mode ?? ModeDirect).Trim().ToLowerInvariant() switch
+        {
+            ModeLineage => await LineageAsync(entityId, cleanLabels, maxDepth ?? 5, scope),
+            ModeNetwork => await NetworkAsync(entityId, cleanLabels, maxDepth ?? 2, yearFrom, yearTo, scope),
+            ModePath => await PathAsync(entityId, targetEntityId, maxDepth ?? 3, yearFrom, yearTo, cleanLabels, viaType, scope),
+            _ => await DirectAsync(entityId, cleanLabels, category, limit, scope),
+        };
+        return scope.PolicyNote is null ? result : result with { Note = scope.WithPolicyNote(result.Note) };
     }
 
-    [Description(
-        """
-        Find entities that existed during a year or year range.
-        Pass a single year OR a range (year + yearEnd) to find everything active in that window.
-
-        The 'semantic' parameter filters by temporal dimension:
-          lifespan      = who was alive
-          conflict      = battles/wars/missions happening
-          institutional = governments/organizations existing
-          construction  = structures/ships built
-          creation      = artifacts/devices existing
-          publication   = media released (real-world CE years)
-
-        Typical render follow-up:
-          - year/range lists → render_data_table with names, types, and years
-          - short prose summary → render_markdown
-        Do NOT stop after this tool and answer in plain text — always finish with a render_* tool.
-
-        Examples:
-          'Characters alive in 19 BBY' → year=-19, type='Character', semantic='lifespan' → render_data_table
-          'Wars during 4000-1000 BBY'  → year=-4000, yearEnd=-1000, type='War', semantic='conflict' → render_data_table
-          'Books published in 2015'    → year=2015, type='Book', semantic='publication' → render_data_table
-        """
-    )]
-    public async Task<List<KgNodeDto>> FindEntitiesByYear(
-        [Description("Start year or single year (sort-key: -19 = 19 BBY, 4 = 4 ABY, or CE year for publications)")] int year,
-        [Description("Entity type filter (e.g. Character, Government, Organization, Battle, War, Book)")] string type,
-        [Description("Optional end year for range queries. Omit to query a single year.")] int? yearEnd = null,
-        [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("Optional temporal dimension: lifespan, conflict, institutional, construction, creation, publication. Omit to use the flat startYear/endYear envelope.")] string? semantic = null,
-        [Description("Max results (default 20)")] int limit = 20
-    )
+    async Task<RelationshipsDto> DirectAsync(int entityId, List<string> labels, string? category, int limit, ContinuityScope scope)
     {
-        var results = await _kg.FindNodesByYearAsync(year, type, yearEnd, ResolveContinuityArg(continuity), semantic, limit);
-        return results.Select(ToNodeDto).ToList();
-    }
+        var notes = new List<string>();
+        limit = Math.Clamp(limit, 1, 100);
 
-    [Description(
-        """
-        Get properties (attributes) of one or more knowledge graph entities — height, eye color, classification, etc.
-        Accepts a single PageId or a comma-separated list of PageIds for batch lookups (max 20).
-        Use for factual questions about entity characteristics. Call search_entities first to get PageIds.
+        if (!string.IsNullOrWhiteSpace(category))
+        {
+            var categoryLabels = LabelsInCategory(category);
+            if (categoryLabels.Count == 0)
+                notes.Add($"'{category}' is not a relationship category (valid: {string.Join(", ", Categories())}); category ignored.");
+            else
+                labels = labels.Concat(categoryLabels).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        }
 
-        CRITICAL: ALWAYS batch every PageId you need into ONE call. Calling this tool in a
-        loop, once per entity, is the most expensive mistake the agent can make and is
-        ALWAYS wrong. If you need 8 character profiles, that is ONE call with 8 IDs, not 8
-        calls with 1 ID each.
+        var filter = labels.Count > 0 ? string.Join(",", labels) : null;
+        var edgesTask = _kg.GetAllEdgesForEntityAsync(entityId, filter, scope.Arg, limit);
+        var countsTask = _kg.GetRelationshipLabelCountsAsync([entityId], scope.Filter);
+        await Task.WhenAll(edgesTask, countsTask);
+        var edges = edgesTask.Result;
+        countsTask.Result.TryGetValue(entityId, out var labelCounts);
 
-        HOLOCRON ENRICHMENTS: Each result may include an `enrichments` array of agent-added
-        facts (Add / Augment / FillGap operations) that AREN'T in the canonical infobox-derived
-        `properties`. Each entry has a one-sentence `claim`, the proposed `value`, and an
-        `evidenceCount`. These come from the Holocron AI agent and are evidence-backed but
-        secondary to `properties` (the wiki infobox is the canonical truth foundation). When
-        answering, you may use enrichment values to enrich a response, but mark them as
-        "agent-derived" or "noted by the Holocron" if the user is asking a precision question.
-        Full evidence + reasoning is at /holocron in the UI; cite values from `properties`
-        preferentially when both have the same field.
-        """
-    )]
-    public async Task<List<KgNodeDetailDto>> GetEntityProperties([Description("Comma-separated PageIds (e.g. '12345' or '12345,67890,11111'). Max 20.")] string entityIds)
-    {
-        var ids = ParseIds(entityIds, 20);
+        // Self-recovery 1: an over-narrow label/category filter. Return the unfiltered neighbours.
+        if (edges.Count == 0 && filter is not null && labelCounts is { Count: > 0 })
+        {
+            edges = await _kg.GetAllEdgesForEntityAsync(entityId, null, scope.Arg, limit);
+            notes.Add($"No relationship matched the filter ({Describe(labels, category)}); returned all relationships instead. `labelCounts` lists the labels this entity has.");
+        }
 
-        if (ids.Count == 0)
-            return [new KgNodeDetailDto(null, null, null, null, null, null, null, null, null, null, Error: "No valid PageIds provided.")];
-
-        var filter = Builders<GraphNode>.Filter.In(n => n.PageId, ids);
-        var nodes = await _nodesCollection.Find(filter).ToListAsync();
-
-        if (nodes.Count == 0)
-            return [new KgNodeDetailDto(null, null, null, null, null, null, null, null, null, null, Error: "No entities found in knowledge graph.")];
-
-        return nodes
-            .Select(node => new KgNodeDetailDto(
-                PageId: node.PageId,
-                Name: node.Name,
-                Type: node.Type,
-                Continuity: node.Continuity.ToString(),
-                Properties: node.Properties,
-                StartYear: node.StartYear,
-                EndYear: node.EndYear,
-                TemporalFacets: node.TemporalFacets.Select(f => ToFacetDto(f, includeOrder: true)).ToList(),
-                ImageUrl: node.ImageUrl,
-                WikiUrl: node.WikiUrl,
-                Enrichments: ToEnrichmentSummaries(node.Enrichments)
-            ))
-            .ToList();
-    }
-
-    [Description(
-        """
-        PRIMARY TOOL for "X from Y", "who connects to Z", org / alliance queries,
-        cross-reference lookup, and any question asking for entities related to a named
-        entity. This is the front door for reverse-lookup questions — it walks BIDIRECTIONAL
-        edges so you query from Y and get every X that points at it, even when Y's own page
-        never enumerates its consumers. Prefer this over search_pages_by_property and
-        search_pages_by_link for all relationship questions.
-
-        NOT FOR VISUAL GRAPHS. If the question implies a visual output — "family tree",
-        "relationship graph", "hierarchy", "network", "show me X's connections" — do NOT
-        use this tool. Use the render_graph workflow instead:
-          search_entities → get_relationship_types → render_graph.
-        This tool returns raw data for TEXT/TABLE answers about relationships.
-
-        CRITICAL — DISCOVER ALL RELEVANT LABELS BEFORE FILTERING. The same concept is often
-        represented by MULTIPLE edge labels. "Food from Tatooine" lives under both
-        `found_at` (71 edges) AND `originates_from` (18 edges) — picking just one of the two
-        misses most of the data. ALWAYS either:
-          (a) Call get_relationship_types(entityId) first to see all available labels for the
-              root, then pass the relevant ones as a comma-separated labelFilter, OR
-          (b) Call this with NO labelFilter to get ALL incoming and outgoing edges grouped by
-              label, then read the result to discover which labels matter and (only if needed)
-              re-call with a filter.
-
-        Examples of the reverse-lookup power:
-          "food and drink from Tatooine"
-            → search_entities("Tatooine") → get_relationship_types(tatooineId)
-            → get_entity_relationships(tatooineId, labelFilter="found_at,originates_from")
-              (returns ALL Foods/Plants linked to Tatooine via either label, ~80 items)
-          "who trained under Yoda"
-            → search_entities("Yoda") → get_entity_relationships(yodaId,
-              labelFilter="master_of,trained")  (apprentice labels — discover variants first)
-          "battles commanded by Anakin"
-            → search_entities("Anakin") → get_entity_relationships(anakinId,
-              labelFilter="commanded,fought_in")  (multiple military-role labels)
-
-        ANTI-PATTERN: do NOT pick a single label from prior knowledge. Edge labels in this KG
-        are normalized from infobox field names and the same semantic concept may have several
-        variants. When in doubt, no filter beats a wrong filter.
-
-        Get all direct relationships for an entity, grouped by relationship label.
-        BIDIRECTIONAL: returns both outgoing edges AND inbound edges rewritten with their
-        reverse label so they read from the entity's perspective. For example, battles
-        commanded by Anakin (stored as Battle → commanded_by → Anakin) appear on Anakin as
-        'commanded → Battle'.
-        Label filter accepts either the forward (commanded_by) or reverse (commanded) form.
-        """
-    )]
-    public async Task<EntityRelationshipsDto> GetEntityRelationships(
-        [Description("The PageId of the entity (from search_entities)")] int entityId,
-        [Description("Optional comma-separated labels to filter (e.g. 'parent_of,commanded,trained_by'). Reverse forms are resolved automatically.")] string? labelFilter = null,
-        [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("Max edges to return (default 40, max 100)")] int limit = 40
-    )
-    {
-        var edges = await _kg.GetAllEdgesForEntityAsync(entityId, labelFilter, ResolveContinuityArg(continuity), limit);
+        // Self-recovery 2: nothing in the active continuity. Broaden, and say so.
+        if (edges.Count == 0 && scope.Filter is not null)
+        {
+            var broadCounts = await _kg.GetRelationshipLabelCountsAsync([entityId], null);
+            if (broadCounts.TryGetValue(entityId, out var all) && all.Count > 0)
+            {
+                edges = await _kg.GetAllEdgesForEntityAsync(entityId, null, null, limit);
+                labelCounts = all;
+                notes.Add($"This entity has no {scope.Filter} relationships; these are from other continuities — say so if you use them.");
+            }
+        }
 
         if (edges.Count == 0)
-            return new EntityRelationshipsDto(
-                EntityId: entityId,
-                EntityName: null,
-                EntityWikiUrl: null,
-                Relationships: new Dictionary<string, List<RelationshipTargetDto>>(),
-                TotalEdges: 0,
-                Note: "No relationships found (outgoing or inbound). The entity may not have been processed, or the label filter excluded everything."
-            );
+        {
+            notes.Add("No relationships found for this pageId.");
+            return new RelationshipsDto(entityId, ModeDirect, 0, Note: string.Join(" ", notes));
+        }
 
-        // Batch-load target node enrichment (wikiUrl + property summary) so the agent has everything
-        // it needs to cite each related entity without N follow-up calls. ALSO pull the root entity's
-        // wikiUrl in the same batch so the caller can cite the root without re-querying search_entities.
-        var targetIds = edges.Select(e => e.ToId).Distinct().ToList();
-        if (!targetIds.Contains(entityId))
-            targetIds.Add(entityId);
-        var enrichment = await _kg.GetNodePropertiesBatchAsync(targetIds);
-        enrichment.TryGetValue(entityId, out var rootInfo);
+        // One batched node read gives every neighbour (and the root) a citable wikiUrl.
+        var ids = edges.Select(e => e.ToId).Append(entityId).Distinct().ToList();
+        var info = await _kg.GetNodePropertiesBatchAsync(ids);
+        info.TryGetValue(entityId, out var root);
 
         var grouped = edges
             .GroupBy(e => e.Label)
@@ -305,216 +344,382 @@ public class GraphRAGToolkit
                 g =>
                     g.Select(e =>
                         {
-                            enrichment.TryGetValue(e.ToId, out var info);
-                            return new RelationshipTargetDto(
-                                PageId: e.ToId,
-                                Name: e.ToName,
-                                Type: e.ToType,
-                                Weight: Math.Round(e.Weight, 2),
-                                Evidence: Truncate(e.Evidence, 200),
-                                WikiUrl: info?.WikiUrl,
-                                Properties: info?.Properties
-                            );
+                            info.TryGetValue(e.ToId, out var target);
+                            return new RelatedEntityDto(e.ToId, e.ToName, e.ToType, e.FromYear, e.ToYear, target?.WikiUrl);
                         })
                         .ToList()
             );
 
-        return new EntityRelationshipsDto(EntityId: entityId, EntityName: edges[0].FromName, EntityWikiUrl: rootInfo?.WikiUrl, Relationships: grouped, TotalEdges: edges.Count);
-    }
+        var total = labelCounts?.Values.Sum() ?? edges.Count;
+        if (total > edges.Count && filter is null)
+            notes.Add($"Showing {edges.Count} of {total} relationships (strongest first). Filter by `labels` to see the rest of a label.");
 
-    [Description(
-        """
-        List what types of relationships an entity has in the knowledge graph.
-        Returns each relationship label with its count and description.
-        Use to discover available relationship types before filtering with get_entity_relationships.
-        """
-    )]
-    public async Task<List<RelationshipTypeDto>> GetRelationshipTypes(
-        [Description("The PageId of the entity (from search_entities)")] int entityId,
-        [Description(ContinuityParamDescription)] string? continuity = null
-    )
-    {
-        var results = await _kg.GetRelationshipTypesAsync(entityId, ResolveContinuityArg(continuity));
-        return results.Select(r => new RelationshipTypeDto(r.label, r.count, Math.Round(r.avgWeight, 2))).ToList();
-    }
-
-    [Description(
-        """
-        Traverse the relationship graph from an entity up to N hops deep.
-        Returns all connected entities and their relationships as context for answering questions.
-        Use for broad exploration ('Show me everyone connected to Yoda', 'What is Palpatine's network?').
-        For simple direct relationships, prefer get_entity_relationships.
-
-        Optionally restrict to a temporal window via yearFrom/yearTo (sort-key years, negative = BBY).
-        Edges without temporal bounds are still included — the filter only prunes edges whose
-        known [fromYear, toYear] interval falls entirely outside the window.
-        """
-    )]
-    public async Task<GraphTraversalDto> TraverseGraph(
-        [Description("The PageId of the starting entity (from search_entities)")] int entityId,
-        [Description("Optional comma-separated labels to follow (e.g. 'trained_by,trained'). Omit for all.")] string? labels = null,
-        [Description("Max traversal depth, 1-3 (default 2). Higher values return more data.")] int maxDepth = 2,
-        [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("Optional start of temporal window (sort-key year, e.g. -22 for 22 BBY). Edges whose interval ends before this are pruned. Null bounds on edges always pass.")]
-            int? yearFrom = null,
-        [Description("Optional end of temporal window (sort-key year). Edges whose interval starts after this are pruned.")] int? yearTo = null
-    )
-    {
-        var result = await _kg.QueryGraphAsync(entityId, labels, maxDepth, ResolveContinuityArg(continuity), yearFrom: yearFrom, yearTo: yearTo, ct: default);
-
-        return new GraphTraversalDto(
-            Root: new GraphTraversalRootDto(entityId),
-            Nodes: result.Nodes.Select(n => new GraphNodeDto(n.Id, n.Name, n.Type)).ToList(),
-            Edges: result.Edges.Select(e => new GraphEdgeDto(e.FromId, e.ToId, e.Label, Math.Round(e.Weight, 2))).ToList(),
-            Summary: $"Found {result.Nodes.Count} connected entities and {result.Edges.Count} relationships across {maxDepth} hops"
+        return new RelationshipsDto(
+            EntityId: entityId,
+            Mode: ModeDirect,
+            Total: edges.Count,
+            EntityName: root?.Name ?? edges[0].FromName,
+            EntityWikiUrl: root?.WikiUrl,
+            Relationships: grouped,
+            LabelCounts: labelCounts is { Count: > 0 } ? labelCounts.OrderByDescending(kv => kv.Value).Take(MaxLabelCounts).ToDictionary(kv => kv.Key, kv => kv.Value) : null,
+            Note: notes.Count > 0 ? string.Join(" ", notes) : null
         );
     }
 
-    [Description(
-        """
-        Walk a hierarchy-shaped relationship (e.g. apprentice_of, parent_of, successor_of,
-        predecessor_of, member_of) from an entity and return the full chain up to N hops
-        ordered by depth. Use for TEXTUAL lineage questions like 'Yoda's master chain',
-        'successors of the Galactic Republic', 'Palpatine's apprentices down the line'.
-
-        NOT FOR VISUAL FAMILY TREES. If the question asks for a "family tree", "ancestry
-        graph", or visual hierarchy, use render_graph(layoutMode=Tree) instead — it renders
-        an interactive D3 visualization. This tool returns a text chain only.
-
-        Direction is mechanical (not semantic), because different labels have different
-        semantic directions:
-          - 'forward'  walks along the stored edge direction (root is the fromId of the
-                        first hop; next seed is each edge's toId).
-          - 'reverse'  walks against the stored edge direction (root is the toId of the
-                        first hop; next seed is each edge's fromId).
-
-        Concrete examples:
-          apprentice_of  forward → yields Yoda's masters (apprentice → master → grandmaster).
-          apprentice_of  reverse → yields Yoda's apprentices (master → apprentice → ...).
-          parent_of      forward → yields descendants (parent → child → grandchild).
-          parent_of      reverse → yields ancestors (child → parent → grandparent).
-          successor_of   forward → yields successor chain (older → newer).
-          successor_of   reverse → yields predecessor chain.
-
-        This is the right tool for any single-label lineage question. For broader
-        neighborhood exploration across many labels, use traverse_graph.
-        """
-    )]
-    public async Task<LineageDto> GetLineage(
-        [Description("The PageId of the starting entity (from search_entities)")] int entityId,
-        [Description(
-            "Relationship label to follow (e.g. 'apprentice_of', 'parent_of', 'successor_of'). Must be a forward label stored in kg.edges — use get_relationship_types(entityId) to see the labels actually present on this entity, or describe_relationship_labels for type-level introspection."
-        )]
-            string label,
-        [Description("'forward' walks along the stored edge direction; 'reverse' walks against it. See tool description for per-label examples.")] string direction = "forward",
-        [Description("Max hops from root, 1-10 (default 5).")] int maxDepth = 5,
-        [Description(ContinuityParamDescription)] string? continuity = null
-    )
+    async Task<RelationshipsDto> LineageAsync(int entityId, List<string> labels, int maxDepth, ContinuityScope scope)
     {
-        if (!string.Equals(direction, "forward", StringComparison.OrdinalIgnoreCase) && !string.Equals(direction, "reverse", StringComparison.OrdinalIgnoreCase))
-            return new LineageDto(entityId, string.Empty, label, direction, 0, [], Note: "direction must be 'forward' or 'reverse'.");
+        if (labels.Count == 0)
+            return await LabelHintAsync(entityId, ModeLineage, scope, "Lineage mode needs one label to follow, e.g. labels=[\"apprentice_of\"].");
 
-        var result = await _kg.GetLineageAsync(entityId, label, direction, maxDepth, ResolveContinuityArg(continuity));
+        var label = labels[0];
+        maxDepth = Math.Clamp(maxDepth, 1, 10);
+
+        // "label" is read from the entity's side: entity —label→ next —label→ … The edges may be
+        // stored that way (walk forward) or as the reverse relationship pointing back at the
+        // entity (walk the reverse-named label against its stored direction).
+        var result = await _kg.GetLineageAsync(entityId, label, "forward", maxDepth, scope.Arg);
+        var storedAs = label;
+        var reversed = false;
+        if (result.Chain.Count == 0)
+        {
+            foreach (var variant in KnowledgeGraphQueryService.LabelVariants(label).Where(v => !v.Equals(label, StringComparison.OrdinalIgnoreCase)))
+            {
+                var attempt = await _kg.GetLineageAsync(entityId, variant, "reverse", maxDepth, scope.Arg);
+                if (attempt.Chain.Count == 0)
+                    continue;
+                result = attempt;
+                storedAs = variant;
+                reversed = true;
+                break;
+            }
+        }
 
         if (result.Chain.Count == 0)
-            return new LineageDto(
-                result.RootId,
-                result.RootName,
-                result.Label,
-                result.Direction,
-                0,
-                [],
-                Note: $"No '{label}' chain found {result.Direction} from '{result.RootName}'. The label may not apply to this entity or the chain may be empty."
-            );
+            return await LabelHintAsync(entityId, ModeLineage, scope, $"No '{label}' chain starts at this entity.", result.RootName);
 
-        var steps = result
-            .Chain.Select(s => new LineageStepDto(Hop: s.Hop, FromId: s.FromId, FromName: s.FromName, FromType: s.FromType, ToId: s.ToId, ToName: s.ToName, ToType: s.ToType, Label: s.Label))
+        var chain = result
+            .Chain.Select(s =>
+                reversed
+                    ? new LineageStepDto(s.Hop, s.ToId, s.ToName, s.ToType, s.FromId, s.FromName, s.FromType, label)
+                    : new LineageStepDto(s.Hop, s.FromId, s.FromName, s.FromType, s.ToId, s.ToName, s.ToType, label)
+            )
             .ToList();
 
-        return new LineageDto(RootId: result.RootId, RootName: result.RootName, Label: result.Label, Direction: result.Direction, Depth: steps.Max(s => s.Hop), Chain: steps);
-    }
-
-    [Description(
-        """
-        Find how two entities are connected in the knowledge graph.
-        Returns the shortest path between them with relationship labels and evidence.
-        Use for 'How is Palpatine connected to Luke Skywalker?' or
-        'What is the relationship between the Jedi Order and the Republic?'.
-
-        Optionally restrict the path to edges active within a temporal window via yearFrom/yearTo
-        (sort-key years, negative = BBY). Useful for 'How was Anakin connected to Padmé between
-        22 BBY and 19 BBY?'. Edges without temporal bounds are still considered.
-        """
-    )]
-    public async Task<ConnectionsDto> FindConnections(
-        [Description("PageId of the first entity")] int entityId1,
-        [Description("PageId of the second entity")] int entityId2,
-        [Description("Maximum path length to search (default 3, max 4)")] int maxHops = 3,
-        [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("Optional start of temporal window (sort-key year).")] int? yearFrom = null,
-        [Description("Optional end of temporal window (sort-key year).")] int? yearTo = null
-    )
-    {
-        if (entityId1 == entityId2)
-            return new ConnectionsDto(Connected: true, PathLength: 0, Path: [], Note: "Same entity");
-
-        var (connected, path) = await _kg.FindConnectionsAsync(entityId1, entityId2, maxHops, ResolveContinuityArg(continuity), yearFrom, yearTo);
-
-        if (!connected)
-            return new ConnectionsDto(Connected: false, SearchedHops: maxHops, Note: $"No connection found within {maxHops} hops.");
-
-        return new ConnectionsDto(
-            Connected: true,
-            PathLength: path.Count,
-            Path: path.Select(s => new ConnectionStepDto(s.from, s.fromName, s.fromType, s.to, s.toName, s.toType, s.label, Truncate(s.evidence, 200))).ToList()
+        return new RelationshipsDto(
+            EntityId: entityId,
+            Mode: ModeLineage,
+            Total: chain.Count,
+            EntityName: result.RootName,
+            Chain: chain,
+            Note: reversed ? $"Followed '{label}' using the stored '{storedAs}' edges. Each step reads from → {label} → to." : null
         );
     }
 
+    async Task<RelationshipsDto> NetworkAsync(int entityId, List<string> labels, int maxDepth, int? yearFrom, int? yearTo, ContinuityScope scope)
+    {
+        maxDepth = Math.Clamp(maxDepth, 1, 3);
+        var filter = labels.Count > 0 ? string.Join(",", labels) : null;
+        var graph = await _kg.QueryGraphAsync(entityId, filter, maxDepth, scope.Arg, yearFrom: yearFrom, yearTo: yearTo, ct: default);
+
+        string? note = null;
+        if (graph.Edges.Count == 0 && filter is not null)
+        {
+            graph = await _kg.QueryGraphAsync(entityId, null, maxDepth, scope.Arg, yearFrom: yearFrom, yearTo: yearTo, ct: default);
+            if (graph.Edges.Count > 0)
+                note = $"No edges with labels [{string.Join(", ", labels)}]; returned the unfiltered network instead.";
+        }
+
+        if (graph.Edges.Count == 0)
+            return await LabelHintAsync(entityId, ModeNetwork, scope, "No connected entities found.", graph.RootName);
+
+        if (graph.Truncated)
+            note = (note is null ? "" : note + " ") + "Network truncated at the node cap; narrow with `labels` or a lower maxDepth.";
+
+        return new RelationshipsDto(
+            EntityId: entityId,
+            Mode: ModeNetwork,
+            Total: graph.Edges.Count,
+            EntityName: graph.RootName,
+            Nodes: graph.Nodes.Select(n => new GraphNodeDto(n.Id, n.Name, n.Type)).ToList(),
+            Edges: graph.Edges.Select(e => new GraphEdgeDto(e.FromId, e.ToId, e.Label)).ToList(),
+            Note: note
+        );
+    }
+
+    async Task<RelationshipsDto> PathAsync(int entityId, int? targetEntityId, int maxHops, int? yearFrom, int? yearTo, List<string> labels, string? viaType, ContinuityScope scope)
+    {
+        if (targetEntityId is not { } target)
+            return new RelationshipsDto(entityId, ModePath, 0, Connected: false, Note: "Path mode needs targetEntityId — the pageId of the entity to connect to.");
+        if (target == entityId)
+            return new RelationshipsDto(entityId, ModePath, 0, Connected: true, Path: [], Note: "Both ids are the same entity.");
+
+        maxHops = Math.Clamp(maxHops, 1, 4);
+        var notes = new List<string>();
+
+        string? nodeType = null;
+        if (!string.IsNullOrWhiteSpace(viaType))
+        {
+            var (canonical, typeNote, _) = await _kg.ResolveTypeNameAsync(viaType);
+            if (canonical is null)
+                notes.Add($"{typeNote} viaType ignored.");
+            else
+                nodeType = canonical;
+        }
+        IReadOnlyCollection<string>? pathLabels = labels.Count > 0 ? labels : null;
+        var constrained = pathLabels is not null || nodeType is not null;
+        var constraint = string.Join(
+            " and ",
+            new[] { nodeType is null ? null : $"only {nodeType}-to-{nodeType} steps", pathLabels is null ? null : $"only the labels [{string.Join(", ", pathLabels)}]" }.Where(c => c is not null)
+        );
+
+        var (connected, path) = await _kg.FindConnectionsAsync(entityId, target, maxHops, scope.Arg, yearFrom, yearTo, pathLabels, nodeType);
+
+        // Self-recovery: a temporal window can hide the only path (the constraint is kept).
+        if (!connected && (yearFrom is not null || yearTo is not null))
+        {
+            (connected, path) = await _kg.FindConnectionsAsync(entityId, target, maxHops, scope.Arg, null, null, pathLabels, nodeType);
+            if (connected)
+                notes.Add("No path inside the requested years; this path ignores the year window.");
+        }
+
+        // A constraint that cannot be met is NOT silently dropped: say so, and return the
+        // unconstrained path marked as such so the answer can show what does connect them.
+        if (!connected && constrained)
+        {
+            (connected, path) = await _kg.FindConnectionsAsync(entityId, target, maxHops, scope.Arg, null, null);
+            if (!connected)
+                return new RelationshipsDto(entityId, ModePath, 0, Connected: false, Note: Join(notes, $"No connection within {maxHops} hops, with or without the constraint ({constraint})."));
+
+            var through = path.Skip(1).Select(s => $"{s.fromName} ({s.fromType})").Distinct().ToList();
+            notes.Add(
+                $"No path within {maxHops} hops satisfies the constraint ({constraint}). `path` is the shortest UNCONSTRAINED connection"
+                    + (through.Count > 0 ? $", which passes through {string.Join(", ", through)}" : "")
+                    + " — if you show it, say plainly that it does not meet the constraint."
+            );
+            return new RelationshipsDto(EntityId: entityId, Mode: ModePath, Total: path.Count, Connected: true, Path: path.Select(ToPathStep).ToList(), ConstraintMet: false, Note: Join(notes));
+        }
+
+        if (!connected && scope.Filter is not null)
+        {
+            (connected, path) = await _kg.FindConnectionsAsync(entityId, target, maxHops, null, null, null);
+            if (connected)
+                notes.Add($"No {scope.Filter}-only path; this path crosses other continuities — say so if you use it.");
+        }
+
+        if (!connected)
+            return new RelationshipsDto(entityId, ModePath, 0, Connected: false, Note: Join(notes, $"No connection within {maxHops} hops."));
+
+        return new RelationshipsDto(
+            EntityId: entityId,
+            Mode: ModePath,
+            Total: path.Count,
+            Connected: true,
+            Path: path.Select(ToPathStep).ToList(),
+            ConstraintMet: constrained ? true : null,
+            Note: Join(notes)
+        );
+    }
+
+    static PathStepInput ToPathStep((int from, int to, string label, string evidence, string fromName, string fromType, string toName, string toType) s) =>
+        new(s.from, s.fromName, s.fromType, s.to, s.toName, s.toType, s.label, Truncate(s.evidence, 160));
+
+    static string? Join(List<string> notes, string? extra = null)
+    {
+        var all = extra is null ? notes : [.. notes, extra];
+        return all.Count == 0 ? null : string.Join(" ", all);
+    }
+
+    /// <summary>Empty-result helper: return the labels the entity actually has so the next call is not a guess.</summary>
+    async Task<RelationshipsDto> LabelHintAsync(int entityId, string mode, ContinuityScope scope, string message, string? entityName = null)
+    {
+        var counts = await _kg.GetRelationshipLabelCountsAsync([entityId], scope.Filter);
+        counts.TryGetValue(entityId, out var labelCounts);
+        var hint = labelCounts is { Count: > 0 } ? " `labelCounts` lists the labels this entity has." : " This entity has no relationships in the knowledge graph.";
+        return new RelationshipsDto(
+            EntityId: entityId,
+            Mode: mode,
+            Total: 0,
+            EntityName: entityName,
+            LabelCounts: labelCounts is { Count: > 0 } ? labelCounts.OrderByDescending(kv => kv.Value).Take(MaxLabelCounts).ToDictionary(kv => kv.Key, kv => kv.Value) : null,
+            Note: message + hint
+        );
+    }
+
+    static string Describe(List<string> labels, string? category) => string.IsNullOrWhiteSpace(category) ? string.Join(", ", labels) : $"category {category}";
+
+    internal static List<string> Categories() =>
+        FieldSemantics
+            .Relationships.Values.Select(d => d.Category)
+            .Where(c => !string.IsNullOrEmpty(c))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(c => c, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    internal static List<string> LabelsInCategory(string category)
+    {
+        var labels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var d in FieldSemantics.Relationships.Values)
+        {
+            if (!string.Equals(d.Category, category.Trim(), StringComparison.OrdinalIgnoreCase))
+                continue;
+            labels.Add(d.Label);
+            if (!string.IsNullOrEmpty(d.Reverse))
+                labels.Add(d.Reverse);
+        }
+        return [.. labels];
+    }
+
+    // ── find_entities_by_year ────────────────────────────────────────────
+
     [Description(
         """
-        Semantic search over 800K+ wiki article passages using AI embeddings.
-        Finds content by MEANING, not keywords — understands concepts, paraphrases, and indirect references.
-        Returns the most relevant passages with title, wikiUrl, sectionUrl (deep link), and text.
+        List entities active in a year or year range, most-connected first, with the total number
+        of matches. `semantic` says what the date means:
+          a dimension — lifespan (alive), conflict (being fought), institutional (in existence),
+          construction, creation, publication (released), usage;
+          or one lifecycle event as dimension.role — lifespan.end, conflict.start,
+          institutional.reorganized, publication.release … — which returns the dated event itself.
+        Omit `semantic` to match on overall start/end years. A filter that matches nothing is
+        retried more broadly and `note` says how.
+        E.g. alive in 19 BBY: year=-19, type=Character, semantic=lifespan · books published in
+        2015: year=2015, type=Book, semantic=publication.
+        """
+    )]
+    public async Task<TimeSearchResultDto> FindEntitiesByYear(
+        [Description("Year, or start of the range. " + YearParamConvention)] int year,
+        [Description("Entity type, e.g. Character, Government, Battle, War, Book. Omit for all types.")] string? type = null,
+        [Description("End of the range. Omit for a single year.")] int? yearEnd = null,
+        [Description("Dimension (lifespan, conflict, institutional, construction, creation, publication, usage) or dimension.role (e.g. institutional.reorganized).")] string? semantic = null,
+        [Description(ContinuityParamDescription)] string? continuity = null,
+        [Description("Max results (default 20, max 50).")] int limit = 20
+    )
+    {
+        var scope = _filter.ResolveContinuity(continuity);
+        var realm = _filter.ResolveRealm();
+        var start = Math.Min(year, yearEnd ?? year);
+        var end = Math.Max(year, yearEnd ?? year);
+        limit = Math.Clamp(limit, 1, 50);
+        semantic = string.IsNullOrWhiteSpace(semantic) ? null : MongoSafe.Sanitize(semantic).Trim().ToLowerInvariant();
+        var notes = new List<string>();
 
-        ROUTING:
-          "Why did X happen?" / "What caused Y?" / "Explain X" → semantic_search → render_markdown
-          "What was X's philosophy / motivation?" → semantic_search → render_markdown
-          "Aftermath / consequences / legacy of X" → semantic_search → render_markdown
-          For exact name lookups, use search_entities or keyword_search instead.
+        if (!string.IsNullOrWhiteSpace(type))
+        {
+            var (canonical, typeNote, closest) = await _kg.ResolveTypeNameAsync(type);
+            if (canonical is null)
+                return new TimeSearchResultDto([], 0, typeNote + (closest.Count == 0 ? " describe_schema lists the valid types." : ""));
+            if (typeNote is not null)
+                notes.Add(typeNote);
+            type = canonical;
+        }
+        else
+        {
+            type = null;
+        }
 
-        DO NOT use this for temporal fact queries such as:
-          - "Who was alive during the Clone Wars?"
-          - "What governments existed in 19 BBY?"
-          - "Tell me about the rise and fall of the Galactic Republic"
-          - "What Star Wars books were published in 2015?"
-        Those belong to find_entities_by_year or get_entity_timeline, then a render_* tool.
+        // A dimension.role asks for one dated lifecycle event: return the event itself.
+        if (semantic is not null && semantic.Contains('.'))
+        {
+            var events = await _kg.FindByLifecycleTransitionAsync(semantic, start, end, type, scope.Arg, limit);
+            if (events.Count > 0)
+            {
+                var rows = events.Select(e => new TimeEntityDto(e.pageId, e.name, e.type, Event: new LifecycleEventDto(e.semantic, e.year, e.text, e.calendar))).ToList();
+                return new TimeSearchResultDto(rows, rows.Count, scope.WithPolicyNote(rows.Count == limit ? $"Showing the first {limit} by year; more may exist." : null));
+            }
 
-        CRITICAL — DO NOT FAN OUT. Issue ONE broad query, not many narrow ones.
-        "Strategic mistakes at Endor" is a SINGLE search, not eight searches for "shield generator",
-        "Death Star II", "Bothan spies", "Ewoks", "overconfidence" etc. Embeddings find concepts
-        from a single phrase — you do not need to enumerate sub-topics. If the first call returns
-        relevant snippets, SYNTHESIZE the answer; do not search again with reworded variants.
-        Cap yourself at TWO semantic_search calls per question; if you cannot answer after two,
-        you have enough material — write the answer.
+            var recorded = await _kg.GetTemporalSemanticsAsync(type, scope.Filter);
+            var dimension = semantic[..semantic.IndexOf('.')];
+            notes.Add(
+                recorded.Count == 0
+                    ? $"No dated events are recorded for {type ?? "these entities"}{ContinuitySuffix(scope)}."
+                    : $"No '{semantic}' event in that range{ContinuitySuffix(scope)}. Events recorded for {type ?? "all types"}: {string.Join(", ", recorded.Take(12).Select(r => $"{r.semantic} ({r.count})"))}. Retried on the '{dimension}' dimension."
+            );
+            semantic = dimension;
+        }
+
+        var emptyExplained = false;
+        var (entities, total) = await _kg.FindEntitiesByTimeAsync(type, start, end, semantic, scope.Filter, realm, limit);
+
+        // Self-recovery 1: many entities have start/end years but no facet tagged with the
+        // requested dimension. Fall back to the plain start/end envelope.
+        if (total == 0 && semantic is not null)
+        {
+            (entities, total) = await _kg.FindEntitiesByTimeAsync(type, start, end, null, scope.Filter, realm, limit);
+            if (total > 0)
+                notes.Add($"Nothing carries a '{semantic}' date in that range; matched on overall start/end years instead.");
+        }
+
+        // Self-recovery 2: out-of-universe media has no Canon/Legends tag. Admit unclassified
+        // entries — never the opposite continuity — and say so.
+        if (total == 0 && scope.Filter is not null)
+        {
+            (entities, total) = await _kg.FindEntitiesByTimeAsync(type, start, end, semantic, scope.Filter, realm, limit, includeUnclassified: true);
+            if (total > 0)
+            {
+                notes.Add($"Nothing tagged {scope.Filter}; included entries with no continuity tag (out-of-universe media).");
+            }
+            else
+            {
+                var (_, anyContinuity) = await _kg.FindEntitiesByTimeAsync(type, start, end, null, null, realm, 1);
+                if (anyContinuity > 0)
+                {
+                    notes.Add(
+                        scope.SiteFiltered
+                            ? $"0 matches in {scope.Filter}; {anyContinuity} exist in other continuities, which the site filter excludes — say that, do not list them."
+                            : $"0 matches in {scope.Filter}; {anyContinuity} exist across all continuities (omit continuity to include them and label them as such)."
+                    );
+                    emptyExplained = true;
+                }
+            }
+        }
+
+        if (total == 0 && !emptyExplained)
+            notes.Add($"No {type ?? "entity"} matched that year range{ContinuitySuffix(scope)}.");
+        else if (total > entities.Count)
+            notes.Add($"Showing the {entities.Count} most-connected of {total} matches.");
+
+        var result = entities
+            .Select(c => new TimeEntityDto(c.PageId, c.Name, c.Type, c.Continuity.ToString(), EntityResolver.FormatYears(c.StartYear, c.EndYear, c.Realm), c.StartYear, c.EndYear, WikiUrl: c.WikiUrl))
+            .ToList();
+        return new TimeSearchResultDto(result, total, scope.WithPolicyNote(notes.Count > 0 ? string.Join(" ", notes) : null));
+    }
+
+    static string ContinuitySuffix(ContinuityScope scope) => scope.Filter is { } c ? $" in {c}" : "";
+
+    // ── semantic_search ──────────────────────────────────────────────────
+
+    [Description(
+        """
+        Search wiki article passages by meaning. Use for why / how / motivation / aftermath / lore
+        questions that structured facts cannot answer. Returns passages with title, pageId, wikiUrl
+        and a section link. One broad query covers a topic — rewording the same question returns
+        the same passages.
         """
     )]
     public async Task<SemanticSearchResultDto> SemanticSearch(
-        [Description("Natural language search query, e.g. 'Battle of Endor aftermath', 'Darth Vader's redemption'")] string query,
-        [Description("Optional entity type filter (e.g. Character, Planet, Battle). Omit for all types.")] string? type = null,
+        [Description("Natural-language query, e.g. \"aftermath of the Battle of Endor\".")] string query,
+        [Description("Optional entity type of the source article, e.g. Character, Battle.")] string? type = null,
         [Description(ContinuityParamDescription)] string? continuity = null,
-        [Description("Max results (default 5, max 10)")] int limit = 5
+        [Description("Max passages (default 5, max 10).")] int limit = 5
     )
     {
         limit = Math.Clamp(limit, 1, 10);
+        var scope = _filter.ResolveContinuity(continuity);
+        var realm = _filter.ResolveRealm();
+        var types = !string.IsNullOrWhiteSpace(type) ? new[] { type.Trim() } : null;
 
-        var types = !string.IsNullOrWhiteSpace(type) ? new[] { type } : null;
-        var resolvedContinuity = ResolveContinuityArg(continuity);
-        Continuity? cont = resolvedContinuity is not null && Enum.TryParse<Continuity>(resolvedContinuity, true, out var c) && c is Continuity.Canon or Continuity.Legends ? c : null;
+        var results = await _search.SearchAsync(query, types, scope.Filter, realm, limit: limit);
+        string? note = null;
 
-        var results = await _search.SearchAsync(query, types, cont, limit: limit);
+        // Self-recovery: a type filter is the usual cause of an empty passage search.
+        if (results.Count == 0 && types is not null)
+        {
+            results = await _search.SearchAsync(query, null, scope.Filter, realm, limit: limit);
+            if (results.Count > 0)
+                note = $"No passages from {type} articles; searched all article types instead.";
+        }
 
         if (results.Count == 0)
-            return new SemanticSearchResultDto(Query: query, Results: [], TotalResults: 0, Note: "No matching article chunks found.");
+            return new SemanticSearchResultDto(query, [], 0, scope.WithPolicyNote($"No matching passages{ContinuitySuffix(scope)}."));
 
         return new SemanticSearchResultDto(
             Query: query,
@@ -531,18 +736,21 @@ public class GraphRAGToolkit
                     Text: Truncate(r.Text, 1500)
                 ))
                 .ToList(),
-            TotalResults: results.Count
+            TotalResults: results.Count,
+            Note: scope.WithPolicyNote(note)
         );
     }
 
+    // ── get_galaxy_year ──────────────────────────────────────────────────
+
     [Description(
         """
-        Get a complete snapshot of the galaxy at a specific year: territory control, events, and era context.
-        Pre-computed — instant response. Use for 'What was happening in 19 BBY?'.
-        Follow with render_markdown or render_timeline — do not reply with plain text alone.
+        Galaxy-map snapshot for one year: era, territory control by region, and the events placed
+        on the map (already limited to the site's continuity). If there is no snapshot for the
+        year, returns the nearest years that have one.
         """
     )]
-    public async Task<GalaxyYearResultDto> GetGalaxyYear([Description("Year in sort-key format (-19 = 19 BBY, 4 = 4 ABY)")] int year)
+    public async Task<GalaxyYearResultDto> GetGalaxyYear([Description(YearParamConvention)] int year)
     {
         var doc = await _galaxyYears.Find(d => d.Year == year).FirstOrDefaultAsync();
         if (doc is null)
@@ -552,18 +760,12 @@ public class GraphRAGToolkit
             return new GalaxyYearResultDto(null, null, null, null, null, null, null, Error: $"No data for year {year}.", NearestYears: available);
         }
 
-        // Honour the request-scoped continuity filter pinned by the AGUI
-        // envelope-parser middleware. When the user has Canon-only set, drop
-        // Legends events from the map view before serialising — the agent
-        // never sees them and can't accidentally mention them. See ADR-008
-        // + Design-029. Falls back to no filter when no HTTP context is
-        // active (background jobs, integration tests).
-        var continuityFilter = ResolveCurrentContinuity();
-
-        bool PassContinuity(GalaxyYearEvent e) => continuityFilter is null || e.Continuity == continuityFilter.Value || e.Continuity == Continuity.Both;
-
-        var filteredEvents = doc.EventCells.SelectMany(c => c.Events).Where(PassContinuity).Take(30).ToList();
-        var filteredTotal = doc.EventCells.Sum(c => c.Events.Count(PassContinuity)) + (doc.UnresolvedEvents?.Count(PassContinuity) ?? 0);
+        // Honour the request-scoped continuity filter: with Canon selected the agent never
+        // sees Legends events and so cannot mention them (ADR-008).
+        var continuityFilter = _filter.ResolveContinuity(null).Filter;
+        var filteredEvents = doc.EventCells.SelectMany(c => c.Events).Where(e => PassesContinuity(e.Continuity, continuityFilter)).Take(30).ToList();
+        var filteredTotal =
+            doc.EventCells.Sum(c => c.Events.Count(e => PassesContinuity(e.Continuity, continuityFilter))) + (doc.UnresolvedEvents?.Count(e => PassesContinuity(e.Continuity, continuityFilter)) ?? 0);
 
         return new GalaxyYearResultDto(
             Year: doc.Year,
@@ -580,145 +782,24 @@ public class GraphRAGToolkit
         );
     }
 
-    /// <summary>
-    /// Read the active continuity from the request-scoped
-    /// <see cref="ICurrentRequestContext"/> populated by the AGUI envelope-parser
-    /// middleware. Returns null when no HTTP scope is active (background jobs,
-    /// tests) or when the envelope didn't carry a continuity — both mean
-    /// "no filter" / today's behaviour.
-    /// </summary>
-    Continuity? ResolveCurrentContinuity()
+    /// <summary>A galaxy-map event passes when no filter is active, it matches the filter, or it belongs to both continuities.</summary>
+    internal static bool PassesContinuity(Continuity eventContinuity, Continuity? filter) => filter is null || eventContinuity == filter.Value || eventContinuity == Continuity.Both;
+
+    public IReadOnlyList<AITool> AsAIFunctions(JsonSerializerOptions serializerOptions)
     {
-        var http = _httpContextAccessor?.HttpContext;
-        if (http is null)
-            return null;
-        return http.RequestServices.GetService<ICurrentRequestContext>()?.Continuity;
-    }
-
-    /// <summary>
-    /// Default a tool's continuity argument from the request-scoped context when
-    /// the agent didn't explicitly pass one. Lets the agent stop having to think
-    /// about the global Canon/Legends filter — see ADR-008 + Design-029.
-    /// Explicit agent values always win over the ambient default.
-    /// </summary>
-    string? ResolveContinuityArg(string? agentValue) => !string.IsNullOrWhiteSpace(agentValue) ? agentValue : ResolveCurrentContinuity()?.ToString();
-
-    [Description(
-        """
-        Get the full temporal lifecycle of one or more entities with rich semantic facets.
-        Accepts a single PageId or comma-separated PageIds (max 10).
-        Returns all temporal data points: birth/death for characters,
-        established/dissolved/reorganized/restored/fragmented for institutions,
-        beginning/end for conflicts, constructed/destroyed for structures, release dates for publications.
-        Each facet includes the semantic dimension, calendar system, parsed year, and original text.
-        ALWAYS pass multiple IDs in one call rather than calling this function multiple times.
-
-        This is the PRIMARY tool for lifecycle questions like "rise and fall", "when was X reorganized",
-        or "what happened to Y over time". The correct pattern is:
-          search_entities → get_entity_timeline (ONE batched call) → render_markdown with the
-          lifecycle steps in chronological order.
-        Do NOT start with semantic_search for these questions, and do NOT stop at plain text after this call.
-        Use for 'When was the Galactic Republic reorganized?', 'When did Yoda die?'.
-        """
-    )]
-    public async Task<List<EntityTimelineDto>> GetEntityTimeline([Description("Comma-separated PageIds (e.g. '12345' or '12345,67890'). Max 10.")] string entityIds)
-    {
-        var ids = ParseIds(entityIds, 10);
-
-        if (ids.Count == 0)
-            return [new EntityTimelineDto(null, null, null, null, null, null, null, null, null, null, Error: "No valid PageIds provided.")];
-
-        var filter = Builders<GraphNode>.Filter.In(n => n.PageId, ids);
-        var nodes = await _nodesCollection.Find(filter).ToListAsync();
-
-        if (nodes.Count == 0)
-            return [new EntityTimelineDto(null, null, null, null, null, null, null, null, null, null, Error: "No entities found.")];
-
-        return nodes
-            .Select(node => new EntityTimelineDto(
-                PageId: node.PageId,
-                Name: node.Name,
-                Type: node.Type,
-                Continuity: node.Continuity.ToString(),
-                Realm: node.Realm.ToString(),
-                StartYear: node.StartYear,
-                EndYear: node.EndYear,
-                Duration: node.StartYear.HasValue && node.EndYear.HasValue ? $"{Math.Abs(node.EndYear.Value - node.StartYear.Value)} years" : null,
-                WikiUrl: node.WikiUrl,
-                TemporalFacets: node.TemporalFacets.OrderBy(f => f.Order).Select(f => ToFacetDto(f, includeOrder: true)).ToList()
-            ))
-            .ToList();
-    }
-
-    [Description(
-        """
-        List all entity types available in the knowledge graph with counts.
-        Use to discover valid type values for find_entities_by_year and search_entities.
-        Returns types sorted by count descending.
-        """
-    )]
-    public async Task<List<TypeCountDto>> ListEntityTypes([Description("Only include types that have temporal facets. Default true.")] bool temporalOnly = true)
-    {
-        var matchStage = temporalOnly ? new BsonDocument("$match", new BsonDocument("temporalFacets.0", new BsonDocument("$exists", true))) : new BsonDocument("$match", new BsonDocument());
-
-        var pipeline = new[]
-        {
-            matchStage,
-            new BsonDocument("$group", new BsonDocument { { MongoFields.Id, "$" + GraphNodeBsonFields.Type }, { "count", new BsonDocument("$sum", 1) } }),
-            new BsonDocument("$sort", new BsonDocument("count", -1)),
-        };
-
-        var results = await _galaxyYearsRaw.Database.GetCollection<BsonDocument>(Collections.KgNodes).AggregateAsync<BsonDocument>(pipeline);
-        var docs = await results.ToListAsync();
-
-        return docs.Select(d => new TypeCountDto(d[MongoFields.Id].AsString, d["count"].AsInt32)).ToList();
-    }
-
-    [Description(
-        """
-        List all relationship labels in the knowledge graph with global usage counts.
-        Returns label + count only — NO entity-type pairing info.
-
-        For most cases prefer describe_relationship_labels (KGAnalytics): it also returns
-        fromTypes/toTypes/description, which is what you actually need to choose a label
-        for a count_*/group_* query. Use THIS tool only when you genuinely need the
-        top-N most-used labels in the graph as a discovery overview.
-        """
-    )]
-    public async Task<List<LabelCountDto>> ListRelationshipLabels([Description("Max results (default 50)")] int limit = 50)
-    {
-        var pipeline = new[]
-        {
-            new BsonDocument("$group", new BsonDocument { { MongoFields.Id, "$" + RelationshipEdgeBsonFields.Label }, { "count", new BsonDocument("$sum", 1) } }),
-            new BsonDocument("$sort", new BsonDocument("count", -1)),
-            new BsonDocument("$limit", limit),
-        };
-
-        var results = await _galaxyYearsRaw.Database.GetCollection<BsonDocument>(Collections.KgEdges).AggregateAsync<BsonDocument>(pipeline);
-        var docs = await results.ToListAsync();
-
-        return docs.Select(d => new LabelCountDto(d[MongoFields.Id].AsString, d["count"].AsInt32)).ToList();
-    }
-
-    public IReadOnlyList<AITool> AsAIFunctions(JsonSerializerOptions serializerOptions) =>
+        return
         [
-            AIFunctionFactory.Create(SearchEntities, ToolNames.GraphRAG.SearchEntities, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(FindEntitiesByYear, ToolNames.GraphRAG.FindEntitiesByYear, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(GetEntityProperties, ToolNames.GraphRAG.GetEntityProperties, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(GetEntityTimeline, ToolNames.GraphRAG.GetEntityTimeline, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(GetEntityRelationships, ToolNames.GraphRAG.GetEntityRelationships, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(GetRelationshipTypes, ToolNames.GraphRAG.GetRelationshipTypes, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(TraverseGraph, ToolNames.GraphRAG.TraverseGraph, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(GetLineage, ToolNames.GraphRAG.GetLineage, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(FindConnections, ToolNames.GraphRAG.FindConnections, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(GetGalaxyYear, ToolNames.GraphRAG.GetGalaxyYear, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(ListEntityTypes, ToolNames.GraphRAG.ListEntityTypes, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(ListRelationshipLabels, ToolNames.GraphRAG.ListRelationshipLabels, serializerOptions: serializerOptions),
-            AIFunctionFactory.Create(SemanticSearch, ToolNames.GraphRAG.SemanticSearch, serializerOptions: serializerOptions),
+            ToolArgumentCoercion.Create(SearchEntities, ToolNames.GraphRAG.SearchEntities, serializerOptions),
+            ToolArgumentCoercion.Create(GetEntityDetails, ToolNames.GraphRAG.GetEntityDetails, serializerOptions),
+            ToolArgumentCoercion.Create(GetRelationships, ToolNames.GraphRAG.GetRelationships, serializerOptions),
+            ToolArgumentCoercion.Create(FindEntitiesByYear, ToolNames.GraphRAG.FindEntitiesByYear, serializerOptions),
+            ToolArgumentCoercion.Create(GetGalaxyYear, ToolNames.GraphRAG.GetGalaxyYear, serializerOptions),
+            ToolArgumentCoercion.Create(SemanticSearch, ToolNames.GraphRAG.SemanticSearch, serializerOptions),
         ];
+    }
 
-    static string Truncate(string s, int max) =>
+    static string Truncate(string? s, int max) =>
         string.IsNullOrEmpty(s) ? ""
-        : s.Length > max ? s[..(max - 1)] + "\u2026"
+        : s.Length > max ? s[..(max - 1)] + "…"
         : s;
 }

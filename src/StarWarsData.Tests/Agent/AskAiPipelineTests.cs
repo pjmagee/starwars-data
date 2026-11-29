@@ -35,14 +35,14 @@ public class AskAiPipelineTests
         Console.WriteLine(
             $"[DIAG] FinalResponse null={capture.FinalResponse is null} empty={string.IsNullOrWhiteSpace(capture.FinalResponse)} val='{capture.FinalResponse?[..Math.Min(200, capture.FinalResponse?.Length ?? 0)]}'"
         );
-        Assert.IsTrue(capture.HasToolCall(ToolNames.KGAnalytics.CountNodesByProperty), "Should aggregate Force powers by Alignment via count_nodes_by_property");
+        Assert.IsTrue(capture.HasToolCall(ToolNames.KGAnalytics.CountEntities), "Should aggregate Force powers by Alignment via count_entities");
         Assert.IsTrue(capture.HasToolCall(ToolNames.Component.RenderChart), $"Should finish with render_chart. Actual calls: {toolNames}");
 
         var eval = await Evaluator.EvaluateAsync(
             "How many Force powers are light side vs dark side vs universal? Show as a bar chart.",
             capture.ToolCalls,
             capture.FinalResponse,
-            "Should: 1) use count_nodes_by_property over ForcePower entities grouped by the "
+            "Should: 1) use count_entities over ForcePower entities grouped by the "
                 + "Alignment property, 2) render_chart with chartType=Bar showing alignment categories "
                 + "and values sourced from the aggregation. The KG has more Alignment values than just light/dark/"
                 + "universal — including all alignment categories returned by the tool is correct behaviour, "
@@ -66,9 +66,10 @@ public class AskAiPipelineTests
             capture.ToolCalls,
             capture.FinalResponse,
             "Should: 1) search_entities for Luke Skywalker to get the Character PageId, "
-                + "2) get_relationship_types to discover which KG edge labels exist for that entity, "
-                + "3) render_graph with the discovered labels and a sensible maxDepth. Must root on a Character, "
-                + "not a Family or Homeworld entity. Hard-coding labels without discovery is penalised."
+                + "2) get_entity_details (its relationshipCounts lists the KG edge labels that exist for that entity) "
+                + "or get_relationships (labelCounts), "
+                + "3) render_graph with labels taken from that result and a sensible maxDepth. Must root on a Character, "
+                + "not a Family or Homeworld entity. Hard-coding labels without that discovery call is penalised."
         );
 
         Assert.IsTrue(eval.Score >= 3, $"Evaluator score {eval.Score}/5: {eval.Reasoning}");
@@ -91,8 +92,8 @@ public class AskAiPipelineTests
             $"[DIAG] FinalResponse null={capture.FinalResponse is null} empty={string.IsNullOrWhiteSpace(capture.FinalResponse)} val='{capture.FinalResponse?[..Math.Min(200, capture.FinalResponse?.Length ?? 0)]}'"
         );
         Assert.IsTrue(
-            capture.HasToolCall(ToolNames.KGAnalytics.CountNodesByProperty) || capture.HasToolCall(ToolNames.KGAnalytics.CountByYearRange),
-            $"Should aggregate battles by era via count_nodes_by_property or a year-range count. Actual calls: {toolNames}"
+            capture.HasToolCall(ToolNames.KGAnalytics.CountEntities) || capture.HasToolCall(ToolNames.KGAnalytics.CountByYearRange),
+            $"Should aggregate battles by era via count_entities or a year-range count. Actual calls: {toolNames}"
         );
         Assert.IsTrue(capture.HasToolCall(ToolNames.Component.RenderChart), $"Should finish with render_chart. Actual calls: {toolNames}");
 
@@ -100,7 +101,7 @@ public class AskAiPipelineTests
             "How many battles occurred per era? Show as a pie chart.",
             capture.ToolCalls,
             capture.FinalResponse,
-            "Should: 1) aggregate Battle entities by era or time period — via count_nodes_by_property('Battle','Era') "
+            "Should: 1) aggregate Battle entities by era or time period — via count_entities(groupBy='Era', entityType='Battle') "
                 + "or count_by_year_range to partition battles into year-range buckets. Year-range bucket labels "
                 + "(e.g. '5000 BBY', '0 BBY/ABY') are acceptable since the KG stores year data, not named eras. "
                 + "2) render_chart with chartType=Pie showing the distribution. "

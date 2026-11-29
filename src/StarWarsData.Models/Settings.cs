@@ -133,6 +133,28 @@ public class SettingsOptions
     public int ThinkHarderRateLimitWeight { get; set; } = 2;
 
     /// <summary>
+    /// Gives the Ask / Copilot agents the MongoDB MCP read tools (<c>find</c> / <c>aggregate</c> /
+    /// <c>count</c>). Off by default (spec 046 FR-2): real usage was 1 of 149 turns, both calls
+    /// failed, and the tools overlap the typed KG toolkits. When on, the tools are only ever
+    /// registered through <c>GuardedMongoReadFunction</c> — database injected from
+    /// <see cref="DatabaseName"/>, collection restricted to the public-corpus allowlist — never raw.
+    /// </summary>
+    public bool AgentMongoReadToolsEnabled { get; set; } = false;
+
+    /// <summary>
+    /// How the Ask agent receives its per-intent playbooks (spec 046 FR-6): <c>Inline</c> — all of
+    /// them appended to the system prompt; <c>Skills</c> — on demand through Agent Skills
+    /// (<c>load_skill</c>, one extra model round trip when a playbook is needed); <c>Off</c> — none.
+    /// The default is the mode that measured best on the golden set
+    /// (specs/046-agent-answer-quality/eval-track-d.md): same answer quality and cost in both,
+    /// Inline about one model call and one second per turn cheaper. Re-measure before changing it.
+    /// </summary>
+    public string AskPlaybookMode { get; set; } = "Inline";
+
+    /// <summary>Same as <see cref="AskPlaybookMode"/>, for the Copilot sidebar agent.</summary>
+    public string CopilotPlaybookMode { get; set; } = "Inline";
+
+    /// <summary>
     /// The model to use for character timeline generation (Phase 6). Was gpt-5.4 until the
     /// 2026-11-28 eval (ADR-012 amendment). The Admin <c>appsettings.json</c> also sets it.
     /// </summary>
@@ -209,6 +231,17 @@ public class SettingsOptions
 
     /// <summary>Rate limit sliding window duration in minutes.</summary>
     public int RateLimitWindowMinutes { get; set; } = 30;
+
+    // ── Copilot traces (spec 046 FR-7) ──
+
+    /// <summary>
+    /// Persist one metadata-only trace per Copilot request to <c>chat.copilot_traces</c> (tool
+    /// sequence, counts, page, timings, token usage). Never stores message text or a user id.
+    /// </summary>
+    public bool CopilotTracesEnabled { get; set; } = true;
+
+    /// <summary>Days a Copilot trace is kept before the TTL index deletes it.</summary>
+    public int CopilotTraceRetentionDays { get; set; } = 90;
 
     /// <summary>Single unified database for all collections (app data + Hangfire).</summary>
     /// <remarks>Defaults to dev — production overrides via appsettings or env var Settings__DatabaseName.</remarks>
@@ -309,6 +342,12 @@ public static class Collections
     // ── Chat ──
     public const string ChatSessions = "chat.sessions";
     public const string UserSettings = "chat.user_settings";
+
+    /// <summary>
+    /// Behavioural metadata for Copilot turns (tool sequence, counts, page, timings) — no user
+    /// text and no user id. TTL-expired. See <c>CopilotTrace</c> and spec 046.
+    /// </summary>
+    public const string CopilotTraces = "chat.copilot_traces";
 
     // ── Unified galaxy map ──
     public const string GalaxyYears = "galaxy.years";
