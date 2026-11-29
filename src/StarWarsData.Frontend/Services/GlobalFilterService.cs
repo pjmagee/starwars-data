@@ -7,11 +7,21 @@ namespace StarWarsData.Frontend.Services;
 /// Service for managing application-wide content filters: continuity (Canon/Legends) and realm (Star Wars/Real world).
 /// Filter state is persisted in sessionStorage so it survives page refreshes within the same browser tab.
 /// </summary>
+/// <remarks>
+/// <see cref="LoadFromStorageAsync"/> is awaited by <c>Routes.razor</c> before the router renders, so
+/// the header switches and every page initialise with the stored selection (issue #56). The app
+/// renders with <c>prerender: false</c>, so JS interop is available in <c>OnInitializedAsync</c>.
+/// </remarks>
 public class GlobalFilterService(IJSRuntime js)
 {
+    internal const string ContinuityKey = "sw-filter-continuity";
+    internal const string RealmKey = "sw-filter-realm";
+
+    private static readonly TimeSpan LoadTimeout = TimeSpan.FromSeconds(3);
+
     private Continuity? _selectedContinuity = Continuity.Canon; // default Canon only (Legends OFF)
     private Realm? _selectedRealm = Realm.Starwars;
-    private bool _loaded;
+    private Task? _loadTask;
 
     public Continuity? SelectedContinuity => _selectedContinuity;
     public Realm? SelectedRealm => _selectedRealm;
@@ -19,51 +29,62 @@ public class GlobalFilterService(IJSRuntime js)
     public event Action? OnChange;
 
     /// <summary>
-    /// Load persisted filter state from sessionStorage. Call from OnAfterRenderAsync(firstRender).
+    /// Load persisted filter state from sessionStorage once per circuit. Concurrent and repeated
+    /// callers share the same load. Raises <see cref="OnChange"/> if the stored state differs
+    /// from the defaults. Never throws: on any interop failure the defaults are kept.
     /// </summary>
-    public async Task LoadFromStorageAsync()
-    {
-        if (_loaded)
-            return;
-        _loaded = true;
+    public Task LoadFromStorageAsync() => _loadTask ??= LoadCoreAsync();
 
+    private async Task LoadCoreAsync()
+    {
         try
         {
-            var continuity = await js.InvokeAsync<string?>("sessionStorage.getItem", "sw-filter-continuity");
-            var realm = await js.InvokeAsync<string?>("sessionStorage.getItem", "sw-filter-realm");
+            using var cts = new CancellationTokenSource(LoadTimeout);
+            var continuity = await js.InvokeAsync<string?>("sessionStorage.getItem", cts.Token, ContinuityKey);
+            var realm = await js.InvokeAsync<string?>("sessionStorage.getItem", cts.Token, RealmKey);
 
             var changed = false;
 
-            if (continuity is not null)
+            if (TryParseStored<Continuity>(continuity, out var c) && c != _selectedContinuity)
             {
-                var parsed =
-                    continuity == "" ? null
-                    : Enum.TryParse<Continuity>(continuity, true, out var c) ? c
-                    : (Continuity?)null;
-                if (parsed != _selectedContinuity)
-                {
-                    _selectedContinuity = parsed;
-                    changed = true;
-                }
+                _selectedContinuity = c;
+                changed = true;
             }
 
-            if (realm is not null)
+            if (TryParseStored<Realm>(realm, out var r) && r != _selectedRealm)
             {
-                var parsed =
-                    realm == "" ? null
-                    : Enum.TryParse<Realm>(realm, true, out var r) ? r
-                    : (Realm?)null;
-                if (parsed != _selectedRealm)
-                {
-                    _selectedRealm = parsed;
-                    changed = true;
-                }
+                _selectedRealm = r;
+                changed = true;
             }
 
             if (changed)
                 OnChange?.Invoke();
         }
-        catch { }
+        catch
+        {
+            // JS unavailable, circuit gone or timed out: keep the defaults.
+        }
+    }
+
+    /// <summary>
+    /// Parses a value written by <see cref="PersistAsync"/>: an enum name, or <c>""</c> for "both"
+    /// (<c>null</c>). Returns <c>false</c> when nothing is stored or the value is not recognised,
+    /// so the caller keeps its default instead of silently widening to "both".
+    /// </summary>
+    internal static bool TryParseStored<TEnum>(string? stored, out TEnum? value)
+        where TEnum : struct, Enum
+    {
+        value = null;
+        if (stored is null)
+            return false;
+        if (stored.Length == 0)
+            return true;
+        if (Enum.TryParse<TEnum>(stored, ignoreCase: true, out var parsed) && Enum.IsDefined(parsed))
+        {
+            value = parsed;
+            return true;
+        }
+        return false;
     }
 
     public void SetContinuity(Continuity? continuity)
@@ -94,8 +115,8 @@ public class GlobalFilterService(IJSRuntime js)
     {
         try
         {
-            await js.InvokeVoidAsync("sessionStorage.setItem", "sw-filter-continuity", _selectedContinuity?.ToString() ?? "");
-            await js.InvokeVoidAsync("sessionStorage.setItem", "sw-filter-realm", _selectedRealm?.ToString() ?? "");
+            await js.InvokeVoidAsync("sessionStorage.setItem", ContinuityKey, _selectedContinuity?.ToString() ?? "");
+            await js.InvokeVoidAsync("sessionStorage.setItem", RealmKey, _selectedRealm?.ToString() ?? "");
         }
         catch { }
     }
