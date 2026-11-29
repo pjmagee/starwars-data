@@ -3,6 +3,8 @@ name: PR
 # Validation for pull requests into main: restore (NuGetAudit on — TreatWarningsAsErrors turns
 # advisories into failures), format check, Release build, Unit + Integration test tiers.
 # Integration tests use Testcontainers (Docker is available on ubuntu-latest). Nothing is published.
+# The `version` job runs GitVersion exactly as deploy.yml does, so a broken GitVersion.yml fails
+# here instead of on the merge to main (where it would block the release).
 on:
   pull_request:
     branches: [main]
@@ -57,3 +59,38 @@ jobs:
           name: test-results
           path: TestResults
           if-no-files-found: ignore
+
+  version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # Full history + tags for GitVersion
+
+      # GitTools v5 installs GitVersion 7's net10.0 target.
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+
+      - name: Install GitVersion
+        uses: gittools/actions/gitversion/setup@v5
+        with:
+          versionSpec: "7.0.x"
+
+      - name: Calculate version
+        id: version
+        uses: gittools/actions/gitversion/execute@v5
+
+      - name: Diagnose GitVersion failure
+        if: failure() && steps.version.outcome == 'failure'
+        run: dotnet-gitversion --no-cache --verbosity Diagnostic --log-file console
+
+      - name: Show computed version
+        run: |
+          echo "semVer=${{ steps.version.outputs.semVer }}"
+          echo "assemblySemVer=${{ steps.version.outputs.assemblySemVer }}"
+          echo "assemblySemFileVer=${{ steps.version.outputs.assemblySemFileVer }}"
+          echo "informationalVersion=${{ steps.version.outputs.informationalVersion }}"
+          test -n "${{ steps.version.outputs.semVer }}"

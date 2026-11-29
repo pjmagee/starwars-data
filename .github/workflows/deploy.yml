@@ -25,21 +25,29 @@ jobs:
         with:
           fetch-depth: 0 # Full history for GitVersion
 
-      # GitTools v4.x = GitVersion 6. v5 requires GitVersion 7, which (7.0.1) exits 1 with no
-      # output against this repo even after `gitversion config migrate` + validate — revisit.
-      - name: Install GitVersion
-        uses: gittools/actions/gitversion/setup@v4.7.2
-        with:
-          versionSpec: "6.x"
-
-      - name: Calculate version
-        id: version
-        uses: gittools/actions/gitversion/execute@v4.7.2
-
+      # GitTools v5 = GitVersion 7. The v5 setup action installs the tool's net10.0 target, so the
+      # .NET 10 runtime must be present even though the solution builds with .NET 11.
       - name: Setup .NET
         uses: actions/setup-dotnet@v6
         with:
-          dotnet-version: "11.0.x"
+          dotnet-version: |
+            10.0.x
+            11.0.x
+
+      - name: Install GitVersion
+        uses: gittools/actions/gitversion/setup@v5
+        with:
+          versionSpec: "7.0.x"
+
+      - name: Calculate version
+        id: version
+        uses: gittools/actions/gitversion/execute@v5
+
+      # GitVersion 7 writes unexpected errors only to its log, so a failed step shows nothing.
+      # Re-run with a console log to surface the reason.
+      - name: Diagnose GitVersion failure
+        if: failure() && steps.version.outcome == 'failure'
+        run: dotnet-gitversion --no-cache --verbosity Diagnostic --log-file console
 
       - name: Install Aspire CLI
         run: |
