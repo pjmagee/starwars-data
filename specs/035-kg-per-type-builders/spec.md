@@ -194,6 +194,34 @@ A named `SpaceStation` is still a Place, so it keeps the place label. `home_vess
 
 Measured on starwars-dev, KG rebuild 2026-11-29: 1,183 edges were relabelled (`located_aboard` 494, `headquartered_aboard` 300, `took_place_aboard` 198, `found_aboard` 142, `home_vessel` 49). Ontology issues went from 239 to 233. Range violations went from 112 (20,525 edges) to 106 (19,402 edges). The `homeworld → StarshipClass` violation is gone, and so are `located_at`/`headquartered_at`/`took_place_at`/`found_at → IndividualShip` and `located_at → StarshipClass`. The rebuild added no new issues.
 
+### Range-violation fixes from the ontology issue list (issues #74–#76, 2026-11-29)
+
+These follow the same pattern as `VesselTargetRelabel`: a shared Phase 5 rule that branches on the target's (and sometimes the source's) ontology class, does a clean replacement (Design-024 Pattern A), and keeps `SourceFieldLabel`. `OntologyCuration.TypesUnder(class)` returns a class's node types, subclasses included. Every new label is seeded in `FieldSemantics` with a reverse, a category and a declared range.
+
+**#74: ranges that were too narrow for correct data** (`FieldSemantics` only): `part_of_series` += TelevisionSeries, `belligerent` += Species, `used_by` += Species, `concurrent_with` += Event, `built_by` += Species. The Year `has_event` → Character violation was not caused by a narrow range. The Year `Events` field is a list of sentences ("Chewbacca is born"), and the multi-link fallback emitted one `has_event` per link inside them. `YearEventRelabel` (the Year builder's `OnFinalize`) keeps `has_event` only for typed Occurrence targets. Every other link becomes `event_involves`, including links to pages that are not nodes ("born", "planet").
+
+**#75: the generic `Affiliation` field** (`AffiliationRelabel`, which runs in `NodeBuilderBase.Build` after `OnFinalize`, so the Character / Droid / StarshipClass / IndividualShip refinements still win). It covers `Affiliation` / `Affiliation(s)` edges still labelled `affiliated_with`:
+
+| Source → target | Label | Why |
+| --- | --- | --- |
+| Object / Craft → Agent or Species | `used_by` | Objects and ships have a separate `Owner(s)` field (`owned_by`), so `Affiliation` on them is the wielder, pilot or user |
+| Place → Agent | `owned_by` | Yoda's hut, Sturg Ganna's estate, Brotwu's |
+| any → Occurrence | `involved_in_event` (`involves`) | 893 of the 955 → Event edges are *Star Wars: Hunters* cosmetics and characters affiliated with the in-universe show *Hunters of the Outer Rim*. That page is correctly typed Event: these are not mistyped game pages |
+| Food → non-astronomical Place | `served_at` (`serves`) | dishes at Oga's Cantina and Dex's Diner |
+| other → non-astronomical Place | `based_at` (`base_of`) | academies, cantinas and casinos people work from or attend |
+
+The `affiliated_with` range is widened with Character, Species and CelestialBody. These are genuine allegiances: to a person (Jabba's enforcers), to a species acting politically, and to a planet, system or sector standing for its polity. The galaxy map reads planet → faction `affiliated_with`, and that edge is kept.
+
+**#76: conflict sides and equipment.**
+
+- **Mission `ppl1..4`:** these fields list the forces on each side. `ConflictSideEncoder` relabels targets under Craft, Group, Object or Lifeform to `forces_involved` (`deployed_in`), and keeps the side index. Links to pages that are not nodes also become `forces_involved`, because a generic article ("mercenaries", "battle droids", "starship") is a kind of force, never a specific person. Typed people and droids stay `participants`.
+- **Possessive side names:** a side such as "Darth Revan's Sith Empire" or "Gault Rennow's crew" links the person. `ConflictSideEncoder.IsPossessive` detects this, and the `belligerent` edge becomes `commanded_by` with the same side index (86 edges). A person listed plainly as a side, such as a duellist, is a real belligerent, so the range declares Character/Person.
+- **Equipment manufacturers:** values like "ArMek SW-7 ion cannons" hit the multi-link fallback, which linked the manufacturer. `EquipmentMakerRelabel` turns Company targets of `armed_with`, `has_engine`, `has_shielding`, `has_sensors` and `has_hyperdrive` into `component_made_by` (`made_components_for`). `SourceFieldLabel` says which part.
+
+**Title qualifiers on labels that also accept groups.** A label whose range includes Character/Person drops TitleOrPosition, ForcePower and LightsaberForm targets as qualifier noise ("Admiral" in "Admiral Gaen Drommel"). Widening `affiliated_with` and `belligerent` to people would also have dropped group-like titles that are the whole value ("Dark Jedi", "Bounty hunters", "Emperor's Hand" as a side or affiliation). `InfoboxDefinitionRegistry.IsTitleQualifier` therefore drops a title on a label that also accepts groups only when the title sits inside a longer value (`EdgeMeta.RawValue` set). Person-only labels behave as before.
+
+Measured on starwars-dev with one KG rebuild per commit (2026-11-29). Ontology issues went from 233 to 217 (#74), then 206 (#75), then 190 (#76). Range violations went from 106 (19,402 edges) to 90 (15,746), then 79 (9,176), then 63 (3,811). No step added an issue. `affiliated_with` → TitleOrPosition went from 102 to 71 and `belligerent` → TitleOrPosition from 101 to 47: both now hold only the whole-value group titles. Total edges went from 600,588 to 600,463 (98 more qualifiers dropped, 27 more duplicates merged). Phase 5 took 50–66 s, against 55 s on `main`. New label counts: `forces_involved` 5,504, `based_at` 1,613, `event_involves` 1,007, `involved_in_event` 977, `component_made_by` 665, `served_at` 596; `used_by` from `Affiliation` 635; `owned_by` from place affiliations 734. Tests: `KgDeclaredRangeTests`, `AffiliationRelabelTests`, `ConflictForcesAndEquipmentTests` (Unit tier).
+
 ### How to add a new node type
 
 1. Add the constant to `KgNodeTypes`.
