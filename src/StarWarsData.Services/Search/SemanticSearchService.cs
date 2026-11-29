@@ -17,13 +17,20 @@ public class SemanticSearchService
     readonly IMongoCollection<BsonDocument> _chunksRaw;
     readonly IEmbeddingGenerator<string, Embedding<float>> _embedder;
     readonly ILogger<SemanticSearchService> _logger;
+    readonly string _indexName;
+    readonly int _numCandidatesMultiplier;
 
     public SemanticSearchService(IMongoClient mongoClient, IOptions<SettingsOptions> settings, IEmbeddingGenerator<string, Embedding<float>> embedder, ILogger<SemanticSearchService> logger)
     {
         _chunksRaw = mongoClient.GetDatabase(settings.Value.DatabaseName).GetCollection<BsonDocument>(Collections.SearchChunks);
         _embedder = embedder;
         _logger = logger;
+        _indexName = settings.Value.ChunksVectorIndexName;
+        _numCandidatesMultiplier = Math.Max(1, settings.Value.VectorNumCandidatesMultiplier);
     }
+
+    /// <summary><c>numCandidates</c> for a given <paramref name="limit"/> (spec 047: limit × <c>VectorNumCandidatesMultiplier</c>, capped at mongot's 10,000).</summary>
+    internal static int NumCandidatesFor(int limit, int multiplier) => Math.Min(10_000, Math.Max(limit, limit * multiplier));
 
     /// <summary>
     /// Search article chunks by semantic similarity. Returns ranked results with page context.
@@ -63,10 +70,10 @@ public class SemanticSearchService
     {
         var searchDoc = new BsonDocument
         {
-            { "index", "chunks_vector_index" },
+            { "index", _indexName },
             { "path", "embedding" },
             { "queryVector", queryVector },
-            { "numCandidates", limit * 20 },
+            { "numCandidates", NumCandidatesFor(limit, _numCandidatesMultiplier) },
             { "limit", limit },
         };
 

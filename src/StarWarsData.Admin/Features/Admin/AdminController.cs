@@ -212,6 +212,27 @@ public class AdminController(
     [HttpPost("mongo/create-index-embeddings")]
     public IActionResult EnqueueCreateVectorIndexes() => EnqueueGuarded<ArticleChunkingService>(s => s.CreateVectorIndexAsync(CancellationToken.None), "Vector index creation already running");
 
+    /// <summary>
+    /// Convert stored chunk embeddings from arrays of doubles to float32 binData (spec 047). Throttled,
+    /// idempotent, resumes from its saved cursor; <paramref name="fromStart"/> restarts the walk.
+    /// Progress: <c>GET api/ArticleChunks/embedding-conversion</c>.
+    /// </summary>
+    [HttpPost("mongo/convert-chunk-embeddings")]
+    public IActionResult EnqueueConvertChunkEmbeddings([FromQuery] bool fromStart = false) =>
+        EnqueueGuarded<ChunkEmbeddingConversionService>(s => s.ConvertAllAsync(fromStart, CancellationToken.None), "Embedding conversion already running");
+
+    /// <summary>
+    /// Recall gate for a vector index switch (spec 047): recall@10 and latency of
+    /// <paramref name="candidate"/> (at the configured numCandidates) and <paramref name="baseline"/>
+    /// (at limit × 20) against exact search on the baseline, over <paramref name="sample"/> sampled
+    /// chunk embeddings. No OpenAI spend. Result: <c>GET api/ArticleChunks/vector-indexes/recall-check</c>.
+    /// </summary>
+    [HttpPost("mongo/vector-index-recall-check")]
+    public IActionResult EnqueueVectorIndexRecallCheck([FromQuery] string candidate, [FromQuery] string baseline, [FromQuery] int sample = 40) =>
+        string.IsNullOrWhiteSpace(candidate) || string.IsNullOrWhiteSpace(baseline)
+            ? BadRequest(new { error = "candidate and baseline index names are required" })
+            : EnqueueGuarded<VectorIndexRecallCheckService>(s => s.RunAsync(candidate, baseline, sample, CancellationToken.None), "Recall check already running");
+
     [HttpPost("mongo/ensure-chunk-indexes")]
     public IActionResult EnqueueEnsureChunkIndexes() => EnqueueGuarded<ArticleChunkingService>(s => s.EnsureIndexesAsync(CancellationToken.None), "Chunk index creation already running");
 
