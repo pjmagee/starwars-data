@@ -97,6 +97,25 @@ public static class OntologyCuration
     };
 
     /// <summary>
+    /// The node types under abstract class <paramref name="className"/>, its subclasses included
+    /// (<c>Place</c> includes <c>AstronomicalPlace</c>'s types). Used by the Phase 5 relabel rules
+    /// that branch on a target's class.
+    /// </summary>
+    public static IReadOnlySet<string> TypesUnder(string className)
+    {
+        var classes = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { className };
+        bool changed;
+        do
+        {
+            changed = false;
+            foreach (var (name, (parent, _)) in AbstractClasses)
+                if (classes.Contains(parent) && classes.Add(name))
+                    changed = true;
+        } while (changed);
+        return AbstractClasses.Where(kv => classes.Contains(kv.Key)).SelectMany(kv => kv.Value.Types).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
     /// Natural-language phrasings per stored label: <c>Forward</c> reads from the edge's source
     /// ("X trained by Y" = X apprentice_of Y), <c>Inverse</c> from its target ("Y trained X").
     /// Only labels people actually ask about; the stored label and its declared reverse are
@@ -132,7 +151,13 @@ public static class OntologyCuration
         ["works_for"] = (["employer", "employed by"], ["employees", "staff"]),
         ["armed_with"] = (["weapons", "armament"], ["mounted on"]),
         ["participants"] = (["participant", "involved", "took part"], ["participated in"]),
+        ["forces_involved"] = (["forces", "ships involved", "troops involved", "forces deployed"], ["deployed", "missions deployed in"]),
+        ["component_made_by"] = (["component maker", "parts supplier", "engine maker", "weapon maker"], ["supplied parts", "components made"]),
         ["headquartered_at"] = (["headquarters", "based at", "base"], ["headquarters of"]),
+        ["based_at"] = (["works at", "stationed at", "attends", "workplace"], ["staff", "regulars", "people based there"]),
+        ["served_at"] = (["on the menu at", "where to drink", "where to eat"], ["menu", "dishes", "drinks served"]),
+        ["used_by"] = (["user", "wielded by", "wielder", "piloted by"], ["weapons used", "wields"]),
+        ["involved_in_event"] = (["competition", "took part in event"], ["contestants"]),
         ["has_native_species"] = (["native species", "natives"], ["native to", "native planet"]),
         ["speaks_language"] = (["language", "languages"], ["spoken by", "speakers"]),
         ["cloned_from"] = (["clone of", "template", "genetic donor"], ["clones", "cloned"]),

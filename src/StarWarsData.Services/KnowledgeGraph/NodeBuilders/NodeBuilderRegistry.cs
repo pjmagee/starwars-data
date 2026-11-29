@@ -70,7 +70,8 @@ public static class NodeBuilderRegistry
         // relationships (has_chancellor, has_chief, has_head) via direct
         // FieldSemantics.Relationships entries. The generic loop picks them up
         // automatically — no OnFinalize override required.
-        Register(new DefaultNodeBuilder(KgNodeTypes.Year));
+        // Issue #74: Events-field links that are not events become event_involves (YearEventRelabel).
+        Register(new DefaultNodeBuilder(KgNodeTypes.Year, (ctx, _, edges) => YearEventRelabel.Apply(ctx, edges)));
 
         // ── Vehicles / Ships ──────────────────────────────────────────────
         Register(new DefaultNodeBuilder(KgNodeTypes.Starship));

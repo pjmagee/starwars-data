@@ -231,7 +231,8 @@ internal static class FieldSemantics
         ["Primary language(s)"] = new("speaks_language", "spoken_by", "Primary language", ["Language"], "cultural"),
         ["Owner(s)"] = new("owned_by", "owns", "Owner", ["Character", "Person", "Organization"], "possession"),
         ["Owners"] = new("owned_by", "owns", "Owners", ["Character", "Person", "Organization"], "possession"),
-        ["Users"] = new("used_by", "uses", "Users", ["Character", "Person"], "usage"),
+        // Species as users (#74): weapons, scripts and languages list the species that use them.
+        ["Users"] = new("used_by", "uses", "Users", ["Character", "Person", "Species"], "usage"),
 
         // ── Location / astronomy ──
         ["Region"] = new("in_region", "has_location", "Galactic region", ["Location"], "location"),
@@ -270,8 +271,11 @@ internal static class FieldSemantics
         ["Junctions"] = new("has_junction", "junction_of", "Route junctions", ["Location", "TradeRoute"], "location"),
 
         // ── Political / organizational ──
-        ["Affiliation"] = new("affiliated_with", "has_affiliate", "Affiliated organization", ["Organization", "Government"], "political"),
-        ["Affiliation(s)"] = new("affiliated_with", "has_affiliate", "Affiliated organization", ["Organization", "Government"], "political"),
+        // Character, Species and CelestialBody added (#75): allegiance to a person, a species as a
+        // political actor, and a planet / system / sector standing for its polity are genuine
+        // affiliations. Other targets are relabelled by NodeBuilders/AffiliationRelabel.
+        ["Affiliation"] = new("affiliated_with", "has_affiliate", "Affiliation or allegiance", Affiliations, "political"),
+        ["Affiliation(s)"] = new("affiliated_with", "has_affiliate", "Affiliation or allegiance", Affiliations, "political"),
         ["Affiliated organizations"] = new("affiliated_with", "has_affiliate", "Affiliated organizations", ["Organization"], "political"),
         ["Affiliations involved"] = new("affiliated_with", "has_affiliate", "Affiliated organizations", ["Organization"], "political"),
         ["Associations"] = new("associated_with", "associated_with", "Associated organizations", ["Organization"], "political"),
@@ -340,15 +344,16 @@ internal static class FieldSemantics
         // ── Combat / conflict ──
         ["Place"] = new("took_place_at", "hosted_battle", "Location of conflict", ["CelestialBody", "Location", "City", "Structure"], "location"),
         ["Conflict"] = new("part_of_conflict", "includes_battle", "Parent conflict", ["War", "Campaign"], "military"),
-        ["Concurrent"] = new("concurrent_with", "concurrent_with", "Concurrent conflict", ["Battle", "War", "Mission", "Campaign"], "military"),
+        // Event added (#74): conflicts run alongside non-combat events (pandemics, conferences, hunts).
+        ["Concurrent"] = new("concurrent_with", "concurrent_with", "Concurrent conflict or event", ["Battle", "War", "Mission", "Campaign", "Event"], "military"),
         ["Campaign"] = new("part_of_campaign", "includes_battle", "Parent campaign", ["Campaign"], "military"),
         ["Major battles"] = new("includes_battle", "part_of_conflict", "Notable battles", ["Battle"], "military"),
         ["Battles"] = new("includes_battle", "part_of_conflict", "Battles", ["Battle"], "military"),
         ["Notable battles"] = new("includes_battle", "part_of_conflict", "Notable battles", ["Battle"], "military"),
-        ["side1"] = new("belligerent", "fought_in", "Side 1 faction", ["Organization", "Government", "Military_unit"], "military"),
-        ["side2"] = new("belligerent", "fought_in", "Side 2 faction", ["Organization", "Government", "Military_unit"], "military"),
-        ["side3"] = new("belligerent", "fought_in", "Side 3 faction", ["Organization", "Government", "Military_unit"], "military"),
-        ["side4"] = new("belligerent", "fought_in", "Side 4 faction", ["Organization", "Government", "Military_unit"], "military"),
+        ["side1"] = new("belligerent", "fought_in", "Side 1 faction", Belligerents, "military"),
+        ["side2"] = new("belligerent", "fought_in", "Side 2 faction", Belligerents, "military"),
+        ["side3"] = new("belligerent", "fought_in", "Side 3 faction", Belligerents, "military"),
+        ["side4"] = new("belligerent", "fought_in", "Side 4 faction", Belligerents, "military"),
         ["commanders1"] = new("commanded_by", "commanded", "Side 1 commander", ["Character", "Person"], "military"),
         ["commanders2"] = new("commanded_by", "commanded", "Side 2 commander", ["Character", "Person"], "military"),
         ["commanders3"] = new("commanded_by", "commanded", "Side 3 commander", ["Character", "Person"], "military"),
@@ -372,8 +377,9 @@ internal static class FieldSemantics
 
         // ── Technology / constructed objects ──
         ["Manufacturer"] = new("manufactured_by", "manufactures", "Manufacturer", ["Company", "Organization"], "economic"),
-        ["Builder"] = new("built_by", "built", "Builder", ["Character", "Person", "Company"], "economic"),
-        ["Builder(s)"] = new("built_by", "built", "Builders", ["Character", "Person", "Company"], "economic"),
+        // Species added (#74): ancient structures and cities are built by a species (Sephi, Hutts, Sharu).
+        ["Builder"] = new("built_by", "built", "Builder", ["Character", "Person", "Company", "Species"], "economic"),
+        ["Builder(s)"] = new("built_by", "built", "Builders", ["Character", "Person", "Company", "Species"], "economic"),
         ["Designer"] = new("designed_by", "designed", "Designer", ["Character", "Person"], "creator"),
         ["Modified by"] = new("modified_by", "modified", "Modifier", ["Character", "Person"], "creator"),
         ["Created by"] = new("created_by", "created", "Creator", ["Character", "Person"], "creator"),
@@ -425,7 +431,8 @@ internal static class FieldSemantics
         ["Developer(s)"] = new("developed_by", "developed", "Developer", ["Company"], "publication"),
         ["Performer(s)"] = new("performed_by", "performed", "Performer", ["Character", "Person"], "publication"),
         ["Contributor(s)"] = new("contributed_by", "contributed_to", "Contributors", ["Character", "Person"], "publication"),
-        ["Series"] = new("part_of_series", "includes", "Series", ["ComicSeries", "BookSeries"], "publication"),
+        // TelevisionSeries added (#74): episodes, toy lines and collections name the TV series they belong to.
+        ["Series"] = new("part_of_series", "includes", "Series", ["ComicSeries", "BookSeries", "TelevisionSeries"], "publication"),
         ["Published in"] = new("published_in", "publishes", "Publication venue", ["MagazineIssue", "ComicBook"], "publication"),
         ["Timeline"] = new("in_timeline", "includes", "Timeline", ["Era"], "publication"),
         ["Reprinted in"] = new("reprinted_in", "reprints", "Reprint venue", ["Book", "ComicBook"], "publication"),
@@ -530,7 +537,66 @@ internal static class FieldSemantics
         ["__headquartered_aboard"] = new("headquartered_aboard", "hosts_headquarters", "Headquarters aboard a ship", VesselTargets, "location"),
         ["__took_place_aboard"] = new("took_place_aboard", "hosted_battle", "Conflict or event that took place aboard a ship", VesselTargets, "location"),
         ["__found_aboard"] = new("found_aboard", "has_aboard", "Found aboard a ship or vehicle", VesselTargets, "location"),
+
+        // ── Issue #74: Year "Events" links that are not events (NodeBuilders/YearEventRelabel) ──
+        // A Year's Events field is a list of sentences ("Chewbacca is born"); the links inside
+        // name the people, places and groups involved. Only an Occurrence target is an event.
+        // ── Issue #75: the generic Affiliation field by source and target class (NodeBuilders/AffiliationRelabel) ──
+        // used_by (Users) and owned_by (Owner(s)) already have entries; these are the new labels.
+        ["__involved_in_event"] = new("involved_in_event", "involves", "Taking part in, or used at, an event, holiday or competition (from an Affiliation field)", ["Event"], "temporal"),
+        ["__served_at"] = new("served_at", "serves", "Food or drink served at a cantina, diner or other venue (from an Affiliation field)", ["Structure", "Store", "Location"], "food"),
+        ["__based_at"] = new(
+            "based_at",
+            "base_of",
+            "Based at, working from or attending a building, venue or station (from an Affiliation field)",
+            ["Structure", "Store", "Location", "City", "SpaceStation"],
+            "location"
+        ),
+
+        // ── Issue #76: Mission forces and equipment makers ──
+        // ppl1..4 targets that are not people (ConflictSideEncoder): ship classes, vehicles,
+        // droid models, troop types and species. One type per ontology class it covers.
+        ["__forces_involved"] = new(
+            "forces_involved",
+            "deployed_in",
+            "Forces on one side of a mission: ships, vehicles, droid models, troop types or species (Mission ppl fields)",
+            ["StarshipClass", "Organization", "DroidSeries", "Species"],
+            "military"
+        ),
+        // Equipment fields whose link is the component's manufacturer (NodeBuilders/EquipmentMakerRelabel).
+        ["__component_made_by"] = new(
+            "component_made_by",
+            "made_components_for",
+            "Company that made a ship's or vehicle's weapons, engines, shields, sensors or hyperdrive",
+            ["Company", "RealCompany"],
+            "economic"
+        ),
+
+        ["__event_involves"] = new(
+            "event_involves",
+            "involved_in_events_of",
+            "Entity named in one of the year's events (Year Events field; the target is not itself an event)",
+            YearEventTargets,
+            "temporal"
+        ),
     };
+
+    /// <summary>Declared range of the generic <c>Affiliation</c> field's <c>affiliated_with</c> (#75).</summary>
+    static string[] Affiliations => ["Organization", "Government", "Character", "Person", "Species", "CelestialBody"];
+
+    /// <summary>
+    /// Declared range of <c>belligerent</c>: groups fight, and so do species (#74: Wookiees, Gungans
+    /// as a side) and single people (#76: duellists and lone combatants listed plainly as a side;
+    /// a possessive side such as "Revan's forces" becomes commanded_by in ConflictSideEncoder).
+    /// </summary>
+    static string[] Belligerents => ["Organization", "Government", "Military_unit", "Species", "Character", "Person"];
+
+    /// <summary>
+    /// Declared range of <c>event_involves</c> (#74): one type per ontology class the Year Events
+    /// links reach (the ontology widens each to its class). Titles in the sentences ("Supreme
+    /// Chancellor", "Padawan") are qualifiers, dropped by the person-label filter in Phase 5.
+    /// </summary>
+    static string[] YearEventTargets => ["Character", "Organization", "Structure", "CelestialBody", "Species", "IndividualShip", "Device"];
 
     /// <summary>Declared range of the issue #67 vessel labels: the node types under the ontology's <c>Craft</c> class.</summary>
     static string[] VesselTargets =>

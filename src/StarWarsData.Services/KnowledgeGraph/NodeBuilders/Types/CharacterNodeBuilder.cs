@@ -73,7 +73,8 @@ public sealed class CharacterNodeBuilder : NodeBuilderBase
                     edge.Label = "serves_in";
                     break;
                 // default: leave affiliated_with alone — it's correct for Government,
-                // Organization, Structure, Character, and other target types.
+                // Organization, Character, and other target types. Structure / Location /
+                // event targets are relabelled afterwards by AffiliationRelabel (#75).
             }
         }
     }

@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using StarWarsData.Models.Entities;
+using StarWarsData.Services.KnowledgeGraph.Ontology;
 
 namespace StarWarsData.Services.KnowledgeGraph.NodeBuilders;
 
@@ -24,6 +25,20 @@ namespace StarWarsData.Services.KnowledgeGraph.NodeBuilders;
 /// found ~10% of <c>commanders</c> edges target invalid types as a result of
 /// MediaWiki link parsing noise on multi-link values like
 /// <c>"Sith Order's Darth Maul"</c>. Drop them rather than silently flag.</para>
+///
+/// <para>Issue #76, two relabels on the numbered side fields:</para>
+/// <list type="bullet">
+///   <item>A side named after a person in the possessive ("Darth Revan's Sith Empire",
+///   "Gault Rennow's crew") links the person, not a group. The person led that side, so the
+///   <c>belligerent</c> edge becomes <c>commanded_by</c> with the same side index. A person
+///   listed plainly as a side (duellists, lone combatants) stays a <c>belligerent</c>.</item>
+///   <item>Mission infoboxes use <c>ppl1..4</c> for the forces on each side: people, but also
+///   ship classes, vehicles, droid models, troop types and species ("5 T-65 X-wing
+///   starfighters", "Gotal mercenaries"). Non-people targets become <c>forces_involved</c>;
+///   people and droids stay <c>participants</c>. A link to a page that is not a node is a
+///   generic article ("mercenaries", "battle droids", "starship") — a kind of force, never a
+///   specific person — so it is <c>forces_involved</c> too.</item>
+/// </list>
 /// </summary>
 internal static class ConflictSideEncoder
 {
@@ -39,6 +54,44 @@ internal static class ConflictSideEncoder
     /// commander-of-a-state pattern is real (e.g. Empire Day commander = Emperor).
     /// </summary>
     static readonly HashSet<string> ImplausibleCommanderTargets = new(StringComparer.OrdinalIgnoreCase) { "Religion", KgNodeTypes.CelestialBody, KgNodeTypes.Species, KgNodeTypes.Family, "Company" };
+
+    public const string Belligerent = "belligerent";
+    public const string CommandedBy = "commanded_by";
+    public const string Participants = "participants";
+    public const string ForcesInvolved = "forces_involved";
+
+    static readonly IReadOnlySet<string> People = OntologyCuration.TypesUnder("Agent");
+
+    /// <summary>Target types of <c>ppl</c> fields that are forces rather than people: craft, groups, equipment and species.</summary>
+    public static readonly IReadOnlySet<string> ForceTypes = new HashSet<string>(
+        OntologyCuration.TypesUnder("Craft").Concat(OntologyCuration.TypesUnder("Group")).Concat(OntologyCuration.TypesUnder("Object")).Concat(OntologyCuration.TypesUnder("Lifeform")),
+        StringComparer.OrdinalIgnoreCase
+    );
+
+    /// <summary>
+    /// True when <paramref name="linkText"/> is used in the possessive in <paramref name="rawValue"/>:
+    /// the link text itself ends in <c>'s</c> ("Revan's"), or the value continues it with
+    /// <c>'s</c> / <c>'</c> ("Darth Malak's Sith Empire", "Jabba Desilijic Tiure' forces").
+    /// Straight and curly apostrophes both count.
+    /// </summary>
+    public static bool IsPossessive(string linkText, string? rawValue)
+    {
+        if (string.IsNullOrEmpty(linkText))
+            return false;
+        if (EndsPossessive(linkText))
+            return true;
+        if (string.IsNullOrEmpty(rawValue))
+            return false;
+        for (var at = rawValue.IndexOf(linkText, StringComparison.OrdinalIgnoreCase); at >= 0; at = rawValue.IndexOf(linkText, at + 1, StringComparison.OrdinalIgnoreCase))
+        {
+            var rest = rawValue.AsSpan(at + linkText.Length);
+            if (rest.Length > 0 && rest[0] is '\'' or '\u2019' && (rest.Length == 1 || rest[1] is 's' or 'S' or ' '))
+                return true;
+        }
+        return false;
+    }
+
+    static bool EndsPossessive(string text) => text.Length > 2 && text[^1] is 's' or 'S' && text[^2] is '\'' or '\u2019';
 
     /// <summary>
     /// Walk <paramref name="edges"/>, stamp <c>Meta.SideIndex</c> on every edge
@@ -71,6 +124,12 @@ internal static class ConflictSideEncoder
                     continue;
                 }
             }
+
+            var target = ctx.NodeTypeByPageId.GetValueOrDefault(edge.ToId, "");
+            if (prefix == "side" && edge.Label == Belligerent && People.Contains(target) && IsPossessive(edge.ToName, edge.Meta?.RawValue))
+                edge.Label = CommandedBy;
+            else if (prefix == "ppl" && edge.Label == Participants && (ForceTypes.Contains(target) || (target.Length == 0 && edge.ToId != 0)))
+                edge.Label = ForcesInvolved;
 
             edge.Meta ??= new EdgeMeta();
             edge.Meta.SideIndex = side;
